@@ -1,0 +1,9 @@
+[project]
+name = "gdt-lobal-market-radar"
+version = "0.2.0.dev0"
+description = "Formal v4.2 production radar under development with independent v4.2-V validation module; no live trades."
+requires-python = ">=3.12,<3.13"
+dependencies = ["pandas==2.2.3", "numpy==2.3.5", "scipy==1.17.0", "PyYAML==6.0.3"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

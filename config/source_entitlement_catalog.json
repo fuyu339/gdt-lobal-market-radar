@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-22",
+  "purpose": "Source-specific, conservative evidence catalogue. NOT an executable production/publication grant.",
+  "states": [
+    "SUPPORTED_LIMITED",
+    "DENIED",
+    "UNKNOWN"
+  ],
+  "records": [
+    {
+      "source_key": "histdata_ny17_bid_m1_diagnostic",
+      "source_match": [
+        "histdata"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "UNKNOWN",
+      "private_raw_storage": "SUPPORTED_LIMITED",
+      "scope": "Authorized official downloaded CSV for personal historical strategy backtesting/import; no assumption of ongoing production, public results or raw redistribution; official generic ASCII historical Tick files contain paired BID and ASK, only private historical audit retained; quote pairs do not establish broker fills, slippage, commissions or financing",
+      "evidence_urls": [
+        "https://www.histdata.com/f-a-q/",
+        "https://www.histdata.com/download-free-forex-historical-data/",
+        "https://www.histdata.com/f-a-q/data-files-detailed-specification/"
+      ],
+      "market_ohlc": "HISTORICAL_CANDIDATE_ONLY"
+    },
+    {
+      "source_key": "fxcm_legacy",
+      "source_match": [
+        "fxcm"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "UNKNOWN",
+      "private_raw_storage": "SUPPORTED_LIMITED",
+      "scope": "Legacy personal-use downloadable candle archive; EULA scope pending, stale; no current or public permission inferred",
+      "evidence_urls": [
+        "https://github.com/fxcm/MarketData/blob/master/CandleData/README.md",
+        "https://www.fxcm.com/uk/forms/eula/"
+      ],
+      "market_ohlc": "LEGACY_QUARANTINED"
+    },
+    {
+      "source_key": "dukascopy_legacy",
+      "source_match": [
+        "dukascopy"
+      ],
+      "historical_research": "UNKNOWN",
+      "private_automated_analysis_current": "DENIED",
+      "public_derived_report": "DENIED",
+      "raw_redistribution": "DENIED",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Website terms restrict automated collection/publication; legacy undocumented direct datafeed path blocked pending specific license; no paid S3 route",
+      "evidence_urls": [
+        "https://www.dukascopy.com/swiss/english/legal-pages/terms-of-use/",
+        "https://www.dukascopy.com/swiss/english/marketwatch/historical/"
+      ],
+      "market_ohlc": "BLOCKED_PERMISSION"
+    },
+    {
+      "source_key": "sse_public_reference",
+      "source_match": [
+        "sse",
+        "shanghai stock exchange"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "UNKNOWN",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Bounded noncommercial website reference/identity access only. No bulk OHLC/current automated or public-report license established.",
+      "evidence_urls": [
+        "https://www.sse.com.cn/home/legal/",
+        "https://www.sse.com.cn/transparency/services/"
+      ],
+      "market_ohlc": "BOUNDED_CANDIDATE"
+    },
+    {
+      "source_key": "eastmoney",
+      "source_match": [
+        "eastmoney"
+      ],
+      "historical_research": "UNKNOWN",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "DENIED",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Published copying restrictions; no general third-party archival or automated data permission established.",
+      "evidence_urls": [
+        "https://about.eastmoney.com/home/legal",
+        "https://about.eastmoney.com/home/protocol"
+      ],
+      "market_ohlc": "PROBE_ONLY"
+    },
+    {
+      "source_key": "yahoo_chart",
+      "source_match": [
+        "yahoo"
+      ],
+      "historical_research": "UNKNOWN",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "UNKNOWN",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Undocumented Finance chart endpoint not established as licensed API for this production purpose.",
+      "evidence_urls": [
+        "https://legal.yahoo.com/au/en/yahoo/terms/otos/index.html",
+        "https://legal.yahoo.com/us/en/yahoo/terms/product-atos/apitnc/index.html"
+      ],
+      "market_ohlc": "PROBE_ONLY"
+    },
+    {
+      "source_key": "binance_vision",
+      "source_match": [
+        "binance"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "UNKNOWN",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Version-specific personal non-production research and processor limitations; public derivatives may have share-alike obligations but precise production/public scope unresolved; don't retain candidate raw.",
+      "evidence_urls": [
+        "https://github.com/binance/binance-public-data/blob/master/TERMS_AND_CONDITIONS.md",
+        "https://developers.binance.com/en/docs/products/spot/rest-api"
+      ],
+      "market_ohlc": "UNQUALIFIED_CANDIDATE"
+    },
+    {
+      "source_key": "ecb_reference",
+      "source_match": [
+        "ecb"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "SUPPORTED_LIMITED",
+      "public_derived_report": "SUPPORTED_LIMITED",
+      "raw_redistribution": "SUPPORTED_LIMITED",
+      "private_raw_storage": "SUPPORTED_LIMITED",
+      "scope": "ECB own public reference information with attribution/modifications identified; no third-party protected materials; non-tradable reference single observations, never market OHLC",
+      "evidence_urls": [
+        "https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html",
+        "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html"
+      ],
+      "market_ohlc": "REFERENCE_ONLY"
+    },
+    {
+      "source_key": "treasury_reference",
+      "source_match": [
+        "treasury"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "SUPPORTED_LIMITED",
+      "public_derived_report": "SUPPORTED_LIMITED",
+      "raw_redistribution": "SUPPORTED_LIMITED",
+      "private_raw_storage": "SUPPORTED_LIMITED",
+      "scope": "US Treasury official public daily par yield reference, attribution; not OHLC or tradeable price",
+      "evidence_urls": [
+        "https://home.treasury.gov/resource-center/data-chart-center/interest-rates",
+        "https://home.treasury.gov/footer/privacy-act"
+      ],
+      "market_ohlc": "REFERENCE_ONLY"
+    },
+    {
+      "source_key": "ashareapi",
+      "source_match": [
+        "ashareapi"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "UNKNOWN",
+      "public_derived_report": "DENIED",
+      "raw_redistribution": "DENIED",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Bounded anonymous personal noncommercial research, no bulk database or commercial/third-party display; forward-adjusted only and upstream unclear",
+      "evidence_urls": [
+        "https://ashareapi.com/terms/",
+        "https://ashareapi.com/docs/endpoints/kline/"
+      ],
+      "market_ohlc": "BOUNDED_CANDIDATE"
+    },
+    {
+      "source_key": "biquote",
+      "source_match": [
+        "biquote"
+      ],
+      "historical_research": "SUPPORTED_LIMITED",
+      "private_automated_analysis_current": "SUPPORTED_LIMITED",
+      "public_derived_report": "UNKNOWN",
+      "raw_redistribution": "DENIED",
+      "private_raw_storage": "UNKNOWN",
+      "scope": "Provider expressly describes automated dashboard/cache/private/derived uses conditioned on underlying rights; actual historical series mixes upstream Yahoo bootstrap, live tick/MT5 histories with per-bar source unverified; quote identity/UTC cutoff differs, no formal permission or public output.",
+      "evidence_urls": [
+        "https://api.biquote.io/terms.html",
+        "https://biquote.io/docs/"
+      ],
+      "market_ohlc": "BOUNDED_LIVE_CANDIDATE"
+    }
+  ]
+}

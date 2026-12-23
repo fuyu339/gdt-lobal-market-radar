@@ -1,0 +1,13 @@
+{
+  "version": "v4.2-V-1.0-initial-hypothesis",
+  "formal_research_status": "NOT_RUN",
+  "risk_fraction_per_trade": 0.005,
+  "portfolio_max_planned_risk": 0.02,
+  "min_net_rr": 1.5,
+  "max_hold_bars": 20,
+  "training_fraction": 0.6,
+  "validation_fraction": 0.2,
+  "out_of_sample_fraction": 0.2,
+  "research_only": true,
+  "live_trading": false
+}

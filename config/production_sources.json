@@ -1,0 +1,18 @@
+{
+  "version":"2026-12-22-production-r1",
+  "minimum_bars":{"MN":24,"W1":52,"D1":60,"H4":120},
+  "target_bars":{"MN":100,"W1":400,"D1":2000,"H4":3000},
+  "analysis_window":{"MN":60,"W1":156,"D1":250,"H4":500},
+  "network":{"timeout_seconds":15,"max_retries":2,"retry_wait_seconds":[2,5]},
+  "sources":{
+    "binance_spot_rest":{"access":"PUBLIC_READ_ONLY","base":"https://data-api.binance.vision","docs":"https://developers.binance.com/en/docs/products/spot/rest-api","terms":"https://github.com/binance/binance-public-data/blob/master/TERMS_AND_CONDITIONS.md","scope":"Vision v1.1 2026-12-21 CC BY-NC-SA; personal non-production research and narrow personal trading permission; processor retention/AI strategy-development and derivative public distribution limits. Scope of formal public product unresolved.","archive_allowed":false,"production_allowed":false,"publication_allowed":false,"probe_allowed":true},
+    "binance_spot_archive":{"access":"PUBLIC_READ_ONLY","base":"https://data.binance.vision","terms":"https://github.com/binance/binance-public-data/blob/master/TERMS_AND_CONDITIONS.md","scope":"same provider, not independent cross-check","archive_allowed":false,"production_allowed":false,"publication_allowed":false,"probe_allowed":true},
+    "treasury_daily_reference":{"access":"PUBLIC_READ_ONLY","url":"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value={year}","docs":"https://home.treasury.gov/treasury-daily-interest-rate-xml-feed","scope":"official single daily yield observation only; no OHLC, ancillary macro reference only","archive_allowed":true,"production_allowed":false,"publication_allowed":true,"probe_allowed":true},
+    "eastmoney_d1":{"access":"NOT_APPROVED_FOR_PRODUCTION","terms":"https://about.eastmoney.com/home/legal","scope":"copy/redistribution restrictions; prior research probes not production permission","archive_allowed":false,"production_allowed":false,"publication_allowed":false,"probe_allowed":false},
+    "yahoo_chart":{"access":"NOT_APPROVED_FOR_PRODUCTION","terms":"https://legal.yahoo.com/au/en/yahoo/terms/otos/index.html","scope":"undocumented finance endpoint; API and data license not verified; do not automate mass acquisition","archive_allowed":false,"production_allowed":false,"publication_allowed":false,"probe_allowed":false},
+    "dukascopy_bid":{"access":"CANDIDATE_RESEARCH_ONLY","terms":"https://www.dukascopy.com/swiss/english/marketwatch/historical/","scope":"free research export; legacy binary identity/order/cutoff and current production/public-use scope unresolved; newer S3 requester pays prohibited","archive_allowed":false,"production_allowed":false,"publication_allowed":false,"probe_allowed":true},
+    "histdata_m1":{"access":"CANDIDATE_RESEARCH_ONLY","terms":"https://www.histdata.com/f-a-q/","scope":"free historical backtesting, fixed EST M1 Bid. Production/public data use not independently cleared; only historical availability checks","archive_allowed":false,"production_allowed":false,"publication_allowed":false,"probe_allowed":true},
+    "sse_szse_disclosure":{"access":"PUBLIC_IDENTITY_ONLY","scope":"official fund metadata/listing evidence, not price data licensing","archive_allowed":true,"production_allowed":false,"publication_allowed":true,"probe_allowed":true},
+    "same_contract_provider":{"access":"NOT_RUN","scope":"must bind exact contract and roll policy; no generic futures proxy","archive_allowed":false,"production_allowed":false,"publication_allowed":false}
+  }
+}

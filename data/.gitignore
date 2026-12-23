@@ -1,0 +1,9 @@
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+raw/
+candidate/
+*.csv
+*.parquet
+*.bi5

@@ -1,0 +1,19 @@
+{
+  "version": "v4.2-V-baseline-research-v1",
+  "strategy": "GB0",
+  "formal_status": "RESEARCH_ASSUMPTION_NOT_VALIDATED",
+  "atr_window": 20,
+  "zone_anchor_left_right": 2,
+  "risk_buffer_atr": 0.10,
+  "target_buffer_atr": 0.05,
+  "breakout_buffer_atr": 0.10,
+  "entry_type": "next_open",
+  "order_wait_bars": 1,
+  "retest_wait_bars": 6,
+  "min_rr_net": 1.5,
+  "max_hold_bars": 20,
+  "apply_adx": false,
+  "apply_half_bar_confirmation": false,
+  "apply_score": false,
+  "apply_strict_monotonicity": false
+}

@@ -1,0 +1,334 @@
+"""v4.2 production hard gates, independent scoring and deterministic rankings.
+
+No historical research defaults or estimated-only costs are acceptable as formal
+qualification. A plan contains its own quote/entry/stop/target and its separate
+strategy facts; no combining price fields between plans.
+"""
+from __future__ import annotations
+from pathlib import Path
+import json
+from math import isfinite
+from collections import Counter
+from datetime import datetime,timezone
+
+UNKNOWN=None
+QUALITY={"S":0,"A":1,"B":2}
+PASS="TRUE"
+FAIL="FALSE"
+COMMON_NAMES=("data_quality","checks_5_of_5","effective_mw_zone","direction_known",
+              "entry_verified","stop_valid","target_verified","rr_current_net",
+              "active_lifecycle","path_resolved","tool_direction_allowed","special_risk_resolved")
+SOURCE_ROOT=Path(__file__).resolve().parents[3]
+
+def config():
+    return json.loads((SOURCE_ROOT/"config/production_ranking.json").read_text(encoding="utf-8"))
+
+def truth(v):
+    if v is True or v in ("TRUE","PASS"): return True
+    if v is False or v in ("FALSE","FAIL"): return False
+    return None
+
+def AND(*items):
+    values=[truth(x) for x in items]
+    return False if False in values else (True if all(v is True for v in values) else None)
+
+def OR(*items):
+    values=[truth(x) for x in items]
+    return True if True in values else (False if all(v is False for v in values) else None)
+
+def num(v):
+    try:
+        x=float(v)
+        return x if not isinstance(v,bool) and isfinite(x) else None
+    except (TypeError,ValueError):return None
+
+def _gte(v,t):
+    v=num(v)
+    return v>=t if v is not None else None
+
+def _eq_direction(x,direction):
+    d=str(direction).upper(); x=str(x).upper()
+    return (d in {"UP","LONG"} and x in {"UP","LONG","BULL","BULLISH"}) or (d in {"DOWN","SHORT"} and x in {"DOWN","SHORT","BEAR","BEARISH"})
+
+def score_independent(method,*,direction,periods,zone_stars,zone_touched,reaction_atr,
+                     pa_stars=None,g_checks=None,rr_net=None,rr_high_reviewed=False,
+                     entry_state=None,confirmed_age_bars=None):
+    """Chapter31 scores. Unknown scoring facts yield zero points, not invented
+    trend/quality; decisive unknowns must already block independent gates.
+    """
+    env=0
+    for period,weight in {"MN":6,"W1":8,"D1":6}.items():
+        state=periods.get(period)
+        if _eq_direction(state,direction):env+=weight
+        elif str(state).upper() in {"RANGE","SIDEWAYS","RANGING","震荡"}:env+=weight//2
+    s=num(zone_stars)
+    base={3.5:14,4.:16,4.5:18,5.:20}.get(s,0)
+    r=num(reaction_atr)
+    reaction=5 if zone_touched is True and r is not None and r>=1 else (
+        4 if zone_touched is True and r is not None and r>=.5 else (
+        2 if zone_touched is True and r is not None else 0))
+    if method=="PA":
+        n=num(pa_stars)
+        q=int(n)*5 if n is not None and n.is_integer() and 2<=n<=5 else 0
+    elif method=="G":
+        flags=g_checks or ()
+        if isinstance(flags,dict): flags=list(flags.values())
+        q=5*sum(x is True for x in list(flags)[:5])
+    else: raise ValueError("Unknown independent method")
+    rr=num(rr_net)
+    rr_score=0
+    if rr is not None and (rr<=8 or rr_high_reviewed):
+        rr_score=20 if rr>=3 else 17 if rr>=2.5 else 14 if rr>=2 else 10 if rr>=1.5 else 0
+    maturity={"ELIGIBLE":6,"EXECUTABLE":6,"WAIT_ENTRY":3,"WAIT_CONFIRM":1}.get(entry_state,0)
+    age=num(confirmed_age_bars)
+    fresh=0
+    if age is not None and age.is_integer() and 0<=age<=6:
+        fresh=4 if age<=1 else 3 if age<=3 else 2 if age<=5 else 1
+    result={"environment":env,"zone_quality":base+reaction,"signal_quality":q,"net_rr":rr_score,"execution":maturity+fresh}
+    return {**result,"score":sum(result.values())}
+
+def rank_grade(eligible,score,status=None):
+    if status in {"INVALID","EXPIRED","MISSED","COMPLETED","PATH_UNKNOWN","CONFLICT"}:return "D"
+    if status in {"WAIT_CONFIRM","WAIT_ENTRY","WAIT_RETEST","SIGNAL","WATCH","TOUCH"}:return "C"
+    if eligible is None:return "U"
+    if eligible is False or score is None or score<70:return "C"
+    return "A+" if score>=90 else "A" if score>=80 else "B"
+
+def _special_asset(asset,plan):
+    """Asset-specific gates, independent from strategy scoring."""
+    iid=asset.get("instrument_id","")
+    a=asset.get("asset_class","").upper()
+    direction=plan.get("direction")
+    down=_eq_direction(direction,"DOWN")
+    reasons=[]; gates=[]
+    if iid.startswith("A") or a=="ETF":
+        if down:gates.append(False);reasons.append("ETF_DOWN_RISK_ONLY")
+        turnover=num(asset.get("avg_turnover_20_cny")); gates.append(_gte(turnover,50_000_000))
+        if turnover is None or turnover<50_000_000:reasons.append("ETF_LIQUIDITY_UNVERIFIED_OR_LOW")
+        stop_atr=num(plan.get("stop_distance_d1_atr"))
+        gates.append(_gte(stop_atr,1.5))
+        if stop_atr is None or stop_atr<1.5:reasons.append("ETF_STOP_DISTANCE_RECHECK_REQUIRED")
+        for field in ("tradable_scale_verified","historical_rules_verified","availability_verified"):
+            v=truth(asset.get(field));gates.append(v)
+            if v is not True: reasons.append("ETF_"+field.upper())
+        if iid in {"A21","A22","A23","A24"} or asset.get("is_cross_border") is True:
+            comparable=truth(asset.get("comparable_valuation_verified"))
+            premium=num(asset.get("premium_pct"))
+            gates.append(AND(comparable,premium<10 if premium is not None else None,
+                             asset.get("cross_border_checks_passed")))
+            if comparable is not True or premium is None:reasons.append("ETF_VALUATION_UNKNOWN")
+            elif premium>=10:reasons.append("ETF_HIGH_PREMIUM_EXCLUDED")
+            elif premium>5:reasons.append("ETF_PREMIUM_RISK_WARNING")
+    if iid in {"G01","G02","G03","R01","R02","R03","R04","R05"}:
+        gates.append(truth(plan.get("mapped_trade_tool_verified")))
+        if truth(plan.get("mapped_trade_tool_verified")) is not True:reasons.append("STRUCTURE_ONLY_NO_TRADABLE_TOOL")
+    if iid in {"G13","G14","R06","R07","R08"}:
+        v=truth(plan.get("specific_contract_verified"));gates.append(v)
+        if v is not True:reasons.append("SPECIFIC_TRADABLE_CONTRACT_UNVERIFIED")
+    if iid in {"G15","G16"} and down:
+        v=truth(plan.get("mapped_short_tool_verified"));gates.append(v)
+        if v is not True:reasons.append("CRYPTO_SPOT_DOWN_RISK_ONLY")
+    liquidity=num(asset.get("avg_turnover_20_usd"))
+    if not iid.startswith("A") and a not in {"FX","FOREX"} and liquidity is not None and liquidity<10_000_000:
+        v=truth(plan.get("actual_liquidity_execution_verified"));gates.append(v)
+        if v is not True:reasons.append("LOW_LIQUIDITY_EXECUTION_UNVERIFIED")
+    return AND(*gates),reasons
+
+def assess_plan(asset,plan,*,require_scope=True,allow_synthetic=False):
+    """Return all gates and independent score; only literal verified facts pass.
+
+    Canonical plan keys: method PA/G, direction, timeframe, status, score or
+    score_details, common (mapping of 12 boolean/None facts), independent
+    (specific booleans), rr_net, quote_verified, cost_verified, zone_stars,
+    entry, stop, target, confirmation_time and event_id. Missing facts fail
+    closed; score can come from independently-calculated verified score.
+    Scope binding is a consumer integrity proof, not a strategy threshold.
+    Only explicit isolated mathematical fixtures may opt out of scope; real
+    production callers use the strict default and never enable synthetic lanes.
+    """
+    method=plan.get("method")
+    if method not in {"PA","G"}:raise ValueError("method must be PA or G")
+    common=plan.get("common") or {}
+    gates={name:truth(common.get(name)) for name in COMMON_NAMES}
+    grade=asset.get("quality_grade")
+    gates["data_quality"]=AND(gates["data_quality"],grade in QUALITY if grade is not None else None)
+    gates["checks_5_of_5"]=AND(gates["checks_5_of_5"],num(asset.get("checks_passed"))==5 if num(asset.get("checks_passed")) is not None else None)
+    gates["effective_mw_zone"]=AND(gates["effective_mw_zone"],_gte(plan.get("zone_stars"),3.5))
+    rr=num(plan.get("rr_net"))
+    gates["rr_current_net"]=AND(gates["rr_current_net"],_gte(rr,1.5),
+         truth(plan.get("cost_verified")),truth(plan.get("quote_verified")),
+         truth(plan.get("rr_high_reviewed")) if rr is not None and rr>8 else True)
+    status=plan.get("status")
+    gates["active_lifecycle"]=AND(gates["active_lifecycle"],status=="ELIGIBLE" if status is not None else None)
+    gates["path_resolved"]=AND(gates["path_resolved"],False if status=="PATH_UNKNOWN" else True)
+    entry,stop,target=(num(plan.get(k)) for k in ("entry","stop","target"))
+    if all(x is not None for x in (entry,stop,target)):
+        good=(stop<entry<target) if _eq_direction(plan.get("direction"),"UP") else (target<entry<stop) if _eq_direction(plan.get("direction"),"DOWN") else None
+        gates["stop_valid"]=AND(gates["stop_valid"],good)
+        gates["target_verified"]=AND(gates["target_verified"],good)
+    else:
+        gates["entry_verified"]=AND(gates["entry_verified"],None)
+    special,reasons=_special_asset(asset,plan)
+    # Actual runtime adapter plans carry their source asset identity. Never
+    # let a second symbol's independent method qualify this asset's OR.
+    scope_bad=any(plan.get(k) is not None and asset.get(k) is not None and plan[k]!=asset[k]
+                  for k in ("instrument_id","symbol","snapshot_id"))
+    scope_missing=any(not isinstance(x.get(k),str) or not x[k].strip()
+                      for x in (asset,plan) for k in ("instrument_id","symbol","snapshot_id"))
+    if scope_bad:
+        gates["data_quality"]=False
+        reasons.append("PLAN_ASSET_SCOPE_MISMATCH")
+    elif require_scope and scope_missing:
+        gates["data_quality"]=AND(gates["data_quality"],None)
+        reasons.append("PLAN_ASSET_SCOPE_UNVERIFIED")
+    if plan.get("synthetic_fixture") is True and allow_synthetic is not True:
+        gates["data_quality"]=False
+        reasons.append("SYNTHETIC_PLAN_FORBIDDEN_IN_REAL_PRODUCTION")
+    gates["special_risk_resolved"]=AND(gates["special_risk_resolved"],special)
+    facts=plan.get("independent") or {}
+    required=("signal","entry_path_current","specific_conditions") if method=="PA" else ("signal","entry_path_current","specific_conditions","adx_pass")
+    independent={n:truth(facts.get(n)) for n in required}
+    if plan.get("score_details"):
+        score=num(plan["score_details"].get("score"))
+    else:score=num(plan.get("score"))
+    if plan.get("score_verified") is not True:score=None
+    if score is not None and not 0<=score<=100:score=None
+    method_pass=AND(*independent.values(),_gte(score,70))
+    common_pass=AND(*gates.values())
+    eligible=AND(common_pass,method_pass)
+    for name,v in gates.items():
+        if v is not True:reasons.append(name.upper()+"_"+("FAILED" if v is False else "UNKNOWN"))
+    for name,v in independent.items():
+        if v is not True:reasons.append(method+"_"+name.upper()+"_"+("FAILED" if v is False else "UNKNOWN"))
+    if score is None:reasons.append("INDEPENDENT_SCORE_UNKNOWN")
+    elif score<70:reasons.append("INDEPENDENT_SCORE_INSUFFICIENT")
+    return {**plan,"method":method,"score":score,"common_pass":common_pass,"method_pass":method_pass,
+            "eligible":eligible,"common_facts":gates,"independent_facts":independent,
+            "reasons":list(dict.fromkeys(reasons)),"grade":rank_grade(eligible,score,status)}
+
+def _time_rank(v):
+    if v is None:return 0
+    try:
+        d=datetime.fromisoformat(str(v).replace("Z","+00:00"))
+        if d.tzinfo is None:return 0
+        return d.timestamp()
+    except (ValueError,OverflowError):return 0
+
+def _op_key(p,iid=""):
+    return (-float(p["score"]),-float(p.get("zone_stars") or 0),-float(p.get("rr_net") or 0),
+            QUALITY.get(p.get("quality_grade"),9),-_time_rank(p.get("confirmation_time")),iid,str(p.get("event_id") or ""),p["method"])
+
+def _similar_zone(a,b):
+    if a.get("zone_id") is not None and a.get("zone_id")==b.get("zone_id"):return True
+    lo1,hi1,lo2,hi2=map(num,(a.get("zone_lower"),a.get("zone_upper"),b.get("zone_lower"),b.get("zone_upper")))
+    # Missing proximity evidence on the same timeframe is handled cautiously.
+    if None in (lo1,hi1,lo2,hi2):return True
+    return max(lo1,lo2)<=min(hi1,hi2)
+
+def combine_asset(asset,plans,*,require_scope=True,allow_synthetic=False):
+    """Preserve all independent plans, select one display plan without price
+    stitching. Qualified opposite methods in comparable zone/timeframe go to
+    CONFLICT; cross-timeframe divergences are independently disclosed.
+    """
+    assessed=[{**assess_plan(asset,p,require_scope=require_scope,allow_synthetic=allow_synthetic),"quality_grade":asset.get("quality_grade")} for p in plans]
+    qualified=[p for p in assessed if p["eligible"] is True]
+    pa=[p for p in assessed if p["method"]=="PA"]
+    gg=[p for p in assessed if p["method"]=="G"]
+    # If a method was genuinely NOT_RUN/UNKNOWN, preserve unknown.
+    def method_state(rows,key):
+        if rows:return OR(*(p["eligible"] for p in rows))
+        return False if asset.get(key) in {"NO_SIGNAL","INSUFFICIENT","INVALID","EXPIRED"} else None
+    pa_state,g_state=method_state(pa,"pa_status"),method_state(gg,"g_status")
+    conflicts=[]; divergences=[]
+    for p in qualified:
+        for q in qualified:
+            if p["method"]!="PA" or q["method"]!="G" or _eq_direction(p.get("direction"),q.get("direction")):continue
+            if p.get("timeframe")==q.get("timeframe") and _similar_zone(p,q):
+                conflicts.append([p.get("event_id"),q.get("event_id")])
+            else:
+                divergences.append([p.get("event_id"),q.get("event_id")])
+    result={**asset,"plans":assessed,"pa_pass":pa_state,"g_pass":g_state,
+            "eligible":OR(pa_state,g_state),"conflicts":conflicts,"timeframe_or_zone_divergences":divergences,
+            "rank_score":None,"display_plan":None,"method_label":None,"qualified_plans":qualified}
+    if conflicts:
+        result.update({"formal_status":"CONFLICT","eligible":False,"formal_direction":None,"primary_reason":"方向冲突"})
+        return result
+    if not qualified:
+        statuses=[p.get("status") for p in assessed]
+        if result["eligible"] is None or asset.get("quality_grade") not in QUALITY:
+            status="UNKNOWN"
+        elif "PATH_UNKNOWN" in statuses:status="PATH_UNKNOWN"
+        elif "WAIT_CONFIRM" in statuses:status="WAIT_CONFIRM"
+        elif "WAIT_RETEST" in statuses:status="WAIT_RETEST"
+        elif "WAIT_ENTRY" in statuses:status="WAIT_ENTRY"
+        elif "SIGNAL" in statuses:status="SIGNAL"
+        elif all(asset.get(k)=="NO_SIGNAL" for k in ("pa_status","g_status")):status="NO_SIGNAL"
+        elif "NOT_RUN" in {asset.get("pa_status"),asset.get("g_status")}:status="NOT_RUN"
+        else:status="INSUFFICIENT"
+        result.update({"formal_status":status,"primary_reason":"数据限制" if asset.get("quality_grade") not in QUALITY else status})
+        return result
+    best=sorted(qualified,key=lambda p:_op_key(p,asset.get("instrument_id","")))[0]
+    # Legends are combined only for independent plans in same direction and
+    # comparable zone and same timeframe. Unrelated qualified plans stay intact.
+    same=[p for p in qualified if _eq_direction(p.get("direction"),best.get("direction"))
+          and _similar_zone(p,best) and p.get("timeframe")==best.get("timeframe")]
+    methods={p["method"] for p in same}
+    label="老耿交易法＋裸K线交易法" if methods=={"PA","G"} else "裸K线交易法" if best["method"]=="PA" else "老耿交易法"
+    result.update({"rank_score":best["score"],"display_plan":best,"method_label":label,"formal_status":"ELIGIBLE",
+                   "formal_direction":best.get("direction"),"primary_reason":None,"display_related_plans":same})
+    return result
+
+def _group_caps(board,conf):
+    if board.startswith("global"):
+        return [(set(g["ids"]),g["max"],g["name"]) for g in conf["global_groups"]]
+    if board=="etf_opportunities":
+        return [(set(c["ids"]),conf["max_per_etf_category"],c["name"]) for c in conf["etf_categories"]]+[
+                (set(t["ids"]),conf["max_etf_per_theme"],t["name"]) for t in conf["etf_themes"]]
+    return []
+
+def _select(sorted_items,board,conf,existing=()):
+    selected=list(existing);excluded=[]
+    ids={r["instrument_id"] for r in selected}
+    caps=_group_caps(board,conf)
+    for item in sorted_items:
+        if item["instrument_id"] in ids:continue
+        blocked=[label for members,cap,label in caps if item["instrument_id"] in members and sum(r["instrument_id"] in members for r in selected)>=cap]
+        if blocked:
+            excluded.append({"instrument_id":item["instrument_id"],"board":board,"reason":"CORRELATION_LIMIT","groups":blocked})
+        elif len(selected)>=conf["max_entries"]:
+            excluded.append({"instrument_id":item["instrument_id"],"board":board,"reason":"RANK_LIMIT"})
+        else:
+            selected.append(item);ids.add(item["instrument_id"])
+    return selected,excluded
+
+def rank_boards(assets,conf=None):
+    conf=conf or config()
+    boards={};excluded=[]
+    def pool(a):return a.get("pool")
+    def attention_ok(a):
+        attention=num(a.get("attention"))
+        premium=num(a.get("premium_pct"))
+        return (a.get("structure_qualified") is True and a.get("zone_valid") is True and
+                a.get("structure_state") in {"WATCH","TOUCH","BREAKOUT","WAIT_RETEST","RETEST","APPROACH","TESTING"}
+                and attention is not None and attention>=conf["attention_min"]
+                and not (a["instrument_id"].startswith("A") and a.get("comparable_valuation_verified") is True and premium is not None and premium>=15))
+    for prefix in ("global","etf"):
+        attention=sorted((a for a in assets if pool(a)==prefix and attention_ok(a)),
+                         key=lambda a:(-a["attention"],a["instrument_id"]))
+        board=prefix+"_attention"
+        entries,removed=_select(attention,board,conf)
+        boards[board]=entries; excluded.extend(removed)
+        opportunities=sorted((a for a in assets if pool(a)==prefix and a.get("eligible") is True and a.get("display_plan") and a.get("formal_status")=="ELIGIBLE"),
+          key=lambda a:_op_key(a["display_plan"],a["instrument_id"]))
+        board=prefix+"_opportunities"
+        entries,removed=_select(opportunities,board,conf)
+        excluded.extend(removed)
+        if prefix=="global" and len(entries)<conf["max_entries"]:
+            reserve=sorted((a for a in assets if pool(a)=="reserve" and a.get("eligible") is True and a.get("display_plan") and a.get("formal_status")=="ELIGIBLE"),
+            key=lambda a:_op_key(a["display_plan"],a["instrument_id"]))
+            entries,removed=_select(reserve,board,conf,entries)
+            excluded.extend(removed)
+        boards[board]=entries
+    return {"boards":boards,"excluded":excluded,"counts":{key:len(value) for key,value in boards.items()},
+            "core_global_formal_count":sum(a.get("pool")=="global" and a.get("eligible") is True for a in assets),
+            "reserve_used":any(a.get("pool")=="reserve" for a in boards["global_opportunities"])}

@@ -221,3 +221,22 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Research artifacts: retain privately, never publish unlicensed raw bars.
+data/*.sqlite*
+data/raw/
+data/snapshots/
+data/sample/*.csv
+*.pem
+*.key
+.gdt-deploy-key/
+__pycache__/
+*.pyc
+.venv/
+
+# Private candidate processing proof: historical source usage rights do not
+# imply public derivative rights. Do not publish diagnostic event outcomes.
+results/production/priority_five_stage_proof.json
+
+# Never commit private HTML or source-derived local-only report cache
+data/private_reports/

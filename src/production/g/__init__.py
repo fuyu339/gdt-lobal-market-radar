@@ -1,0 +1,729 @@
+"""Production v4.2 老耿 G1/G2/G3/G4 rules (not v4.2-V research).
+
+Single *historically frozen execution-time* zone version replay. An upstream
+snapshot/archive supplies zone/obstacle evidence available at that time, not
+a modern snapshot projected backwards. External evidence is tri-state;
+UNKNOWN cannot enter a formal list. No orders or live trading.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from math import isfinite
+from numbers import Integral
+from typing import Literal
+import pandas as pd
+from src.indicators import compute_indicators
+
+Truth = bool | None
+
+
+def and3(*values: Truth) -> Truth:
+    if any(v is False for v in values):
+        return False
+    if any(v is not True for v in values):
+        return None
+    return True
+
+
+def _positive(x):
+    try:
+        return isfinite(float(x)) and float(x) > 0
+    except (ValueError, TypeError):
+        return False
+
+
+def _finite_nonnegative(x):
+    try:
+        return isfinite(float(x)) and float(x) >= 0
+    except (ValueError, TypeError):
+        return False
+
+
+@dataclass(frozen=True)
+class FrozenZone:
+    zone_id: str
+    lower: float
+    upper: float
+    role: Literal["support", "resistance"]
+    stars: float | None
+    frozen_idx: int                # execution bar position of pre-event close
+    period: str                   # own zone timeframe
+    linked_mw_stars: float | None = None
+    valid: Truth = None
+    version: str | int = 1
+
+    @classmethod
+    def from_structure(cls, zone, execution_bars, *, frozen_idx: int, valid: Truth = None):
+        """Adapt structure snapshot using EXPLICIT execution freeze index.
+
+        Caller must verify snapshot existed at this bar's close and linkage
+        is historical. Own-timeframe created_idx is never reused as exec idx.
+        """
+        if not 0 <= frozen_idx < len(execution_bars):
+            raise ValueError("Invalid execution freeze position")
+        stars = getattr(zone, "zone_stars", None)
+        period = getattr(zone, "timeframe", None)
+        linked = getattr(zone, "parent_stars", None)
+        if period in {"MN","W1"} and stars is not None and stars >= 3.5:
+            linked = stars
+        elif getattr(zone,"associated_mn_w1",False) is not True:
+            linked = None
+        return cls(str(zone.zone_id), float(zone.zone_lower), float(zone.zone_upper),
+                   zone.kind, stars, frozen_idx, period, linked,
+                   and3(valid, True if zone.active else False), zone.zone_version)
+
+    @property
+    def formal_stars(self):
+        # Linked monthly/weekly quality supplies execution-zone position score.
+        return self.stars if self.period in {"MN","W1"} and self.stars is not None and self.stars>=3.5 else self.linked_mw_stars
+
+
+@dataclass(frozen=True)
+class Obstacle:
+    obstacle_id: str
+    lower: float
+    upper: float
+    role: Literal["support","resistance","both"]
+    stars: float | None = None
+    kind: Literal["horizontal","density","trendline","channel","gap","role_conversion"] = "horizontal"
+    valid: Truth = None
+    available_idx: int | None = None     # first bar-close when usable
+    evidence_verified: Truth = None      # includes not-repaid gap/valid conversion
+
+
+@dataclass(frozen=True)
+class QuoteEvidence:
+    reference_price: float | None = None
+    reference_idx: int | None = None
+    current_price: float | None = None
+    current_idx: int | None = None
+    c_win: float | None = None
+    c_loss: float | None = None
+    quote_verified: Truth = None
+    costs_verified: Truth = None
+    reference_is_first: Truth = None
+    reference_at_open: Truth = None
+    quote_source: str | None = None
+    cost_source: str | None = None
+    rr_gt8_reviewed: Truth = None
+    cost_basis: object | None = None
+
+
+@dataclass(frozen=True)
+class CommonEvidence:
+    quality: str | None = None
+    necessary_checks: tuple[Truth, ...] | None = None
+    direction_allowed: Truth = None
+    protection_reasonable: Truth = None
+    liquidity_valuation_ok: Truth = None
+    path_conflict_free: Truth = None
+
+
+@dataclass
+class GEvent:
+    path: str
+    direction: str
+    status: str = "WATCH"
+    event_id: str | None = None
+    instrument: str = ""
+    timeframe: str = ""
+    zone_id: str = ""
+    zone_version: str | int = 1
+    zone_lower: float | None = None
+    zone_upper: float | None = None
+    zone_stars: float | None = None
+    signal_idx: int | None = None
+    signal_time: str | None = None
+    p_idx: int | None = None
+    p_body: float | None = None
+    p_body_mean: float | None = None
+    midpoint: float | None = None
+    breakout_idx: int | None = None
+    confirmation_idx: int | None = None
+    confirmation_time: str | None = None
+    confirmation_boundary: float | None = None
+    confirmation_price: float | None = None     # actual first tradable quote only
+    stop: float | None = None
+    target: float | None = None
+    target_obstacle: str | None = None
+    pre_stop: float | None = None
+    rr_current: float | None = None
+    rr_plan: float | None = None
+    rr_best: float | None = None
+    rr_standard: float | None = None # PA-only K5; always N/A for G
+    rr_net: float | None = None
+    reaction_atr: float | None = None
+    adx_pass: Truth = None
+    score: int | None = None
+    score_breakdown: dict = field(default_factory=dict)
+    g_pass: Truth = None
+    common_pass: Truth = None
+    eligible: Truth = None
+    grade: str = "U"
+    gates: dict[str, Truth] = field(default_factory=dict)
+    flags: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    retest_observations: list[dict] = field(default_factory=list)
+    transitions: list[dict] = field(default_factory=list)
+    last_status_idx: int | None = None
+    evaluated_at: str | None = None
+    reference_quote_index: int | None = None
+    current_quote: float | None = None
+    effective_entry: float | None = None
+    quality_core: tuple[Truth,Truth,Truth] = (None,None,None)
+    quality_confirmation_body: Truth = None
+    quality_confirmation_distance: Truth = None
+
+    def transition(self, status, idx=None, reason=""):
+        self.status = status
+        self.last_status_idx = idx
+        self.transitions.append({"state": status,"idx": idx,"reason":reason})
+        if reason:
+            self.notes.append(reason)
+
+    def flag(self, flag):
+        if flag not in self.flags:
+            self.flags.append(flag)
+
+
+def adx_filter(adx, previous_adx, plus_di, minus_di, direction) -> Truth:
+    """Chapter 27 exact threshold: rising ADX≥25 and strictly winning DI."""
+    values = (adx, previous_adx, plus_di, minus_di)
+    if not all(_finite_nonnegative(v) for v in values):
+        return None
+    if adx >= 25 and adx > previous_adx:
+        if plus_di == minus_di:
+            return False
+        return bool(plus_di > minus_di if direction == "long" else minus_di > plus_di)
+    return True
+
+
+def buffers(instrument,timeframe,tick_size,atr_prior):
+    """Chapter 28 buffers. δ and ATR must both be verified usable upstream."""
+    if not _positive(tick_size) or not _positive(atr_prior):
+        return None
+    eu4 = instrument.upper().replace("/","") == "EURUSD" and timeframe == "H4"
+    breakout = 0.0005 if eu4 else max(tick_size, .10*atr_prior)
+    return breakout, breakout, max(tick_size,.05*atr_prior)
+
+
+def _first_obstacle(obstacles, zone, direction, signal_idx, reference, atr, buffer, complete):
+    """Audited empty != unchecked; never use an unproven farther target."""
+    obstacles=tuple(obstacles)
+    if len({o.obstacle_id for o in obstacles})!=len(obstacles):
+        return None,None,None,"DUPLICATE_OBSTACLE_ID"
+    if not (_positive(reference) and _positive(atr) and _finite_nonnegative(buffer)):
+        return None,None,None,"OBSTACLE_SEARCH_INPUT_INVALID"
+    eligible, unverified_near = [], []
+    role="resistance" if direction=="long" else "support"
+    opposite="support" if direction=="long" else "resistance"
+    valid_kinds={"horizontal","density","trendline","channel","gap","role_conversion"}
+    for obs in obstacles:
+        if obs.obstacle_id == zone.zone_id: continue
+        valid_idx=isinstance(obs.available_idx,Integral) and not isinstance(obs.available_idx,bool) and obs.available_idx>=0
+        if valid_idx and obs.available_idx > signal_idx:
+            continue
+        reviewed=obs.evidence_verified is True and valid_idx
+        if obs.valid is False and reviewed: continue
+        if obs.role==opposite and reviewed: continue
+        if not (_positive(obs.lower) and _positive(obs.upper) and obs.lower <= obs.upper):
+            complete=False;continue
+        if direction == "long":
+            if obs.upper < reference: continue
+            dist = max(0,obs.lower-reference)
+            target = obs.lower-buffer
+        else:
+            if obs.lower > reference: continue
+            dist = max(0,reference-obs.upper)
+            target = obs.upper+buffer
+        if dist > 4*atr: continue
+        if reviewed and obs.valid is True and obs.role in (role,"both"):
+            if obs.kind=="horizontal" and _finite_nonnegative(obs.stars) and obs.stars<3:
+                continue
+            proven=valid_idx and obs.kind in valid_kinds and (
+                obs.kind!="horizontal" or _finite_nonnegative(obs.stars) and obs.stars>=3)
+            if proven:
+                eligible.append((dist,str(obs.obstacle_id),target));continue
+        unverified_near.append((dist,str(obs.obstacle_id),target))
+    if complete is not True:
+        return None,None,None,"OBSTACLE_SET_INCOMPLETE"
+    if not eligible:
+        if unverified_near:return None,None,None,"NEARER_OBSTACLE_UNVERIFIED"
+        return None,None,False,"AUDITED_NO_RELIABLE_OBSTACLE_WITHIN_4ATR"
+    dist, oid, target = min(eligible)
+    if any(x[0] <= dist for x in unverified_near):
+        return None,None,None,"NEARER_OBSTACLE_UNVERIFIED"
+    return target,oid,True,"FIRST_OBSTACLE_FROZEN"
+
+def _touched(row,zone):
+    return row.low <= zone.upper and row.high >= zone.lower
+
+
+def _directional(row,d):
+    return d*(row.close-row.open)>0
+
+
+def _beyond(row, boundary,d):
+    return d*(row.close-boundary)>0
+
+
+def _target_hit(row,target,d):
+    return target is not None and (row.high >= target if d == 1 else row.low <= target)
+
+
+def _stop_hit(row,stop,d):
+    return stop is not None and (row.low <= stop if d == 1 else row.high >= stop)
+
+
+def _valid_ohlc(bars):
+    if not bars.index.is_unique or not bars.index.is_monotonic_increasing:
+        return False
+    cols = ["open","high","low","close"]
+    if any(c not in bars for c in cols):
+        return False
+    for _, row in bars.iterrows():
+        if "is_closed" in bars and row["is_closed"] not in (True,1):
+            return False
+        if not all(_positive(row[c]) for c in cols):
+            return False
+        if row.high < max(row.open,row.close,row.low) or row.low > min(row.open,row.close,row.high):
+            return False
+    return True
+
+
+def _score_environment(environment,direction):
+    score=0
+    for period, points in (("MN",6),("W1",8),("D1",6)):
+        val=(environment or {}).get(period)
+        if val in ("up","bullish","long") and direction=="long" or val in ("down","bearish","short") and direction=="short":
+            score += points
+        elif val in ("range","sideways","ranging","震荡"):
+            score += points//2
+    return score
+
+
+def _score_zone(stars, reacted):
+    base={5:20,4.5:18,4:16,3.5:14}.get(stars,0)
+    reaction=0 if reacted is None else 5 if reacted>=1 else 4 if reacted>=.5 else 2
+    return base+reaction
+
+
+def _score_rr(value, reviewed):
+    if value is None or value<1.5 or value>8 and reviewed is not True:
+        return 0
+    return 20 if value>=3 else 17 if value>=2.5 else 14 if value>=2 else 10
+
+
+def _grade(eligibility, score, status):
+    if status in {"INVALID","EXPIRED","MISSED","COMPLETED","NOT_APPLICABLE"}:
+        return "D"
+    if eligibility is None:
+        return "U"
+    if eligibility is not True:
+        return "C"
+    return "A+" if score>=90 else "A" if score>=80 else "B" if score>=70 else "C"
+
+
+def evaluate_g(event: GEvent, *, common=None, quote=None, environment=None, cutoff_idx=None):
+    """Calculate independent hard gates and chapter 31 score, never override gates."""
+    common=common or CommonEvidence()
+    quote=quote or QuoteEvidence()
+    assert event.path in {"G1","G2","G3","G4"}
+    event.gates["data_quality"] = None if common.quality is None else common.quality in {"S","A","B"}
+    checks=common.necessary_checks
+    event.gates["five_necessary_checks"] = (None if checks is None or len(checks)!=5 else and3(*checks))
+    symbol=event.instrument.upper().replace("/","").split(".")[0]
+    domestic_etf=bool(symbol.isdigit() and len(symbol)==6)
+    if symbol in {"DXY","US2Y","US10Y"} or domestic_etf and event.direction=="short":
+        event.gates["direction_allowed"]=False
+    else:
+        event.gates["direction_allowed"] = common.direction_allowed
+    event.gates["protection_reasonable"] = common.protection_reasonable
+    event.gates["liquidity_valuation"] = common.liquidity_valuation_ok
+    event.gates["path_order"] = False if "PATH_UNKNOWN" in event.flags else common.path_conflict_free
+    event.gates["active"] = event.status not in {"INVALID","EXPIRED","COMPLETED","MISSED","NOT_APPLICABLE"}
+    if event.status=="UNKNOWN":
+        event.gates["active"]=None
+    event.gates["adx"] = event.adx_pass
+    age=None if event.confirmation_idx is None or cutoff_idx is None else max(0,cutoff_idx-event.confirmation_idx)
+    envscore=_score_environment(environment,event.direction)
+    zonescore=_score_zone(event.zone_stars,event.reaction_atr)
+    quality=5*sum(v is True for v in (*event.quality_core,event.quality_confirmation_body,event.quality_confirmation_distance))
+    rrscore=_score_rr(event.rr_net,quote.rr_gt8_reviewed)
+    if event.status in {"INVALID","EXPIRED","COMPLETED","MISSED","NOT_APPLICABLE","UNKNOWN"}:
+        maturity=0
+    elif event.gates.get("quote") is True and event.gates.get("cost") is True and event.gates.get("confirmation_boundary") is True:
+        maturity=6
+    elif event.confirmation_idx is not None:
+        maturity=3
+    elif event.signal_idx is not None:
+        maturity=1
+    else:
+        maturity=0
+    fresh=0 if age is None or age>6 or event.gates["active"] is not True else 4 if age<=1 else 3 if age<=3 else 2 if age<=5 else 1
+    event.score_breakdown={"environment":envscore,"zone_quality":zonescore,"g_quality":quality,
+                           "net_rr":rrscore,"execution":maturity+fresh}
+    event.score=sum(event.score_breakdown.values())
+    event.gates["score_70"]=event.score>=70 if event.confirmation_idx is not None else None
+    common_keys=("data_quality","five_necessary_checks","zone","quote","protection_reasonable",
+                 "target","rr","active","path_order","direction_allowed","liquidity_valuation",
+                 "cost","price_order","history","rr_gt8","timeframe")
+    event.common_pass=and3(*(event.gates.get(k) for k in common_keys))
+    strategy_keys=("zone","trigger","confirm","adx","confirmation_boundary","score_70","active")
+    event.g_pass=and3(*(event.gates.get(k) for k in strategy_keys))
+    if event.status in {"NOT_APPLICABLE","INVALID","EXPIRED","MISSED","COMPLETED"}:
+        event.g_pass=False
+    # G_Pass itself is independent of PA but not a formal executable pass
+    # absent public gates and exact quote/cost; preserve a separate score.
+    event.g_pass=and3(event.g_pass,event.common_pass)
+    event.eligible=and3(event.common_pass,event.g_pass)
+    if event.eligible is True:
+        event.transition("ELIGIBLE",cutoff_idx,"FORMAL_HARD_CONDITIONS_AND_SCORE_PASS")
+    elif event.status=="ELIGIBLE":
+        event.transition("WAIT_ENTRY",cutoff_idx,"FORMAL_EVIDENCE_NOT_ESTABLISHED")
+    event.grade=_grade(event.eligible,event.score,event.status)
+    return event
+
+
+def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tick_size,
+             quote=None, common=None, environment=None, obstacles_complete=False,
+             history_complete=False, quality=None):
+    """Replay at least 30 recent completed execution bars plus warmup upstream.
+
+    Returns dict for each original G path. Do not supply revised/future zones;
+    freeze_idx must refer to a close before the event; select actual archived
+    snapshot. Replaying a single frozen zone doesn't replace daily archive
+    persistence or production-wide exhaustive scans.
+    """
+    common=common or CommonEvidence(quality=quality)
+    quote=quote or QuoteEvidence()
+    stories={}
+    validbars=False
+    if isinstance(bars,pd.DataFrame):
+        try:
+            validbars=_valid_ohlc(bars)
+        except (TypeError,ValueError,AttributeError):
+            validbars=False
+    indicators=compute_indicators(bars) if validbars and len(bars) else None
+    last=len(bars)-1
+    for path in ("G1","G2","G3","G4"):
+        direction="long" if path in ("G1","G3") else "short"
+        d=1 if direction=="long" else -1
+        reversal=path in ("G1","G2")
+        event=GEvent(path=path,direction=direction,instrument=instrument,timeframe=timeframe,
+                     zone_id=zone.zone_id,zone_version=zone.version,zone_lower=zone.lower,
+                     zone_upper=zone.upper,zone_stars=zone.formal_stars)
+        stories[path]=event
+        event.gates["history"]=True if history_complete else None
+        # Known structure-only instruments and domestic ETF execution periods
+        # are hard rules independent of optimistic external evidence.
+        symbol=instrument.upper().replace("/","").split(".")[0]
+        structure_only=symbol in {"DXY","US2Y","US10Y"}
+        etf_symbol=bool(symbol.isdigit() and len(symbol)==6)
+        event.gates["timeframe"]=not structure_only and (timeframe=="D1" or timeframe=="H4" and not etf_symbol)
+        event.gates["zone"]=and3(zone.valid, None if zone.formal_stars is None else zone.formal_stars>=3.5)
+        event.quality_core=(event.gates["zone"],None,None)
+        relevant=(zone.role=="support" and path in ("G1","G4")) or (zone.role=="resistance" and path in ("G2","G3"))
+        def done(status=None,idx=None,reason=""):
+            if status:
+                event.transition(status,idx,reason)
+            event.evaluated_at=str(bars.index[last]) if validbars and last>=0 else None
+            evaluate_g(event,common=common,quote=quote,environment=environment,cutoff_idx=last)
+        if not relevant:
+            done("NOT_APPLICABLE",None,"ZONE_ROLE_NOT_APPLICABLE")
+            continue
+        if (not validbars or indicators is None or not 0<=zone.frozen_idx<=last or
+            not _positive(zone.lower) or not _positive(zone.upper) or zone.lower>zone.upper or
+            not _positive(tick_size)):
+            done("UNKNOWN",None,"MISSING_VALID_COMPLETE_BARS_ZONE_OR_TICK")
+            continue
+        if event.gates["zone"] is False:
+            done("INVALID",zone.frozen_idx,"FROZEN_ZONE_POSITION_HARD_CONDITION_FAILED")
+            continue
+        if event.gates["zone"] is None:
+            event.flag("ZONE_EVIDENCE_UNVERIFIED")
+        trigger_idx=None
+        for i in range(zone.frozen_idx+1, min(last,zone.frozen_idx+12)+1 if reversal else last+1):
+            row=bars.iloc[i]
+            atr=indicators.atr20_prev.iloc[i]
+            if reversal:
+                if _touched(row,zone):
+                    trigger_idx=i
+                    break
+            else:
+                if not _positive(atr):
+                    # No proof of breakpoint status in this historical interval.
+                    event.flag("BREAKOUT_ATR_MISSING")
+                    break
+                brk,_,_=buffers(instrument,timeframe,tick_size,atr)
+                boundary=zone.upper if d==1 else zone.lower
+                if d*(row.close-boundary)>=brk:
+                    trigger_idx=i
+                    break
+        if trigger_idx is None:
+            if "BREAKOUT_ATR_MISSING" in event.flags:
+                done("UNKNOWN",None,"BREAKOUT_DETECTION_INCOMPLETE")
+            elif reversal and last-zone.frozen_idx>=12:
+                done("EXPIRED",zone.frozen_idx+12,"FIRST_TOUCH_DEADLINE_12_BARS")
+            else:
+                done("WATCH",last,"AWAIT_FIRST_TOUCH_OR_CLOSED_BREAKOUT")
+            continue
+        i=trigger_idx
+        row=bars.iloc[i]
+        atr=float(indicators.atr20_prev.iloc[i])
+        event.signal_idx=i
+        event.signal_time=str(bars.index[i])
+        event.event_id=f"{instrument}|{timeframe}|{zone.zone_id}|{path}|{direction}|{event.signal_time}"
+        event.transition("TOUCH" if reversal else "BREAKOUT",i)
+        if not _positive(atr):
+            done("UNKNOWN",i,"SIGNAL_PREVIOUS_ATR20_MISSING")
+            continue
+        _, stop_buffer, target_buffer=buffers(instrument,timeframe,tick_size,atr)
+        boundary=zone.upper if d==1 else zone.lower
+        opposite=zone.lower if d==1 else zone.upper
+        target, oid, gate, reason=_first_obstacle(obstacles,zone,direction,i,row.close,atr,target_buffer,obstacles_complete)
+        event.target=target
+        event.target_obstacle=oid
+        event.gates["target"]=gate
+        event.notes.append(reason)
+        if reversal:
+            if i<11:
+                done("UNKNOWN",i,"P_BODY_10_BAR_AND_APPROACH_HISTORY_MISSING")
+                continue
+            p=bars.iloc[i-1]
+            history=bars.iloc[i-11:i-1]
+            pbody=abs(p.close-p.open)
+            pmean=float((history.close-history.open).abs().mean())
+            event.p_idx=i-1
+            event.p_body=float(pbody)
+            event.p_body_mean=pmean
+            event.midpoint=float((p.open+p.close)/2)
+            a,b,c=(float(x) for x in bars.close.iloc[i-3:i])
+            approach=(d*(b-a)<0 and d*(c-b)<0 and
+                      all(d*(x-boundary)>0 for x in (a,b,c)))
+            p_valid=(d*(p.close-p.open)<0 and pbody>0 and pbody>=pmean)
+            s_valid=_directional(row,d) and _beyond(row,boundary,d)
+            event.gates.update(approach=approach,p_body=p_valid,s_candle=s_valid,trigger=bool(approach and p_valid and s_valid))
+            if event.gates["trigger"] is not True:
+                event.quality_core=(event.gates["zone"],False,None)
+                done("INVALID",i,"FIRST_TOUCH_FAILED_P_S_OR_STRICT_APPROACH")
+                continue
+            event.stop=float(min(zone.lower,row.low)-stop_buffer if d==1 else max(zone.upper,row.high)+stop_buffer)
+            event.confirmation_boundary=float(max(boundary,event.midpoint) if d==1 else min(boundary,event.midpoint))
+            event.transition("SIGNAL",i)
+            event.transition("WAIT_CONFIRM",i,"HALF_BODY_REQUIRES_LATER_INDEPENDENT_CLOSE")
+        else:
+            event.breakout_idx=i
+            event.gates["trigger"]=True
+            event.pre_stop=float(zone.lower-stop_buffer if d==1 else zone.upper+stop_buffer)
+            event.confirmation_boundary=boundary
+            event.transition("WAIT_RETEST",i,"ONLY_STANDARD_RETEST_FORMAL")
+        event.quality_core=(event.gates["zone"],True,None)
+        if _target_hit(row,event.target,d):
+            done("MISSED",i,"TARGET_TOUCHED_BEFORE_CONFIRMATION")
+            continue
+        # G-B predeclared invalidation is frozen at breakout. G-R stop fixed at S.
+        limit=3 if reversal else 6
+        confirm=None
+        terminated=False
+        for j in range(i+1,min(last,i+limit)+1):
+            b=bars.iloc[j]
+            active_stop=event.stop if reversal else event.pre_stop
+            stop_hit=_stop_hit(b,active_stop,d)
+            target_hit=_target_hit(b,event.target,d)
+            if stop_hit and target_hit:
+                event.flag("PATH_UNKNOWN")
+            if stop_hit:
+                done("INVALID",j,"PROTECTION_TOUCHED_DURING_CONFIRMATION_WAIT")
+                terminated=True
+                break
+            if d*(b.close-opposite)<0:
+                done("INVALID",j,"CLOSE_THROUGH_REVERSE_ZONE_BOUNDARY")
+                terminated=True
+                break
+            if target_hit:
+                done("MISSED",j,"TARGET_TOUCHED_BEFORE_CONFIRMATION")
+                terminated=True
+                break
+            if reversal:
+                if _beyond(b,event.confirmation_boundary,d):
+                    confirm=j
+                    break
+            else:
+                covered=_touched(b,zone)
+                deep=(b.low<zone.lower if d==1 else b.high>zone.upper)
+                if covered and deep and _beyond(b,boundary,d):
+                    event.retest_observations.append({"idx":j,"type":"DEEP_EXPERIMENT_ONLY"})
+                    continue
+                if covered and not deep and _directional(b,d) and _beyond(b,boundary,d):
+                    confirm=j
+                    event.retest_observations.append({"idx":j,"type":"STANDARD"})
+                    ret_atr=indicators.atr20_prev.iloc[j]
+                    ret_buffers=buffers(instrument,timeframe,tick_size,ret_atr)
+                    if ret_buffers is None:
+                        done("UNKNOWN",j,"RETEST_ATR_MISSING")
+                        terminated=True
+                        break
+                    _, ret_stop_buffer,_=ret_buffers
+                    # Chapter 30 freezes the original protection plan. Reuse
+                    # the breakout-time buffer; retest-time ATR is validated,
+                    # not used to widen the already-declared pre-stop.
+                    candidate=float(min(zone.lower,b.low)-stop_buffer if d==1 else max(zone.upper,b.high)+stop_buffer)
+                    # No retrospective expansion beyond the frozen invalidation boundary.
+                    event.stop=max(candidate,event.pre_stop) if d==1 else min(candidate,event.pre_stop)
+                    if event.stop!=candidate:
+                        event.flag("STOP_WIDENING_PROHIBITED")
+                        done("INVALID",j,"RETEST_PROPOSED_WIDER_THAN_PREDECLARED_STOP")
+                        terminated=True
+                    break
+                if not covered:
+                    distance=max(0,b.low-zone.upper) if d==1 else max(0,zone.lower-b.high)
+                    b_atr=indicators.atr20_prev.iloc[j]
+                    if _positive(b_atr) and distance<=.5*b_atr:
+                        event.retest_observations.append({"idx":j,"type":"SHALLOW_EXPERIMENT_ONLY"})
+                if j>=i+3 and i>=10:
+                    seq=bars.iloc[j-2:j+1]
+                    prior=bars.iloc[i-10:i]
+                    if all(d*(x-boundary)>0 for x in seq.close) and float((seq.high-seq.low).mean())<=.7*float((prior.high-prior.low).mean()):
+                        event.retest_observations.append({"idx":j,"type":"CONSOLIDATION_EXPERIMENT_ONLY"})
+        if terminated:
+            continue
+        if confirm is None:
+            if last>=i+limit:
+                done("EXPIRED",i+limit,"HALF_BODY_CONFIRM_TIMEOUT" if reversal else "STANDARD_RETEST_TIMEOUT")
+            else:
+                done(None)
+            continue
+        event.confirmation_idx=confirm
+        event.confirmation_time=str(bars.index[confirm])
+        event.gates["confirm"]=True
+        event.quality_core=(event.gates["zone"],True,True)
+        cb=bars.iloc[confirm]
+        hist=bars.iloc[max(0,confirm-10):confirm]
+        if len(hist)==10:
+            event.quality_confirmation_body=bool(abs(cb.close-cb.open)>=float((hist.close-hist.open).abs().median()) and _directional(cb,d))
+        conf_atr=indicators.atr20_prev.iloc[confirm]
+        if _positive(conf_atr):
+            event.quality_confirmation_distance=bool(d*(cb.close-event.confirmation_boundary)>=.25*conf_atr)
+        event.adx_pass=adx_filter(indicators.adx.iloc[confirm],indicators.adx.iloc[confirm-1],
+                                  indicators.plus_di.iloc[confirm],indicators.minus_di.iloc[confirm],direction)
+        event.transition("CONFIRMED",confirm)
+        if event.adx_pass is False:
+            # Chapter 25/26 cancels the formal G event. Preserve the observed
+            # pattern as an observation, never a formal opportunity (C48-T16).
+            event.flag("ADX_OBSERVATION_ONLY")
+            done("INVALID",confirm,"ADX_DIRECTION_FILTER_DENIED_AT_CONFIRMATION")
+            continue
+        if event.adx_pass is None:
+            event.flag("ADX_MISSING")
+        # A verified first tradable quote gapped beyond target or protection
+        # cannot represent a market fill at the old confirmation close.
+        ref_verified=(quote.quote_verified is True and quote.reference_is_first is True and
+                      bool(quote.quote_source) and quote.reference_idx is not None and
+                      confirm<quote.reference_idx<=last+1 and _positive(quote.reference_price))
+        if ref_verified and event.target is not None and d*(quote.reference_price-event.target)>=0:
+            done("MISSED",quote.reference_idx,"FIRST_AVAILABLE_QUOTE_ALREADY_AT_TARGET")
+            continue
+        if ref_verified and event.stop is not None and d*(quote.reference_price-event.stop)<=0:
+            done("INVALID",quote.reference_idx,"FIRST_AVAILABLE_QUOTE_THROUGH_PROTECTION")
+            continue
+        # Monitor only bars AFTER confirmation. Formal eligibility checks later.
+        later_invalid=False
+        for j in range(confirm+1,min(last,confirm+6)+1):
+            b=bars.iloc[j]
+            st=_stop_hit(b,event.stop,d)
+            tg=_target_hit(b,event.target,d)
+            if st and tg:
+                event.flag("PATH_UNKNOWN")
+                done("UNKNOWN",j,"POST_CONFIRM_STOP_AND_TARGET_ORDER_UNKNOWN")
+                later_invalid=True
+                break
+            if st or d*(b.close-opposite)<0:
+                done("INVALID",j,"POST_CONFIRM_PROTECTION_OR_ZONE_FAILED")
+                later_invalid=True
+                break
+            if tg:
+                before_ref=(quote.reference_idx is not None and j<quote.reference_idx)
+                if quote.reference_idx==j and quote.reference_at_open is not True:
+                    event.flag("PATH_UNKNOWN")
+                    done("UNKNOWN",j,"TARGET_ENTRY_ORDER_UNKNOWN")
+                else:
+                    done("MISSED" if before_ref else "COMPLETED",j,"TARGET_REACHED")
+                later_invalid=True
+                break
+        if later_invalid:
+            continue
+        if last-confirm>6:
+            done("EXPIRED",confirm+6,"POST_CONFIRM_SIX_BAR_TRACKING_EXPIRED")
+            continue
+        # Recheck current ADX direction; a fresh veto also prohibits ranking.
+        latest_adx=adx_filter(indicators.adx.iloc[last],indicators.adx.iloc[last-1],
+                               indicators.plus_di.iloc[last],indicators.minus_di.iloc[last],direction)
+        event.adx_pass=and3(event.adx_pass,latest_adx)
+        if event.adx_pass is False:
+            event.flag("ADX_OBSERVATION_ONLY")
+            done("INVALID",last,"CURRENT_ADX_DIRECTION_FILTER_DENIED")
+            continue
+        if event.adx_pass is None:
+            event.flag("ADX_MISSING")
+        # Reaction measured from zone edge using only completed, post-touch bars.
+        # G-B reaction begins at confirmed standard retest, not breakout excursion.
+        rstart=i if reversal else confirm
+        observed=bars.iloc[rstart:last+1]
+        event.reaction_atr=max(0,float(observed.high.max()-boundary if d==1 else boundary-observed.low.min())/atr)
+        # Quality point 5 requires no later reverse failure; lifecycle enforced above.
+        # Current quote must prove first available execution AFTER confirmation.
+        event.gates["quote"]=and3(quote.quote_verified,quote.reference_is_first,
+            True if quote.quote_source else None,
+            (None if not _positive(quote.reference_price) or not _positive(quote.current_price) or
+             quote.reference_idx is None or quote.current_idx is None else
+             bool(confirm<quote.reference_idx<=quote.current_idx and last<=quote.current_idx<=last+1)))
+        event.gates["cost"]=and3(quote.costs_verified,True if quote.cost_source else None,
+            True if _finite_nonnegative(quote.c_win) and _finite_nonnegative(quote.c_loss) else None)
+        if event.gates["cost"] is not True:
+            event.flag("NET_RR_ESTIMATE_OR_COST_UNVERIFIED")
+        if event.gates["quote"] is not True:
+            event.flag("QUOTE_REFERENCE_UNVERIFIED")
+        if event.gates["quote"] is True and event.stop is not None and d*(quote.current_price-event.stop)<=0:
+            done("INVALID",last,"CURRENT_VERIFIED_QUOTE_THROUGH_PROTECTION")
+            continue
+        if event.gates["quote"] is True and event.target is not None and d*(quote.current_price-event.target)>=0:
+            done("COMPLETED",last,"CURRENT_VERIFIED_QUOTE_REACHED_TARGET")
+            continue
+        if _positive(quote.reference_price) and _positive(quote.current_price):
+            event.confirmation_price=quote.reference_price
+            event.current_quote=quote.current_price
+            event.reference_quote_index=quote.reference_idx
+            entry=max(quote.reference_price,quote.current_price) if d==1 else min(quote.reference_price,quote.current_price)
+            event.effective_entry=entry
+            # Use current quote, not the later-only favorable effective entry, to verify retention.
+            event.gates["confirmation_boundary"]=bool(d*(quote.current_price-event.confirmation_boundary)>0)
+            if event.target is not None and event.stop is not None:
+                # Original first verified quote is G's independent legal plan.
+                # The conservative current quote does not rewrite historical RR_plan.
+                if event.gates["quote"] is True and d*(quote.reference_price-event.stop)>0 and d*(event.target-quote.reference_price)>0:
+                    event.rr_plan=abs(event.target-quote.reference_price)/abs(quote.reference_price-event.stop)
+                    event.rr_best=event.rr_plan
+                order_ok=bool(d*(entry-event.stop)>0 and d*(event.target-entry)>0)
+                event.gates["price_order"]=order_ok
+                if order_ok:
+                    gain=abs(event.target-entry); risk=abs(entry-event.stop)
+                    event.rr_current=gain/risk
+                    if _finite_nonnegative(quote.c_win) and _finite_nonnegative(quote.c_loss):
+                        event.rr_net=(gain-quote.c_win)/(risk+quote.c_loss)
+                        event.gates["rr"]=bool(event.rr_net>=1.5) if event.gates["cost"] is True else None
+                        event.gates["rr_gt8"]=quote.rr_gt8_reviewed if event.rr_net>8 else True
+                    if event.gates.get("rr_gt8") is not True and event.rr_net is not None and event.rr_net>8:
+                        event.flag("RR_GT8_REVIEW_REQUIRED")
+                elif d*(entry-event.target)>=0 and event.gates["quote"] is True:
+                    done("COMPLETED",last,"VERIFIED_CURRENT_QUOTE_REACHED_TARGET")
+                    continue
+                else:
+                    done("INVALID",last,"PRICE_ORDER_OR_PROTECTION_INVALID")
+                    continue
+        if event.gates.get("rr") is False:
+            done("INVALID",last,"CURRENT_VERIFIED_NET_RR_LT_1_5")
+            continue
+        event.transition("WAIT_ENTRY",last,"CURRENT_QUOTE_AND_COST_GATES_PENDING_OR_READY")
+        done(None)
+    return stories

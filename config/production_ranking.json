@@ -1,0 +1,29 @@
+{
+  "version":"v4.2-production-ranking-2026-12-22",
+  "max_entries":10,"attention_min":50,"score_min":70,"min_net_rr":1.5,"rr_review_above":8,
+  "global_groups":[
+    {"name":"USD_DIRECT","max":3,"ids":["G01","G04","G05","G06","G07","G08","G09","G10"]},
+    {"name":"JPY_CROSSES","max":2,"ids":["G18","G20","G21","G22","G23","G24"]},
+    {"name":"METALS","max":2,"ids":["G11","G12"]},
+    {"name":"CRYPTO","max":2,"ids":["G15","G16"]},
+    {"name":"COPPER","max":1,"ids":["G13","R07"]},
+    {"name":"OIL","max":1,"ids":["G14","R06"]},
+    {"name":"EUROPE_INDEX","max":2,"ids":["R01","R02","R03"]}
+  ],
+  "etf_categories":[
+    {"name":"宽基ETF","ids":["A01","A02","A03","A04","A05","A06"]},
+    {"name":"风格ETF","ids":["A07","A08","A09"]},
+    {"name":"行业ETF","ids":["A10","A11","A12","A13","A14","A15","A16","A17"]},
+    {"name":"金融周期ETF","ids":["A18","A19","A20"]},
+    {"name":"跨境ETF","ids":["A21","A22","A23","A24"]}
+  ],
+  "max_per_etf_category":3,
+  "etf_themes":[
+    {"name":"GEM","ids":["A04","A09"]},{"name":"HEALTH","ids":["A13","A14"]},
+    {"name":"GREEN_ENERGY","ids":["A15","A16"]},{"name":"US_INDEX","ids":["A21","A22"]}
+  ],
+  "etf_min_turnover_cny":50000000,"etf_min_stop_atr":1.5,
+  "etf_premium_warning":5,"etf_premium_exclude_formal":10,"etf_premium_exclude_main":15,
+  "max_etf_per_theme":1,
+  "notes":"Formal opportunity-only ETF category/theme caps; global correlation caps apply both global boards. Reserve only replenishes core formal board after sorting, dedup and caps. Same-timeframe materially overlapping contrary-direction qualified plans produce conflict; distinct timeframes are not forcibly combined. Asset IDs immutable."
+}

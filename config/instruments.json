@@ -1,0 +1,15 @@
+{
+  "version": "v4.2-V-1.0",
+  "instruments": [
+    {"instrument_id":"V01","symbol":"EURUSD","name":"EUR/USD","asset_class":"FX","exchange":"OTC","currency":"USD","dukascopy_symbol":"EURUSD","price_scale":100000,"tick_size":0.00001,"yahoo_symbol":"EURUSD=X"},
+    {"instrument_id":"V02","symbol":"GBPUSD","name":"GBP/USD","asset_class":"FX","exchange":"OTC","currency":"USD","dukascopy_symbol":"GBPUSD","price_scale":100000,"tick_size":0.00001,"yahoo_symbol":"GBPUSD=X"},
+    {"instrument_id":"V03","symbol":"USDJPY","name":"USD/JPY","asset_class":"FX","exchange":"OTC","currency":"JPY","dukascopy_symbol":"USDJPY","price_scale":1000,"tick_size":0.001,"yahoo_symbol":"JPY=X"},
+    {"instrument_id":"V04","symbol":"AUDUSD","name":"AUD/USD","asset_class":"FX","exchange":"OTC","currency":"USD","dukascopy_symbol":"AUDUSD","price_scale":100000,"tick_size":0.00001,"yahoo_symbol":"AUDUSD=X"},
+    {"instrument_id":"V05","symbol":"EURGBP","name":"EUR/GBP","asset_class":"FX","exchange":"OTC","currency":"GBP","dukascopy_symbol":"EURGBP","price_scale":100000,"tick_size":0.00001,"yahoo_symbol":"EURGBP=X"},
+    {"instrument_id":"V06","symbol":"XAUUSD","name":"现货黄金 XAU/USD","asset_class":"GOLD","exchange":"OTC","currency":"USD","dukascopy_symbol":"XAUUSD","price_scale":1000,"tick_size":null,"yahoo_symbol":null},
+    {"instrument_id":"V07","symbol":"510300","name":"华泰柏瑞沪深300交易型开放式指数证券投资基金","asset_class":"ETF","exchange":"SSE","currency":"CNY","eastmoney_secid":"1.510300","yahoo_symbol":"510300.SS","listing_date":"2012-05-28","tick_size":0.001,"settlement":"T+1","lot":100,"identity_source":"https://english.sse.com.cn/access/via/eligible/"},
+    {"instrument_id":"V08","symbol":"159915","name":"易方达创业板交易型开放式指数证券投资基金","asset_class":"ETF","exchange":"SZSE","currency":"CNY","eastmoney_secid":"0.159915","yahoo_symbol":"159915.SZ","listing_date":"2011-12-09","tick_size":0.001,"settlement":"T+1","lot":100,"identity_source":"https://www.szse.cn/disclosure/notice/fund/t20111207_516231.html"},
+    {"instrument_id":"V09","symbol":"512480","name":"国联安中证全指半导体产品与设备交易型开放式指数证券投资基金","asset_class":"ETF","exchange":"SSE","currency":"CNY","eastmoney_secid":"1.512480","yahoo_symbol":"512480.SS","listing_date":"2019-06-12","tick_size":0.001,"settlement":"T+1","lot":100,"identity_source":"https://www.sse.com.cn/disclosure/fund/announcement/c/2019-06-06/512480_20190606_1.pdf"},
+    {"instrument_id":"V10","symbol":"513100","name":"国泰纳斯达克100交易型开放式指数证券投资基金","asset_class":"ETF","exchange":"SSE","currency":"CNY","eastmoney_secid":"1.513100","yahoo_symbol":"513100.SS","listing_date":"2013-05-15","tick_size":0.001,"settlement":"T+0_current_verify_historical","lot":100,"identity_source":"https://www.sse.com.cn/aboutus/publication/yearly/documents/c/10061079/files/88330f0d1d5649549d058e800d4e18fa.pdf"}
+  ]
+}

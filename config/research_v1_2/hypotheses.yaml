@@ -1,0 +1,30 @@
+version: "v4.2-V 1.2"
+specification_sha256: e9d0df1eb9f4d38268aa42a2aa7a7400b383a156a130f24d81dc48d7aa75345e
+registration_status: DEFINITION_REGISTERED_EXECUTION_LOCKED
+primary_family_count: 17
+primary_test_time: M5_FINAL_UNTOUCHED_HOLDOUT_ONCE
+alternative_direction: greater
+family_correction: Holm
+family_alpha: 0.05
+unavailable_p_for_adjustment_only: 1
+exploratory_correction: Benjamini-Yekutieli
+exploratory_q: 0.10
+note: No results generated; F01 H5 numerical margin approved 2026-12-23 10:13:38 ACDT; statistical execution blocked until data and sample gates.
+hypotheses:
+  - {id: H1a, model: PA0_NATIVE, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H1b, model: PA_D_POSITION_PATTERN, comparator: PA_B_NO_POSITION_PATTERN, estimand: matched_fixed_risk_mean_net_R_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H1c, model: PA_D_POSITION_PATTERN, comparator: PA_C_POSITION_NO_PATTERN, estimand: matched_fixed_risk_mean_net_R_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H2a, model: GR0, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H2b, model: GR0, comparator: MATCHED_RANDOM_GR0, estimand: matched_mean_net_R_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H2c, model: FORMAL_G_R, comparator: GR0, estimand: common_candidate_mean_net_R_per_opportunity_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H3a, model: GB0, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H3b, model: GB0, comparator: MATCHED_RANDOM_GB0, estimand: matched_mean_net_R_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H3c, model: FORMAL_G_B, comparator: GB0, estimand: common_candidate_mean_net_R_per_opportunity_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H4a, model: PA0_PLUS_STRICT_APPROACH, comparator: PA0_NATIVE, estimand: mean_net_R_per_closed_trade_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H4b, model: GR0_PLUS_HALF_BAR, comparator: GR0, estimand: mean_net_R_per_closed_trade_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H4c, model: GR0_PLUS_FORMAL_ADX25_DIRECTION, comparator: GR0, estimand: mean_net_R_per_closed_trade_difference, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H5, model: BASE_OR, comparator: VALIDATION_C1_BEST_SINGLE_PRESELECTED, estimand: mean_net_R_per_closed_trade_difference, null_boundary: -0.05, boundary_status: APPROVED_F01, result_status: NOT_RUN}
+  - {id: H6a, model: FORMAL_PA, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H6b, model: FORMAL_G_R, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H6c, model: FORMAL_G_B, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
+  - {id: H6d, model: FORMAL_OR, comparator: ZERO, estimand: mean_net_R_per_closed_trade, null_boundary: 0, result_status: NOT_RUN}
