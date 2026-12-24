@@ -14,6 +14,7 @@ accepted as a replacement for either. Do not export this private registry.
 from __future__ import annotations
 from dataclasses import asdict
 from typing import Mapping
+from collections import Counter
 import sqlite3,json,math
 import pandas as pd
 from src.production.structure import record_cluster_versions
@@ -22,7 +23,7 @@ from src.production.structure.registry import (
 )
 from .historical_inventory import (
     authenticate_cutoff_catalog, authenticate_historical_catalogs,
-    _check_str, _digest, _iso, _utc,
+    _check_str, _digest, _iso, _utc, _data_errors, _calendar_error,
 )
 
 SCHEMA = "NATIVE_AUTHENTICATED_CATALOG_CONTINUITY_V1"
@@ -250,23 +251,74 @@ def _read_native_map_from_fresh_original_auth(registry,frames,asset,cutoff,rules
             "observations":[],"reasons":[]}
     result["required_catalog_count"]=auth.get("required_catalog_count",0)
     result["original_catalog_authentication"]=auth
-    c=_utc(cutoff)
-    # Use only successfully independently authenticated original exact roots;
-    # no caller-provided authentication receipt enters this public boundary.
-    for binding in auth.get("bindings",[]):
-        scope=binding["scope"];tf=scope["timeframe"];root=scope["market_as_of"]
-        deadline=scope["latest_decision_at"]
-        try:
-            if not isinstance(registry,ZoneRegistry):obs=_blocked("NATIVE_REGISTRY_REQUIRED")
+    c=_utc(cutoff); now=pd.Timestamp.now(tz="UTC")
+    bindings={(b["scope"]["timeframe"],b["scope"]["market_as_of"]):b for b in auth.get("bindings",[])}
+    readiness=[]
+    for root in auth.get("root_readiness",[]):
+        tf=root["timeframe"];market=root["market_as_of"];deadline=root["consuming_deadline"]
+        k=tf,market; binding=bindings.get(k); obs=None
+        row={**root,"native_by_deadline_verified":False,"native_reason":None,
+             "currently_authenticated_original_only":False,"currently_verified_late_native":False}
+        if binding is not None:
+            try:
+                if not isinstance(registry,ZoneRegistry):obs=_blocked("NATIVE_REGISTRY_REQUIRED")
+                else:
+                    scope=native_catalog_scope(asset.get("instrument_id"),tf,rules_hash)
+                    # As in the original gate, select the actual known-time
+                    # batch by the original historical consuming deadline.
+                    obs=_verify_native_batch(registry.as_of(scope,deadline),registry=registry,scope=scope,
+                        frames=frames,catalog=catalogs[k],snapshot=native_clocks[k].snapshot,
+                        auth=binding,deadline=deadline,asset=asset)
+            except (ValueError,TypeError,KeyError,IndexError,AttributeError,sqlite3.Error) as exc:
+                obs=_blocked("NATIVE_REGISTRY_READ_CONTRACT_INVALID:"+type(exc).__name__)
+            if obs.get("native_observation_verified") is True:
+                result["observations"].append(obs)
+                row.update(native_by_deadline_verified=True,native_recorded_at=obs["native_recorded_at"],
+                           native_observation_sha256=obs["native_observation_sha256"],
+                           readiness_state="VERIFIED_BY_ORIGINAL_DEADLINE")
             else:
-                stable=native_catalog_scope(asset.get("instrument_id"),tf,rules_hash)
-                obs=_verify_native_batch(registry.as_of(stable,deadline),registry=registry,scope=stable,
-                    frames=frames,catalog=catalogs[tf,root],snapshot=native_clocks[tf,root].snapshot,
-                    auth=binding,deadline=deadline,asset=asset)
+                row["native_reason"]=obs["reason"]
+                result["reasons"].append(tf+"@"+market+":"+obs["reason"])
+        # Late proof is useful for planning future captures, never a replacement
+        # for a missing historical observation. Only independently re-authenticate
+        # an extant catalog whose supplied actual clock is after the old deadline.
+        current=binding
+        try:
+            old_deadline=_utc(deadline)
+            if (current is None and k in catalogs and k in native_clocks and old_deadline is not None and
+                _utc(getattr(native_clocks[k],"decision_at",None)) is not None and
+                old_deadline<_utc(native_clocks[k].decision_at)<=now):
+                newer=authenticate_cutoff_catalog(catalogs[k],native_clocks[k],frames,asset,
+                    snapshot_id=auth["scope"]["snapshot_id"],timeframe=tf,market_as_of=market,
+                    latest_decision_at=now,rules_hash=rules_hash)
+                if newer.get("catalog_binding_verified") is True:
+                    current=newer
+                    row.update(currently_authenticated_original_only=True,
+                        current_original_registry_known_at=newer["registry_known_at"],
+                        current_original_consumption_at=newer["catalog_consumption_decision_at"])
+            if current is not None and not row["native_by_deadline_verified"] and isinstance(registry,ZoneRegistry):
+                scope=native_catalog_scope(asset.get("instrument_id"),tf,rules_hash)
+                candidate=registry.native_catalog_batch_for_market_root(scope,market,now)
+                if candidate is not None:
+                    later=_verify_native_batch(candidate,registry=registry,scope=scope,frames=frames,
+                        catalog=catalogs[k],snapshot=native_clocks[k].snapshot,auth=current,deadline=now,asset=asset)
+                    if later.get("native_observation_verified") is True:
+                        row.update(current_native_recorded_at=later["native_recorded_at"],
+                            currently_verified_late_native=_utc(later["native_recorded_at"])>old_deadline)
         except (ValueError,TypeError,KeyError,IndexError,AttributeError,sqlite3.Error) as exc:
-            obs=_blocked("NATIVE_REGISTRY_READ_CONTRACT_INVALID:"+type(exc).__name__)
-        if obs.get("native_observation_verified") is True:result["observations"].append(obs)
-        else:result["reasons"].append(tf+"@"+root+":"+obs["reason"])
+            row["late_probe_reason"]="CURRENT_ROOT_DIAGNOSTIC_READ_BLOCKED:"+type(exc).__name__
+        if not row["native_by_deadline_verified"]:
+            if row["currently_authenticated_original_only"]:
+                row["readiness_state"]="ORIGINAL_CATALOG_AUTHENTICATED_CURRENTLY_NOT_BY_DEADLINE"
+            elif row["currently_verified_late_native"]:
+                row["readiness_state"]="NATIVE_OBSERVATION_VERIFIED_CURRENTLY_NOT_BY_DEADLINE"
+            elif binding is not None:row["readiness_state"]="ORIGINAL_VERIFIED_NATIVE_UNRESOLVED"
+            elif not root["catalog_present"] or not root["clock_present"]:row["readiness_state"]="ORIGINAL_CATALOG_OR_CLOCK_MISSING"
+            else:row["readiness_state"]="ORIGINAL_CATALOG_AUTHENTICATION_UNRESOLVED"
+        readiness.append(row)
+    # Legacy/malformed internal envelopes cannot silently establish coverage.
+    if len(readiness)!=result["required_catalog_count"]:
+        result["reasons"].append("NATIVE_ROOT_READINESS_EXACT_SCOPE_MISSING")
     result["verified_native_count"]=len(result["observations"])
     if auth.get("catalog_map_verified") is not True:
         result["reasons"].append("ORIGINAL_HISTORICAL_CATALOG_MAP_UNVERIFIED")
@@ -276,4 +328,66 @@ def _read_native_map_from_fresh_original_auth(registry,frames,asset,cutoff,rules
         result["status"]="NATIVE_ACTUAL_OBSERVATION_MAP_VERIFIED"
         result["native_catalog_map_verified"]=True
     result["native_observations_sha256"]=_digest(result["observations"])
+    result["root_readiness"]=readiness
+    result["root_readiness_sha256"]=_digest(readiness)
+    result["root_readiness_counts"]=dict(Counter(row["readiness_state"] for row in readiness))
+    result["root_timing_budget_counts"]={"zero":sum(row["time_budget_seconds"]==0 for row in readiness),
+        "positive":sum(row["time_budget_seconds"]>0 for row in readiness),
+        "next_start_zero":sum(row["deadline_kind"]=="NEXT_BAR_START" and row["time_budget_seconds"]==0 for row in readiness),
+        "next_start_positive":sum(row["deadline_kind"]=="NEXT_BAR_START" and row["time_budget_seconds"]>0 for row in readiness)}
     return result
+
+
+def capture_latest_native_catalogs(registry,frames,asset,*,snapshot_id,review_as_of,rules_hash,
+                                  calendars,catalogs,catalog_clocks):
+    """Forward-capture exactly the latest supplied reviewed root per period.
+
+    Explicit mutation seam for an owner-private runner; never called by the
+    read-only report. Preflight all roots, including the exact existing data
+    and calendar boundary, before any append. Each actual append is atomic,
+    but multi-period capture is not all-or-nothing: report partial failure.
+    Caller cannot submit a historical list or a nominated registry clock.
+    A review cutoff is a source/calendar bound, not an append clock.
+    """
+    out={"status":"BLOCKED","lane":"ACTUAL_CURRENT_NATIVE_CAPTURE_ONLY","formal_eligible":False,
+         "native_formal_lifecycle":"NOT_RUN","captured_observations":[],"reasons":[]}
+    try:
+        now=pd.Timestamp.now(tz="UTC"); review=_utc(review_as_of)
+        if (not isinstance(registry,ZoneRegistry) or review is None or review>now or
+                not _check_str(rules_hash) or not all(isinstance(x,Mapping) for x in (calendars,catalogs,catalog_clocks))):
+            return {**out,"reasons":["LATEST_NATIVE_CAPTURE_SCOPE_INVALID"]}
+        errors=_data_errors(frames,asset,snapshot_id,review)
+        if errors:return {**out,"reasons":errors}
+        required={}
+        for tf in sorted(set(asset["required_execution"])):
+            f=frames[tf]; e=_calendar_error(calendars.get(tf),tf,review,asset,f)
+            if e:errors.append(tf+":"+e)
+            required[(tf,_iso(f.index[-1]))]=tf
+        if set(catalogs)!=set(required) or set(catalog_clocks)!=set(required):
+            errors.append("LATEST_NATIVE_CAPTURE_EXACT_ROOT_SCOPE_REQUIRED")
+        if errors:return {**out,"reasons":errors}
+        for k,tf in required.items():
+            a=authenticate_cutoff_catalog(catalogs[k],catalog_clocks[k],frames,asset,snapshot_id=snapshot_id,
+                timeframe=tf,market_as_of=k[1],latest_decision_at=review,rules_hash=rules_hash)
+            if a.get("catalog_binding_verified") is not True:errors.append(tf+":"+a["reason"])
+        if errors:return {**out,"reasons":errors}
+        for k,tf in required.items():
+            r=capture_current_native_catalog(registry,catalogs[k],catalog_clocks[k],frames,asset,
+                snapshot_id=snapshot_id,timeframe=tf,rules_hash=rules_hash)
+            if r.get("native_observation_verified") is True:
+                # No geometry/price from this mutation seam.
+                out["captured_observations"].append({"timeframe":tf,"market_as_of":r["market_as_of"],
+                    "native_recorded_at":r["native_recorded_at"],"native_batch_id":r["native_batch_id"],
+                    "native_observation_sha256":r["native_observation_sha256"],
+                    "idempotent_existing_observation":r["idempotent_existing_observation"]})
+            else:out["reasons"].append(tf+":"+r["reason"])
+        out["required_period_count"]=len(required)
+        out["captured_period_count"]=len(out["captured_observations"])
+        out["review_as_of"]=_iso(review)
+        out["status"]=("CURRENT_NATIVE_LATEST_ROOTS_RECORDED" if not out["reasons"] else
+                       "PARTIAL_CURRENT_NATIVE_CAPTURE" if out["captured_observations"] else "BLOCKED")
+        return out
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,sqlite3.Error) as exc:
+        out["reasons"].append("LATEST_NATIVE_CAPTURE_CONTRACT_INVALID:"+type(exc).__name__)
+        if out["captured_observations"]:out["status"]="PARTIAL_CURRENT_NATIVE_CAPTURE"
+        return out

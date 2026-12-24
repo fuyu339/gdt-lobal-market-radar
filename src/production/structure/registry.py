@@ -299,6 +299,31 @@ class ZoneRegistry:
         if commitment is not None:result["prefix_commitment"]=commitment
         return result
 
+    def native_catalog_batch_for_market_root(self,scope,market_as_of,as_of):
+        """Exact *recorded* market root, bounded by actual knowledge cutoff.
+
+        This is a diagnostic lookup, not a historical availability override.
+        Re-resolve through :meth:`as_of`; never use a self-hashed JSON extract
+        as proof of candidate content. Multiple matches indicate corruption.
+        """
+        scope=self._scope(scope)
+        if not scope.startswith(NATIVE_CATALOG_SCOPE_PREFIX):
+            raise ValueError("NATIVE_CATALOG_SCOPE_REQUIRED")
+        market=pd.Timestamp(market_as_of)
+        if pd.isna(market) or market.tz is None:raise ValueError("NATIVE_MARKET_ROOT_TIME_REQUIRED")
+        root=market.tz_convert("UTC").isoformat(); cutoff=_stamp(as_of)
+        rows=self.db.execute("""SELECT known_at FROM batch_prefix_commitments
+            WHERE scope=? AND known_at<=? AND
+            json_extract(payload_json,'$.authenticated_native_catalog.market_as_of')=?
+            ORDER BY known_at""",(scope,cutoff,root)).fetchall()
+        if not rows:return None
+        if len(rows)!=1:raise ValueError("NATIVE_MARKET_ROOT_NOT_UNIQUE")
+        batch=self.as_of(scope,rows[0]["known_at"])
+        if (not batch or batch["known_at"]!=rows[0]["known_at"] or
+            (batch.get("prefix_commitment") or {}).get("authenticated_native_catalog",{}).get("market_as_of")!=root):
+            raise ValueError("NATIVE_MARKET_ROOT_BINDING_MISMATCH")
+        return batch
+
     def observed_presence_suffix(self,scope,zone_id,as_of):
         """Read consecutive recorded candidate membership, never effective age.
 

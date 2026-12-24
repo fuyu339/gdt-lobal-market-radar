@@ -209,7 +209,7 @@ def authenticate_historical_catalogs(frames,asset,*,snapshot_id,cutoff,rules_has
     A newly rebuilt historical catalog that became known now cannot prove
     it was already registered before that earlier touch.
     """
-    required={};reasons=[];bindings=[]
+    required={};reasons=[];bindings=[];root_readiness=[]
     c=_utc(cutoff)
     scope={"instrument_id":asset.get("instrument_id"),"snapshot_id":snapshot_id,
            "cutoff":_iso(c),"rules_hash":rules_hash}
@@ -230,7 +230,7 @@ def authenticate_historical_catalogs(frames,asset,*,snapshot_id,cutoff,rules_has
                 deadline=(_utc(f.iloc[j+1]["bar_start"]) if j+1<len(f) else c)
                 if market is None or deadline is None or not market<=deadline<=c:
                     raise ValueError("BAD_CATALOG_CONSUMPTION_BOUND:"+tf)
-                required[(tf,market.isoformat())]=(market,deadline)
+                required[(tf,market.isoformat())]=(market,deadline,j+1<len(f))
     except (ValueError,TypeError,AttributeError,KeyError) as ex:
         return {"status":"BLOCKED","catalog_map_verified":False,"formal_exhaustive":False,
                 "live_inventory_ready":False,"scope":scope,"required_catalog_count":len(required),
@@ -238,19 +238,34 @@ def authenticate_historical_catalogs(frames,asset,*,snapshot_id,cutoff,rules_has
     clocks=catalog_clocks if isinstance(catalog_clocks,Mapping) else {}
     if set(catalogs)!=set(required):reasons.append("AUTHENTICATED_CATALOG_EXACT_SCOPE_MISSING_OR_EXTRA")
     if set(clocks)!=set(required):reasons.append("AUTHENTICATED_CATALOG_CLOCK_SCOPE_MISSING_OR_EXTRA")
-    for (tf,key),(market,deadline) in required.items():
-        if (tf,key) not in catalogs or (tf,key) not in clocks:
-            reasons.append(tf+"@"+key+":AUTHENTICATED_CATALOG_OR_CLOCK_MISSING")
-            continue
-        b=authenticate_cutoff_catalog(catalogs[tf,key],clocks[tf,key],frames,asset,
-            snapshot_id=snapshot_id,timeframe=tf,market_as_of=market,latest_decision_at=deadline,rules_hash=rules_hash)
-        if b["catalog_binding_verified"] is not True:reasons.append(tf+"@"+key+":"+b["reason"])
-        else:bindings.append(b)
+    for (tf,key),(market,deadline,has_next_bar) in required.items():
+        # Exact time arithmetic only: a positive interval is not proof that
+        # the source was actually available during it or that the venue had
+        # a session gap. The existing next-bar-start ceiling is unchanged.
+        row={"timeframe":tf,"market_as_of":key,"consuming_deadline":_iso(deadline),
+             "deadline_kind":"NEXT_BAR_START" if has_next_bar else "LATEST_DECISION_CUTOFF",
+             "time_budget_seconds":(deadline-market).total_seconds(),
+             "catalog_present":(tf,key) in catalogs,"clock_present":(tf,key) in clocks,
+             "original_catalog_by_deadline_verified":False}
+        if not row["catalog_present"] or not row["clock_present"]:
+            reason="AUTHENTICATED_CATALOG_OR_CLOCK_MISSING"
+        else:
+            b=authenticate_cutoff_catalog(catalogs[tf,key],clocks[tf,key],frames,asset,
+                snapshot_id=snapshot_id,timeframe=tf,market_as_of=market,latest_decision_at=deadline,rules_hash=rules_hash)
+            if b["catalog_binding_verified"] is not True:reason=b["reason"]
+            else:
+                reason=None;bindings.append(b)
+                row.update(original_catalog_by_deadline_verified=True,original_registry_known_at=b["registry_known_at"],
+                           original_catalog_digest=b["catalog_sha256"])
+        if reason:reasons.append(tf+"@"+key+":"+reason)
+        row["original_reason"]=reason
+        root_readiness.append(row)
     verified=not reasons and len(bindings)==len(required)
     return {"status":"CATALOG_MAP_VERIFIED" if verified else "BLOCKED",
             "catalog_map_verified":verified,"formal_exhaustive":False,"live_inventory_ready":False,
             "scope":scope,"required_catalog_count":len(required),"verified_catalog_count":len(bindings),
             "bindings":bindings,"reasons":reasons,
+            "root_readiness":root_readiness,"root_readiness_sha256":_digest(root_readiness),
             "binding_set_sha256":_digest([b["binding_sha256"] for b in bindings])}
 
 
