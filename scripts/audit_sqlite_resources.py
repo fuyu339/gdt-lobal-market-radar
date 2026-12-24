@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-def audit(start_dir="tests",pattern="test*.py",verbosity=2):
+def audit(start_dir="tests",pattern="test*.py",verbosity=2,*,module_names=None):
     original=sqlite3.connect
     records=[]
     unraisable=[]
@@ -58,10 +58,27 @@ def audit(start_dir="tests",pattern="test*.py",verbosity=2):
         with warnings.catch_warnings():
             warnings.simplefilter("error",ResourceWarning)
             with patch.object(sqlite3,"connect",audit_connect):
-                suite=unittest.defaultTestLoader.discover(start_dir,pattern=pattern)
-                result=unittest.TextTestRunner(verbosity=verbosity).run(suite)
-                del suite
-                gc.collect()
+                if module_names is None:
+                    suite=unittest.defaultTestLoader.discover(start_dir,pattern=pattern)
+                else:
+                    # Explicit shard mode. The default one-interpreter full
+                    # discovery remains unchanged. Only unique modules from
+                    # this test root, not arbitrary dotted import targets.
+                    import re
+                    names=tuple(module_names)
+                    if (not names or len(set(names))!=len(names)
+                        or any(not re.fullmatch(r"test[0-9A-Za-z_]*",n) or not (Path(start_dir)/(n+".py")).is_file() for n in names)):
+                        raise ValueError("INVALID_EXPLICIT_TEST_MODULES")
+                    # Discover uses this same import root in the default suite.
+                    root_dir=str(Path(start_dir).resolve())
+                    sys.path.insert(0,root_dir)
+                    suite=unittest.defaultTestLoader.loadTestsFromNames(list(names))
+                try:
+                    result=unittest.TextTestRunner(verbosity=verbosity).run(suite)
+                    del suite
+                    gc.collect()
+                finally:
+                    if module_names is not None:sys.path.remove(root_dir)
     finally:
         sys.unraisablehook=old_hook
     leaked=[r for r in records if not r["closed"]]
@@ -80,5 +97,6 @@ if __name__=="__main__":
     p.add_argument("--start-dir",default="tests")
     p.add_argument("--pattern",default="test*.py")
     p.add_argument("--verbosity",type=int,default=2)
+    p.add_argument("--module",action="append",dest="modules",help="Explicit test module from the test root; shard only, not a monolithic full suite")
     a=p.parse_args()
-    raise SystemExit(audit(a.start_dir,a.pattern,a.verbosity))
+    raise SystemExit(audit(a.start_dir,a.pattern,a.verbosity,module_names=a.modules))

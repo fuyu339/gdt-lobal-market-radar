@@ -53,6 +53,8 @@ def _fuse(period,evidence,cutoff):
     by_id={};ids={}
     for e in evidence:
         z=e.zone
+        if e.method=="impulse_origin" or "impulse_origin" in z.evidence_types:
+            raise ValueError("IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED")
         if e.method not in METHODS or not e.reference or not e.independently_verified or not e.role_verified or z.timeframe!=period.timeframe or not z.active or z.role_status!="VALID" or z.kind not in ("support","resistance"):
             raise ValueError("unverified method/role")
         if z.zone_id in by_id or _utc(z.confirmed_at)>cutoff or _utc(z.created_at)>cutoff:

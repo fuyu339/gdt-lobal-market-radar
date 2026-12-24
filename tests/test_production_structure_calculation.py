@@ -37,6 +37,13 @@ class ReviewedCalculationTests(unittest.TestCase):
         e["MN"]=[replace(a,reaction_ids=("one","two")) for a in e["MN"]]
         e["W1"]=[replace(a,reaction_ids=("one","two")) for a in e["W1"]]
         self.assertEqual(calculate_reviewed_structure(p,e,t)["zones"]["MN"][0].zone_stars,4.5)
+    def test_impulse_completion_pending_blocks_even_supplied_flags(self):
+        t,p,e=self.fixture()
+        e["D1"][1]=replace(e["D1"][1],method="impulse_origin")
+        with self.assertRaisesRegex(ValueError,"IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED"):calculate_reviewed_structure(p,e,t)
+        t,p,e=self.fixture()
+        e["D1"][1]=replace(e["D1"][1],zone=replace(e["D1"][1].zone,evidence_types=("impulse_origin",)))
+        with self.assertRaisesRegex(ValueError,"IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED"):calculate_reviewed_structure(p,e,t)
     def test_incomplete_method_and_future_block(self):
         t,p,e=self.fixture()
         p["MN"]=replace(p["MN"],complete_methods=METHODS[:-1])

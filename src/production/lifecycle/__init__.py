@@ -43,6 +43,9 @@ def advance_event(event,bars):
     """
     e=deepcopy(event)
     if e["status"] in TERMINAL:return e
+    # A censored sixth bar is a terminal historical observation. A later
+    # bar cannot resolve its order or resurrect the original event version.
+    if e.get("confirmed_age",0)>=6 and e["status"] in {"PATH_UNKNOWN","UNKNOWN"}:return e
     # An older persisted event may have survived the old off-by-one limit.
     # Expire before reading a seventh bar, without revising frozen geometry.
     if e.get("confirmed_age",0)>=6 and e["status"] in {"CONFIRMED","WAIT_ENTRY","ELIGIBLE"}:
@@ -113,15 +116,20 @@ def advance_event(event,bars):
                 # No pre-confirmation extrema used for execution.
             elif previous in {"WAIT_CONFIRM","WAIT_RETEST","BREAKOUT","WATCH","TOUCH"}:
                 e["status"]=previous
-        if previous in {"CONFIRMED","WAIT_ENTRY","ELIGIBLE"} or (previous=="SIGNAL" and e["status"] in {"WAIT_ENTRY","ELIGIBLE"}):
+        tracking=(previous in {"CONFIRMED","WAIT_ENTRY","ELIGIBLE"} or
+                  (previous=="SIGNAL" and e["status"] in {"WAIT_ENTRY","ELIGIBLE"}))
+        if tracking:
             e["confirmed_age"]+=1
+        sixth=tracking and e["confirmed_age"]==6
         # Every event has its strategy-specific frozen max length. Evaluate final bar first.
         if e["age"]>=e["ttl"] and e["status"] not in TERMINAL and e["status"] not in {"ELIGIBLE","CONFIRMED","PATH_UNKNOWN","UNKNOWN"}:
             e["status"]="EXPIRED"
         if e["confirmed_age"]>=6 and e["status"] in {"CONFIRMED","WAIT_ENTRY","ELIGIBLE"}:e["status"]="EXPIRED"
-        e["history"].append({"bar_end":e["last_bar_time"],"previous":previous,"status":e["status"],
-                             "reason":"TECHNICAL_SCENARIO_ONLY","remaining":max(0,e["ttl"]-e["age"])})
-        if e["status"] in TERMINAL:break
+        history={"bar_end":e["last_bar_time"],"previous":previous,"status":e["status"],
+                 "reason":"TECHNICAL_SCENARIO_ONLY","remaining":max(0,e["ttl"]-e["age"])}
+        if sixth:history["history_freshness"]=1
+        e["history"].append(history)
+        if e["status"] in TERMINAL or sixth:break
     return e
 
 def compare_reports(previous,current):

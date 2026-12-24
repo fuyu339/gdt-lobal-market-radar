@@ -39,6 +39,28 @@ class ProductionReportTests(unittest.TestCase):
         # Restore an old persisted state from before correction.
         e["confirmed_age"]=6
         self.assertEqual(advance_event(e,[bar(2,121,99)])["status"],"EXPIRED")
+    def test_sixth_bar_history_only_freshness_and_terminal_recovery(self):
+        e=event("ELIGIBLE",ttl=12)
+        prefix=[bar(d) for d in range(2,7)]
+        self.assertNotIn("history_freshness",advance_event(e,prefix)["history"][-1])
+        for high,low,expected in ((99,95,"EXPIRED"),(121,99,"COMPLETED"),
+                                  (99,89,"INVALID"),(121,89,"PATH_UNKNOWN")):
+            with self.subTest(expected=expected):
+                x=advance_event(e,prefix+[bar(7,high,low)])
+                self.assertEqual(x["status"],expected)
+                self.assertEqual(x["history"][-1]["history_freshness"],1)
+                later=[bar(7,122,88),bar(8,122,88,resolve_previous_path=True)]
+                self.assertEqual(advance_event(x,later),x)
+                self.assertEqual(advance_event(e,prefix+[bar(7,high,low)]+later),x)
+        # Closed-session gaps/duplicate/unclosed bars consume no extra bar.
+        missing=advance_event(e,prefix+[bar(7,closed=False)])
+        self.assertEqual(missing["confirmed_age"],5)
+        self.assertNotIn("history_freshness",missing["history"][-1])
+        # Invalid expected sixth cannot establish expiry or freshness.
+        invalid=advance_event(e,prefix+[{**bar(7),"high":None}])
+        self.assertEqual(invalid["status"],"UNKNOWN")
+        self.assertNotIn("history_freshness",invalid["history"][-1])
+
     def test_14_wait_confirm_without_evidence(self):
         self.assertEqual(advance_event(event("WAIT_CONFIRM"),[bar(2)])["status"],"WAIT_CONFIRM")
     def test_15_wait_retest(self):
