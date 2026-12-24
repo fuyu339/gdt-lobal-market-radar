@@ -37,6 +37,68 @@ class DecisionsTests(unittest.TestCase):
         g=plan("G",80);g["independent"]["adx_pass"]=None
         x=combine_asset(asset(),[g,plan("PA",91)])
         self.assertIsNone(x["g_pass"]);self.assertTrue(x["eligible"])
+    def test_partial_method_false_candidate_does_not_prove_false_method(self):
+        for status,completed in (("UNKNOWN",False),("NOT_RUN",False),("PARTIAL",False),
+                                 ("RUN",False),("INSUFFICIENT",False),("RUN",None),(None,None)):
+            with self.subTest(status=status,completed=completed):
+                a=asset(pa_status=status,pa_analysis_completed=completed,g_status="NO_SIGNAL",
+                        g_analysis_completed=True)
+                p=plan("PA",status="MISSED")
+                result=combine_asset(a,[p])
+                self.assertIs(result["plans"][0]["eligible"],False)
+                self.assertIsNone(result["pa_pass"])
+                self.assertIs(result["g_pass"],False)
+                self.assertIsNone(result["eligible"])
+                self.assertEqual(result["formal_status"],"UNKNOWN")
+                # TRUE OR UNKNOWN still qualifies the independently passed path.
+                result=combine_asset(a,[p,plan("PA",score=91,event_id="other")])
+                self.assertIs(result["pa_pass"],True)
+                self.assertIs(result["eligible"],True)
+                self.assertEqual(result["rank_score"],91)
+
+    def test_complete_method_known_failure_stays_false(self):
+        a=asset(pa_status="INSUFFICIENT",pa_analysis_completed=True,g_status="NO_SIGNAL",
+                g_analysis_completed=True)
+        result=combine_asset(a,[plan("PA",status="MISSED")])
+        self.assertIs(result["pa_pass"],False)
+        self.assertIs(result["g_pass"],False)
+        self.assertIs(result["eligible"],False)
+
+    def test_decisive_unknown_candidate_remains_unknown_not_inactive(self):
+        a=asset(pa_status="RUN",pa_analysis_completed=True,g_status="NO_SIGNAL",g_analysis_completed=True)
+        p=plan(status="UNKNOWN")
+        p["common"]["active_lifecycle"]=None
+        z=combine_asset(a,[p])
+        self.assertIsNone(z["plans"][0]["eligible"])
+        self.assertIsNone(z["eligible"])
+        self.assertEqual(rank_boards([z])["counts"]["global_opportunities"],0)
+        failed={**p,"common":{**p["common"],"tool_direction_allowed":False}}
+        self.assertIs(combine_asset(a,[failed])["eligible"],False)
+        for status in ("WAIT_ENTRY","WAIT_CONFIRM","MISSED","INVALID","EXPIRED","PATH_UNKNOWN"):
+            with self.subTest(status=status):
+                q=combine_asset(a,[{**p,"status":status}])
+                self.assertIs(q["eligible"],False)
+
+    def test_sixth_completed_close_cannot_qualify_stale_active_plan(self):
+        a=asset()
+        for age,expected in ((5,True),(6,False),(7,False)):
+            p=plan(confirmed_age_bars=age)
+            x=combine_asset(a,[p])
+            self.assertIs(x["eligible"],expected)
+            self.assertEqual(rank_boards([x])["counts"]["global_opportunities"],int(expected))
+        stale=plan(confirmed_age_bars=5,sixth_close_history_freshness=1)
+        self.assertFalse(combine_asset(a,[stale])["eligible"])
+        # This method's stale plan does not suppress independently qualified G.
+        x=combine_asset(a,[stale,plan("G",confirmed_age_bars=5)])
+        self.assertTrue(x["eligible"])
+        self.assertEqual(x["method_label"],"老耿交易法")
+        score=score_independent("G",direction="long",periods=dict.fromkeys(("MN","W1","D1"),"UP"),
+            zone_stars=5,zone_touched=True,reaction_atr=1,g_checks=[True]*5,rr_net=3,
+            entry_state="ELIGIBLE",confirmed_age_bars=6)
+        self.assertEqual(score["execution"],0)
+        self.assertEqual(score["sixth_close_history_freshness"],1)
+        self.assertEqual(score["score"],90)
+
     def test_05_direction_conflict(self):
         x=combine_asset(asset(),[plan("PA",90),plan("G",95,"short")])
         self.assertEqual(x["formal_status"],"CONFLICT")
@@ -114,23 +176,28 @@ class DecisionsTests(unittest.TestCase):
     def test_runtime_scope_mandatory_and_independent_or(self):
         a=asset(snapshot_id="isolated-scope")
         p=plan(instrument_id=a["instrument_id"],symbol=a["symbol"],snapshot_id=a["snapshot_id"])
-        self.assertTrue(strict_assess_plan(a,p)["eligible"])
+        self.assertTrue(strict_assess_plan(a,p,allow_synthetic=True)["eligible"])
+        # Scope fields and a caller-declared numeric score alone cannot
+        # substitute for an actual adapter score/RR binding.
+        strict=strict_assess_plan(a,p)
+        self.assertIsNone(strict["eligible"])
+        self.assertIn("INDEPENDENT_SCORE_RECEIPT_MISSING",strict["reasons"])
         for key in ("instrument_id","symbol","snapshot_id"):
             for side in ("asset","plan"):
                 aa,pp=dict(a),dict(p)
                 (aa if side=="asset" else pp).pop(key)
                 with self.subTest(key=key,side=side):
-                    checked=strict_assess_plan(aa,pp)
+                    checked=strict_assess_plan(aa,pp,allow_synthetic=True)
                     self.assertIsNone(checked["eligible"])
                     self.assertIn("PLAN_ASSET_SCOPE_UNVERIFIED",checked["reasons"])
         g={**p,"method":"G","independent":{**p["independent"],"adx_pass":True}}
         g.pop("snapshot_id")
-        result=strict_combine_asset(a,[p,g])
+        result=strict_combine_asset(a,[p,g],allow_synthetic=True)
         self.assertTrue(result["pa_pass"])
         self.assertIsNone(result["g_pass"])
         self.assertTrue(result["eligible"])
         self.assertEqual(result["method_label"],"裸K线交易法")
-        self.assertFalse(strict_assess_plan(a,{**p,"snapshot_id":"other"})["eligible"])
+        self.assertFalse(strict_assess_plan(a,{**p,"snapshot_id":"other"},allow_synthetic=True)["eligible"])
     def test_synthetic_intent_is_not_production_permission(self):
         a=asset(snapshot_id="isolated-scope")
         p=plan(instrument_id=a["instrument_id"],symbol=a["symbol"],snapshot_id=a["snapshot_id"],synthetic_fixture=True)

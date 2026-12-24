@@ -14,6 +14,7 @@ import sqlite3
 from typing import Any,Mapping
 import pandas as pd
 from src.patterns import valid_bar
+from src.production.decisions.score import make_execution_binding,cost_basis_payload,score_input_sha256
 from src.production.data.quality import CHECKS,MINIMUM
 from src.production.pa import (
     ZoneEvidence,ObstacleEvidence,PAContext,EntryEvidence,
@@ -398,7 +399,7 @@ def _verify_historical(h,frames,asset,context,snapshot_id,signal_idx,pattern_nam
         reasons.append("PA_CONTEXT_ZONE_OBSTACLE_EVIDENCE_UNVERIFIED")
     return reasons
 
-def _plan(result,path,ctx,h,asset,*,cutoff_idx):
+def _plan(result,path,ctx,h,asset,*,cutoff_idx,provenance):
     """Canonical plan for decisions.combine_asset; keep all prices tied to path."""
     q_verified=ctx.quote is not None and ctx.quote.verified is True and ctx.quote_current is True
     price=path.effective_current_price
@@ -406,8 +407,9 @@ def _plan(result,path,ctx,h,asset,*,cutoff_idx):
     valid_prices=price is not None and path.stop is not None and path.target is not None and (
         path.stop<price<path.target if result.direction=="long" else path.target<price<path.stop)
     current=path.status=="CURRENT"
+    ready=path.formal_score_ready==TRUE
     if current:
-        status="ELIGIBLE" if path.eligible==TRUE else "UNKNOWN"
+        status="ELIGIBLE" if path.eligible==TRUE else "CURRENT" if ready else "UNKNOWN"
     else:
         status=path.status
     zone=h.zone
@@ -415,12 +417,28 @@ def _plan(result,path,ctx,h,asset,*,cutoff_idx):
     atr=result.evidence.get("atr20_before_pattern")
     # D1 ATR for ETF stop-distance is NOT inferred from H4 nor research.
     stop_atr=(abs(price-path.stop)/atr if result.timeframe=="D1" and valid_prices and _positive(atr) else None)
-    return {"method":"PA","direction":result.direction,"timeframe":result.timeframe,
+    source={"historical_evidence_ref":h.evidence_reference,"clock_scope":provenance.get("clock_scope"),
+            "prior_registry_batch":getattr(getattr(h.prior_clock,"snapshot",None),"registry_batch_id",None),
+            "signal_registry_batch":getattr(getattr(h.signal_clock,"snapshot",None),"registry_batch_id",None),
+            "cost_review_status":provenance.get("cost_review_status"),
+            "score_inputs_sha256":score_input_sha256(path.score_receipt)}
+    barrier=(result.evidence.get("path_obstacles") or {}).get(path.path_id) or {}
+    geometry={"obstacle_id":barrier.get("obstacle_id"),"lower":barrier.get("lower"),"upper":barrier.get("upper"),
+              "role":barrier.get("kind"),"stars":barrier.get("stars"),
+              "kind":"horizontal" if barrier.get("evidence_type")=="support_resistance" else barrier.get("evidence_type"),
+              "target_buffer":max(ctx.tick,.05*atr) if _positive(ctx.tick) and _positive(atr) else None,
+              "atr20_before_signal":atr,"tick_size":ctx.tick,
+              "confirmed_at":barrier.get("confirmed_at"),"created_at":barrier.get("created_at")}
+    plan={"method":"PA","direction":result.direction,"timeframe":result.timeframe,
       "instrument_id":h.instrument_id,"symbol":ctx.instrument,"snapshot_id":h.snapshot_id,
       "analysis_cutoff":_utc(ctx.analysis_cutoff).isoformat(),
-      "status":status,"path_id":path.path_id,"score":path.score,"score_verified":current and actual,
+      "status":status,"path_id":path.path_id,"score":path.score if ready else None,"score_verified":ready,
       "confirmed_age_bars":cutoff_idx-result.signal_idx,
-      "score_details":{**path.score_detail,"score":path.score} if current and actual else None,
+      "score_details":{**path.score_detail,"score":path.score} if ready else None,
+      "score_receipt":path.score_receipt or None,"observation_score":path.score,
+      "observation_score_details":dict(path.score_detail),
+      "score_status":"INDEPENDENT_AWARDED" if ready else "OBSERVATION_ONLY_FORMAL_SCORE_UNAVAILABLE",
+      "first_obstacle_id":barrier.get("obstacle_id"),"adapter_source_binding":source,
       "rr_net":path.rr_net if path.rr_status=="VERIFIED" else None,
       "rr_estimated":path.rr_net if path.rr_status=="ESTIMATED" else None,
       "rr_current":path.rr_current,"rr_plan":path.rr_plan,"rr_standard":result.RR_standard,"rr_best":result.RR_best,
@@ -433,7 +451,7 @@ def _plan(result,path,ctx,h,asset,*,cutoff_idx):
       "zone_version":zone.zone_version if zone else None,
       "parent_zone_id":parent.zone_id if parent else None,"parent_zone_version":parent.zone_version if parent else None,
       "zone_lower":zone.zone_lower if zone else None,"zone_upper":zone.zone_upper if zone else None,
-      "entry":price,"planned_entry":path.intended_entry,"stop":path.stop,"target":path.target,
+      "entry":price,"entry_type":path.entry_type,"planned_entry":path.intended_entry,"stop":path.stop,"target":path.target,
       "signal_time":result.signal_time,"confirmation_time":result.signal_time,
       "event_id":result.event_id+"|"+path.path_id,
       "stop_distance_d1_atr":stop_atr,"pa_plus":(result.PA_plus if path.rr_status=="VERIFIED" and path.rr_net is not None and path.rr_net>=2 else FALSE),
@@ -452,6 +470,13 @@ def _plan(result,path,ctx,h,asset,*,cutoff_idx):
       # Intentionally no special asset flags are invented here. decisions.py
       # independently requires explicit mapped tool/contract/liquidity facts.
     }
+    if path.rr_status=="VERIFIED" and path.rr_net is not None and q_verified:
+        current_quote=ctx.quote.buy if result.direction=="long" else ctx.quote.sell
+        plan["execution_binding"]=make_execution_binding(plan,first_reference=path.entry_reference,
+             current_quote=current_quote,cost_win=ctx.cost_win,cost_loss=ctx.cost_loss,
+             basis_payload=cost_basis_payload(ctx.cost_basis),target_geometry=geometry,source=source)
+    else:plan["execution_binding"]=None
+    return plan
 
 def evaluate_pa_adapter(frames:Mapping[str,pd.DataFrame],asset:Mapping,
                         snapshot_id:str|None,signal_idx:int,direction:str,
@@ -516,7 +541,7 @@ def evaluate_pa_adapter(frames:Mapping[str,pd.DataFrame],asset:Mapping,
     try:
         result=evaluate_pa(frame,direction,signal_idx,historical.zone,historical.obstacles,context,
                            cutoff_idx=len(frame)-1,pattern_name=pattern_name)
-        plans=[_plan(result,p,context,historical,asset,cutoff_idx=len(frame)-1) for p in result.paths if not p.path_id.startswith("E8_")]
+        plans=[_plan(result,p,context,historical,asset,cutoff_idx=len(frame)-1,provenance=provenance) for p in result.paths if not p.path_id.startswith("E8_")]
         for p in plans:p["synthetic_fixture"]=synthetic_fixture is True
         # decisions.assess_plan treats non-ELIGIBLE plan lifecycle as false.
         # Keep unresolved candidate paths in result/observed_plans rather than

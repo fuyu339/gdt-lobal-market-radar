@@ -12,6 +12,7 @@ import pandas as pd
 import numpy as np
 from src.patterns import valid_bar, pinbar, engulfing
 from src.indicators import compute_indicators
+from src.production.decisions.score import score_receipt
 
 TRUE="TRUE"; FALSE="FALSE"; UNKNOWN="UNKNOWN"
 FORMAL_PATTERNS=("PINBAR","ENGULFING")
@@ -100,7 +101,15 @@ class ObstacleEvidence:
         # Chapter 29.1 independently permits these reviewed obstacle types,
         # even when a fused zone is not a >=3-star horizontal level.
         kind=next((m for m in ("role_conversion","density","trendline","channel","gap")
-                   if m in methods),"support_resistance")
+                   if m in methods),None)
+        if kind is None:
+            # §12.4 completion is only a prerequisite for position audit.
+            # §29.1 does not authorize impulse/Fibonacci alone as a target.
+            # A reviewed fused horizontal position may qualify via S/R, but
+            # unknown or adjunct-only type must never be silently called S/R.
+            kind=("support_resistance" if "horizontal" in methods
+                  else "nonstandalone_adjunct" if set(methods)&{"impulse_origin","fibonacci"}
+                  else "unknown")
         return cls(str(_attr(z,"zone_id")),_attr(z,"zone_lower"),_attr(z,"zone_upper"),
                    _attr(z,"kind"),_attr(z,"confirmed_at"),_attr(z,"created_at"),
                    _attr(z,"active"),evidence_verified,_attr(z,"zone_stars"),kind)
@@ -178,6 +187,8 @@ class PAPath:
     current_valid:str=UNKNOWN
     score:float|None=None
     score_detail:dict=field(default_factory=dict)
+    score_receipt:dict=field(default_factory=dict)
+    formal_score_ready:str=UNKNOWN
     common_pass:str=UNKNOWN
     pa_pass:str=UNKNOWN
     eligible:str=UNKNOWN
@@ -205,6 +216,7 @@ class PAResult:
     status:str="UNKNOWN"
     paths:list[PAPath]=field(default_factory=list)
     PA_Score:float|None=None
+    PA_Observation_Score:float|None=None
     best_current_path:str|None=None
     RR_standard:float|None=None
     RR_best:float|None=None
@@ -337,36 +349,29 @@ def _cost_gate(ctx):
     return tri_and(ctx.costs_verified,bool(ctx.cost_source),
                    None if not finite(ctx.cost_win) or not finite(ctx.cost_loss) else min(ctx.cost_win,ctx.cost_loss)>=0)
 
-def _env_score(d,ctx):
-    out={}
-    allowed={d,"up" if d=="long" else "down","bullish" if d=="long" else "bearish",
-             "上涨" if d=="long" else "下跌"}
-    for t,points in (("MN",6),("W1",8),("D1",6)):
-        v=str(ctx.market_directions.get(t,"UNKNOWN")).lower()
-        out[t]=points if v in allowed else points/2 if v in {"range","sideways","ranging","震荡"} else 0
-    return out,sum(out.values())
+def _score(d,z,ctx,stars,touched,reaction,rr,status,age,checks):
+    receipt=score_receipt("PA",direction=d,periods=ctx.market_directions,
+        zone_stars=_stars(z) if z else None,zone_touched=touched,reaction_atr=reaction,
+        pa_stars=stars,signal_checks=checks,rr_net=rr,
+        rr_verified=True if rr is not None else None,rr_high_reviewed=ctx.rr_gt8_reviewed,
+        entry_state=status,confirmed_age_bars=age)
+    points=receipt["points"]
+    detail={"environment":points["environment"],"environment_detail":receipt["environment_detail"],
+            "zone_quality":points["zone_quality"],"pa_quality":points["signal_quality"],
+            "net_rr_score":points["net_rr"],"execution_score":points["execution"]}
+    return receipt["score"],detail,receipt
 
-def _score(d,z,ctx,stars,touched,reaction,rr,status,age):
-    env_detail,env=_env_score(d,ctx)
-    level=_stars(z) if z else None
-    zbase={5:20,4.5:18,4:16,3.5:14}.get(level,0)
-    ztest=(5 if reaction>=1 else 4 if reaction>=.5 else 2) if touched else 0
-    quality=stars*5
-    rr_pts=0 if rr is None or rr<1.5 or rr>8 and ctx.rr_gt8_reviewed is not True else (10 if rr<2 else 14 if rr<2.5 else 17 if rr<3 else 20)
-    maturity=6 if status=="CURRENT" else 3 if status=="WAIT_ENTRY" else 1 if status=="WAIT_CONFIRM" else 0
-    freshness=4 if age<=1 else 3 if age<=3 else 2 if age<=5 else 1 if age==6 else 0
-    if status in {"EXPIRED","INVALID","MISSED","COMPLETED","PATH_UNKNOWN","UNKNOWN"}: freshness=0
-    detail={"environment":env,"environment_detail":env_detail,"zone_quality":zbase+ztest,
-            "pa_quality":quality,"net_rr_score":rr_pts,"execution_score":maturity+freshness}
-    return env+zbase+ztest+quality+rr_pts+maturity+freshness,detail
 
 def _common(ctx,zone_gate,path,rr,signal):
     dq=None if ctx.data_quality is None else ctx.data_quality in {"S","A","B"}
     checks=tri_and(*ctx.data_checks) if len(ctx.data_checks)==5 else UNKNOWN
+    # Missing decisive path evidence is UNKNOWN, not a proved inactive path.
+    # Known waiting, terminal and explicit path-order conflict remain false.
+    activity=None if path.status=="UNKNOWN" else path.status=="CURRENT"
     return tri_and(dq,checks,zone_gate,signal.direction in {"long","short"},path.current_valid,
-                   None if path.stop is None or path.target is None else path.status=="CURRENT",
+                   None if path.stop is None or path.target is None else activity,
                    ctx.obstacles_verified,None if rr is None else rr>=1.5,
-                   path.status=="CURRENT",ctx.path_conflict_clear,ctx.direction_allowed,ctx.liquidity_valuation_clear)
+                   activity,ctx.path_conflict_clear,ctx.direction_allowed,ctx.liquidity_valuation_clear)
 
 def _structure_arrival(f,start,d,atr,signal):
     if start<5 or not finite(atr) or atr<=0:return {"status":"NOT_RUN","reason":"MISSING_PRIOR5_OR_ATR"}
@@ -387,25 +392,37 @@ def _lifecycle(path,f,i,end,d,ctx,cutoff):
     if path.intended_entry is None or path.stop is None or path.target is None:
         path.status="UNKNOWN"; path.reason="MISSING_PLAN_EVIDENCE";return
     path.rr_plan=_rr(path.intended_entry,path.stop,path.target,d)
-    if path.rr_plan is None:
-        path.status="INVALID";path.reason="PRICE_ORDER_INVALID";return
     ref=ctx.path_references.get(path.path_id)
     valid_ref=(ref is not None and ref.verified is True and bool(ref.source) and finite(ref.price) and ref.price>0
                and before(f.index[i],ref.observed_at) is True and before(ref.observed_at,cutoff,False) is True
                and (path.entry_type!="next_quote" or ref.first_available is True))
+    # E1's later first actual quote may already cross its signal-frozen
+    # target/protection. Preserve a chronological terminal classification
+    # rather than replacing the target or dropping the event at RR arithmetic.
+    ordered_boundaries=path.stop<path.target if d=="long" else path.target<path.stop
+    if path.rr_plan is None and not (path.entry_type=="next_quote" and valid_ref and ordered_boundaries):
+        path.status="INVALID";path.reason="PRICE_ORDER_INVALID";return
     if valid_ref and path.entry_type in {"breakout","limit"}:
         expected = (ref.price>=path.intended_entry if d=="long" else ref.price<=path.intended_entry) if path.entry_type=="breakout" else (ref.price<=path.intended_entry if d=="long" else ref.price>=path.intended_entry)
         if not expected:valid_ref=False
     triggered=False; live_trigger=False
     for j in range(i+1,end+1):
+        # Once the event horizon ended, later bars cannot revise its known
+        # expiry or turn it into a retrospective completion/invalidation.
+        if triggered and j-i>6:
+            path.status="EXPIRED";path.reason="CONFIRMED_OPPORTUNITY_EXPIRED";return
+        if not triggered and (j-i>3 or path.entry_type=="next_quote" and j-i>1):
+            path.status="EXPIRED";path.reason="ENTRY_WINDOW_EXPIRED";return
         bar=f.iloc[j]
         if not valid_bar(bar):
             path.status="UNKNOWN";path.reason="DECISIVE_BAR_INVALID";return
+        if triggered and j-i==6:
+            # §30.4/31.6 frozen 20261224.1: the sixth legal completed bar
+            # still receives historical freshness 1, never a live score.
+            path.life.append({"idx":j,"status":"FINAL_TRACKING_BAR_PROCESSED","history_freshness":1})
         target_hit=bar.high>=path.target if d=="long" else bar.low<=path.target
         stop_hit=bar.low<=path.stop if d=="long" else bar.high>=path.stop
         if not triggered:
-            if j-i>3 or path.entry_type=="next_quote" and j-i>1:
-                path.status="EXPIRED";path.reason="ENTRY_WINDOW_EXPIRED";return
             if path.entry_type=="next_quote":
                 # Actual ref must have occurred before this completed bar ended.
                 entry_hit=valid_ref and before(ref.observed_at,f.index[j],False) is True and (j==i+1)
@@ -427,12 +444,27 @@ def _lifecycle(path,f,i,end,d,ctx,cutoff):
             if stop_hit or target_hit:
                 path.status="INVALID" if stop_hit else "COMPLETED"
                 path.reason="STOP_TOUCHED" if stop_hit else "TECHNICAL_TARGET_TOUCHED";return
+    # Final sixth bar prices/ordering were handled above. Expire before
+    # reading any post-close quote, preserving the historical diagnostic.
+    if triggered and end-i>=6:
+        path.status="EXPIRED";path.reason="CONFIRMED_OPPORTUNITY_EXPIRED";path.current_valid=FALSE;return
+    # The third completed bar was already checked for a waiting breakout/
+    # retracement. A quote after that bar cannot revise the expired plan.
+    if not triggered and path.entry_type in {"breakout","limit"} and end-i>=3:
+        path.status="EXPIRED";path.reason="ENTRY_WINDOW_EXPIRED";return
     # Can also trigger on a verified current quote after most recent completed
     # candle. This is only technical execution reference, never a claim of fill.
     q=ctx.quote
     live=None if q is None else q.buy if d=="long" else q.sell
     quote_ok=_quote_valid(ctx,f.index[i],cutoff)==TRUE
     if not triggered and quote_ok and finite(live):
+        # E1 first reference precedes the later current quote. The preceding
+        # completed bars have already been checked, including ambiguity.
+        if path.entry_type=="next_quote" and valid_ref and before(ref.observed_at,q.observed_at,False) is True:
+            if ref.price<=path.stop if d=="long" else ref.price>=path.stop:
+                path.status="INVALID";path.reason="ENTRY_REFERENCE_THROUGH_PROTECTION";path.current_valid=FALSE;return
+            if ref.price>=path.target if d=="long" else ref.price<=path.target:
+                path.status="MISSED";path.reason="ENTRY_REFERENCE_ALREADY_AT_TARGET";path.current_valid=FALSE;return
         live_target=live>=path.target if d=="long" else live<=path.target
         live_stop=live<=path.stop if d=="long" else live>=path.stop
         if live_target or live_stop:
@@ -467,8 +499,18 @@ def _lifecycle(path,f,i,end,d,ctx,cutoff):
             path.status="UNKNOWN";path.reason="REFERENCE_PRECEDES_PATH_TRIGGER";return
     if not live_trigger and path.trigger_idx is not None and before(ref.observed_at,f.index[path.trigger_idx],False) is not True:
         path.status="UNKNOWN";path.reason="REFERENCE_NOT_OBSERVED_BY_TRIGGER_BAR_CLOSE";return
+    if before(ref.observed_at,q.observed_at,False) is not True:
+        path.status="UNKNOWN";path.reason="CURRENT_QUOTE_PRECEDES_ENTRY_REFERENCE";return
     if not finite(live):
         path.status="UNKNOWN";path.reason="CURRENT_PRICE_MISSING";return
+    # A verified path trigger/reference already outside the frozen protection
+    # or target cannot be rescued by a later quote. The max/min RR reference
+    # is an arithmetic convention, not evidence that entry was executable.
+    # Prior completed bars and reference timing were checked above first.
+    if ref.price<=path.stop if d=="long" else ref.price>=path.stop:
+        path.status="INVALID";path.reason="ENTRY_REFERENCE_THROUGH_PROTECTION";path.current_valid=FALSE;return
+    if ref.price>=path.target if d=="long" else ref.price<=path.target:
+        path.status="MISSED";path.reason="ENTRY_REFERENCE_ALREADY_AT_TARGET";path.current_valid=FALSE;return
     # The conservative max/min RR reference is not a price-path observation:
     # in particular max(ref, live) for a long can hide a fresh stop touch.
     if live<=path.stop if d=="long" else live>=path.stop:
@@ -501,6 +543,25 @@ def _lifecycle(path,f,i,end,d,ctx,cutoff):
     if path.rr_net>8 and ctx.rr_gt8_reviewed is not True:
         path.status="UNKNOWN";path.reason="HIGH_RR_REVIEW_REQUIRED";return
     path.status="CURRENT";path.reason="VERIFIED_EXECUTION_REFERENCE";path.current_valid=TRUE
+
+def pa_plus_confirmation_e(frame, direction, signal_idx, cutoff_idx, signal_high, signal_low):
+    """§22 e: two consecutive completed closes beyond frozen signal extremum.
+
+    Use at most the first three complete execution bars. An unknown/invalid
+    bar is not a demonstrated failed enhancement. Return first observable
+    confirmation index, never backfill to the signal or to entry.
+    """
+    if direction not in {"long","short"} or "is_closed" not in frame or not 0<=signal_idx<=cutoff_idx<len(frame) or not finite(signal_high) or not finite(signal_low):
+        return UNKNOWN,None
+    observed=[]
+    for j in range(signal_idx+1,min(cutoff_idx,signal_idx+3)+1):
+        b=frame.iloc[j]
+        if not valid_bar(b):observed.append(None)
+        else:observed.append(bool(b.close>signal_high if direction=="long" else b.close<signal_low))
+        if len(observed)>=2 and observed[-2] is True and observed[-1] is True:
+            return TRUE,j
+    if cutoff_idx<signal_idx+3 or None in observed:return UNKNOWN,None
+    return FALSE,None
 
 def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
                 context:PAContext, cutoff_idx=None, pattern_name=None):
@@ -636,16 +697,27 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
     for path_id,entry_type,entry,stop,reject in specs:
         # Independently choose the first causal obstacle for each entry; a
         # shallower barrier cannot be skipped by a better theoretical entry.
-        path_barrier,path_barrier_status=_target(obstacles,d,entry if entry is not None else C,atr,signal_cutoff,zone_id,complete=ctx.obstacles_verified)
+        # E1 has no known actual entry until after the signal closes. Its
+        # first obstacle is frozen at that close, not reselected using the
+        # future first quote (which may already have crossed it).
+        anchor=C if path_id=="E1" else entry
+        path_barrier,path_barrier_status=_target(obstacles,d,anchor,atr,signal_cutoff,zone_id,complete=ctx.obstacles_verified)
         target=float(path_barrier.lower-target_buffer if long else path_barrier.upper+target_buffer) if path_barrier is not None else None
         r.evidence.setdefault("path_obstacles",{})[path_id]=asdict(path_barrier) if path_barrier else {"status":path_barrier_status}
         path=PAPath(path_id,entry_type,entry,stop,target,"WAIT_ENTRY","PLANNED")
         if reject is not None:path.status="INVALID";path.reason=reject;path.current_valid=FALSE
         else:_lifecycle(path,f,i,cutoff_idx,d,ctx,cutoff)
-        path.score,path.score_detail=_score(d,zone,ctx,r.PA_Stars,touched,reaction,path.rr_net if path.rr_status=="VERIFIED" else None,path.status,cutoff_idx-i)
-        path.common_pass=_common(ctx,r.A_pass,path,path.rr_net,r)
+        path.score,path.score_detail,path.score_receipt=_score(d,zone,ctx,r.PA_Stars,touched,reaction,
+            path.rr_net if path.rr_status=="VERIFIED" else None,path.status,cutoff_idx-i,r.K)
+        path.common_pass=_common(ctx,r.A_pass,path,path.rr_net if path.rr_status=="VERIFIED" else None,r)
+        # Scorable independent method evidence is separate from general
+        # common/asset eligibility. A complete PA path may be TRUE while
+        # Common_Pass=UNKNOWN (Chapter 32), never enter a formal rank then.
+        ready=tri_and(r.A_pass,r.PA_Signal,path.current_valid,ctx.obstacles_verified,
+            path.rr_status=="VERIFIED" if path.rr_status!="UNKNOWN" else None,cutoff_idx-i<6)
+        path.formal_score_ready=ready
         if path.status=="CURRENT" and path.rr_status=="VERIFIED":
-            path.pa_pass=tri_and(r.PA_Signal,path.current_valid,path.score>=70)
+            path.pa_pass=tri_and(r.PA_Signal,path.current_valid,path.score>=70 if ready==TRUE else None)
         else:
             path.pa_pass=FALSE if path.status in {"INVALID","EXPIRED","MISSED","COMPLETED","WAIT_ENTRY"} else UNKNOWN
         path.eligible=tri_and(path.common_pass,path.pa_pass)
@@ -673,19 +745,20 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
     ranking_pool=eligibles or eligible_pa or [p for p in r.paths if p.status=="CURRENT"]
     best=max(ranking_pool,key=lambda p:(p.score or -1,p.rr_net or -1,p.path_id),default=None)
     if best:
-        r.best_current_path=best.path_id;r.PA_Score=best.score;r.Common_Pass=best.common_pass
+        r.best_current_path=best.path_id;r.PA_Observation_Score=best.score
+        r.PA_Score=best.score if best.formal_score_ready==TRUE else None
+        r.Common_Pass=best.common_pass
     elif r.paths:
         r.Common_Pass=UNKNOWN if any(p.common_pass==UNKNOWN for p in r.paths) else FALSE
     r.PA_Pass=TRUE if eligible_pa else UNKNOWN if any(p.pa_pass==UNKNOWN for p in r.paths) else FALSE
     r.eligible=TRUE if eligibles else UNKNOWN if any(p.eligible==UNKNOWN for p in r.paths) else FALSE
     r.status="ELIGIBLE" if eligibles else "UNKNOWN" if r.eligible==UNKNOWN else "WAIT_ENTRY" if any(p.status=="WAIT_ENTRY" for p in r.paths) else "NO_CURRENT_PATH"
     # PA+ enhancement confirmed only on observed consecutive closes (first 3 bars).
-    future=f.iloc[i+1:min(cutoff_idx,i+3)+1]
-    sequence=[valid_bar(x) and (x.close>H if long else x.close<Lo) for _,x in future.iterrows()]
-    enhanced=any(a and b for a,b in zip(sequence,sequence[1:]))
+    enhancement_e,enhancement_idx=pa_plus_confirmation_e(f,d,i,cutoff_idx,H,Lo)
+    r.evidence["PA_plus_e_confirmation_time"]=None if enhancement_idx is None else str(f.index[enhancement_idx])
     rr_best_current=best.rr_net if best and best.rr_status=="VERIFIED" else None
     plus={"a":tri_and(r.K["K1"],r.K["K3"]),"b":r.K["K2"],"c":tri(ctx.timeframe in {"MN","W1"}),
-          "d":r.K["K4"],"e":TRUE if enhanced else FALSE if cutoff_idx>=i+3 else UNKNOWN,
+          "d":r.K["K4"],"e":enhancement_e,
           "f":tri(None if rr_best_current is None else rr_best_current>=2)}
     r.PA_plus_checks=plus
     stars=sum(v==TRUE for v in plus.values()); possible=stars+sum(v==UNKNOWN for v in plus.values())

@@ -10,6 +10,7 @@ import json
 from math import isfinite
 from collections import Counter
 from datetime import datetime,timezone
+from .score import score_receipt,recompute_score,audit_execution_binding,direction_of,score_input_sha256
 
 UNKNOWN=None
 QUALITY={"S":0,"A":1,"B":2}
@@ -53,39 +54,21 @@ def _eq_direction(x,direction):
 def score_independent(method,*,direction,periods,zone_stars,zone_touched,reaction_atr,
                      pa_stars=None,g_checks=None,rr_net=None,rr_high_reviewed=False,
                      entry_state=None,confirmed_age_bars=None):
-    """Chapter31 scores. Unknown scoring facts yield zero points, not invented
-    trend/quality; decisive unknowns must already block independent gates.
+    """Mathematical observation score; no formal execution entitlement.
+
+    Unknown inputs are explicitly preserved in the receipt. The legacy
+    score field is the awarded points, never a production qualification.
     """
-    env=0
-    for period,weight in {"MN":6,"W1":8,"D1":6}.items():
-        state=periods.get(period)
-        if _eq_direction(state,direction):env+=weight
-        elif str(state).upper() in {"RANGE","SIDEWAYS","RANGING","震荡"}:env+=weight//2
-    s=num(zone_stars)
-    base={3.5:14,4.:16,4.5:18,5.:20}.get(s,0)
-    r=num(reaction_atr)
-    reaction=5 if zone_touched is True and r is not None and r>=1 else (
-        4 if zone_touched is True and r is not None and r>=.5 else (
-        2 if zone_touched is True and r is not None else 0))
-    if method=="PA":
-        n=num(pa_stars)
-        q=int(n)*5 if n is not None and n.is_integer() and 2<=n<=5 else 0
-    elif method=="G":
-        flags=g_checks or ()
-        if isinstance(flags,dict): flags=list(flags.values())
-        q=5*sum(x is True for x in list(flags)[:5])
-    else: raise ValueError("Unknown independent method")
-    rr=num(rr_net)
-    rr_score=0
-    if rr is not None and (rr<=8 or rr_high_reviewed):
-        rr_score=20 if rr>=3 else 17 if rr>=2.5 else 14 if rr>=2 else 10 if rr>=1.5 else 0
-    maturity={"ELIGIBLE":6,"EXECUTABLE":6,"WAIT_ENTRY":3,"WAIT_CONFIRM":1}.get(entry_state,0)
-    age=num(confirmed_age_bars)
-    fresh=0
-    if age is not None and age.is_integer() and 0<=age<=6:
-        fresh=4 if age<=1 else 3 if age<=3 else 2 if age<=5 else 1
-    result={"environment":env,"zone_quality":base+reaction,"signal_quality":q,"net_rr":rr_score,"execution":maturity+fresh}
-    return {**result,"score":sum(result.values())}
+    receipt=score_receipt(method,direction=direction,periods=periods,zone_stars=zone_stars,
+        zone_touched=zone_touched,reaction_atr=reaction_atr,pa_stars=pa_stars,
+        signal_checks=g_checks if method=="G" else None,rr_net=rr_net,
+        rr_verified=True if rr_net is not None else None,rr_high_reviewed=rr_high_reviewed,
+        entry_state=entry_state,confirmed_age_bars=confirmed_age_bars)
+    return {**receipt["points"],"score":receipt["score"],
+            "unknown_scoring_inputs":receipt["unknown_or_review_required_inputs"],
+            "score_kind":"OBSERVATION_ONLY",
+            **({"sixth_close_history_freshness":1} if receipt["sixth_close_history_freshness"] else {})}
+
 
 def rank_grade(eligible,score,status=None):
     if status in {"INVALID","EXPIRED","MISSED","COMPLETED","PATH_UNKNOWN","CONFLICT"}:return "D"
@@ -159,7 +142,13 @@ def assess_plan(asset,plan,*,require_scope=True,allow_synthetic=False):
          truth(plan.get("cost_verified")),truth(plan.get("quote_verified")),
          truth(plan.get("rr_high_reviewed")) if rr is not None and rr>8 else True)
     status=plan.get("status")
-    gates["active_lifecycle"]=AND(gates["active_lifecycle"],status=="ELIGIBLE" if status is not None else None)
+    gates["active_lifecycle"]=AND(gates["active_lifecycle"],
+        None if status in {None,"UNKNOWN"} else status in {"ELIGIBLE","CURRENT"})
+    # Canonical adapters bind the native confirmed-age clock. A stale active
+    # label cannot override a proved sixth close or terminal history marker.
+    age=num(plan.get("confirmed_age_bars"))
+    if (age is not None and age>=6) or plan.get("sixth_close_history_freshness")==1:
+        gates["active_lifecycle"]=False
     gates["path_resolved"]=AND(gates["path_resolved"],False if status=="PATH_UNKNOWN" else True)
     entry,stop,target=(num(plan.get(k)) for k in ("entry","stop","target"))
     if all(x is not None for x in (entry,stop,target)):
@@ -181,6 +170,17 @@ def assess_plan(asset,plan,*,require_scope=True,allow_synthetic=False):
     elif require_scope and scope_missing:
         gates["data_quality"]=AND(gates["data_quality"],None)
         reasons.append("PLAN_ASSET_SCOPE_UNVERIFIED")
+    # The configured execution periods differ from structure periods.
+    # Preserve the independent method's gate rather than relying on a
+    # candidate which declared its own timeframe/tool pass.
+    if "required_execution" in asset:
+        allowed=asset.get("required_execution")
+        if not isinstance(allowed,(tuple,list,set)) or not isinstance(plan.get("timeframe"),str):
+            gates["tool_direction_allowed"]=AND(gates["tool_direction_allowed"],None)
+            reasons.append("PLAN_EXECUTION_TIMEFRAME_UNVERIFIED")
+        elif plan["timeframe"] not in allowed:
+            gates["tool_direction_allowed"]=False
+            reasons.append("PLAN_EXECUTION_TIMEFRAME_NOT_ALLOWED_FOR_ASSET")
     if plan.get("synthetic_fixture") is True and allow_synthetic is not True:
         gates["data_quality"]=False
         reasons.append("SYNTHETIC_PLAN_FORBIDDEN_IN_REAL_PRODUCTION")
@@ -188,13 +188,53 @@ def assess_plan(asset,plan,*,require_scope=True,allow_synthetic=False):
     facts=plan.get("independent") or {}
     required=("signal","entry_path_current","specific_conditions") if method=="PA" else ("signal","entry_path_current","specific_conditions","adx_pass")
     independent={n:truth(facts.get(n)) for n in required}
-    if plan.get("score_details"):
-        score=num(plan["score_details"].get("score"))
-    else:score=num(plan.get("score"))
-    if plan.get("score_verified") is not True:score=None
-    if score is not None and not 0<=score<=100:score=None
-    method_pass=AND(*independent.values(),_gte(score,70))
+    # Numeric lower-bound observation points are never a substitute for
+    # formal score readiness. Recompute the exact adapter receipt and each
+    # current net-RR operand before accepting an emitted formal score.
+    observation=num(plan.get("observation_score",plan.get("score")))
+    claimed=num(plan.get("score_details",{}).get("score")) if isinstance(plan.get("score_details"),dict) else num(plan.get("score"))
+    if plan.get("score_verified") is not True:claimed=None
+    if claimed is not None and not 0<=claimed<=100:claimed=None
+    require_actual_source=require_scope and allow_synthetic is not True
+    receipt=plan.get("score_receipt")
+    recomputed=recompute_score(receipt)
+    if receipt is not None and recomputed is None:
+        claimed=None;reasons.append("INDEPENDENT_SCORE_RECEIPT_RECOMPUTATION_MISMATCH")
+    elif claimed is not None:
+        if receipt is None:
+            if require_actual_source:
+                claimed=None;reasons.append("INDEPENDENT_SCORE_RECEIPT_MISSING")
+        else:
+            inp=recomputed["inputs"];points=recomputed["points"];details=plan.get("score_details") or {}
+            keys={"environment":"environment","zone_quality":"zone_quality"}
+            keys.update({"pa_quality":"signal_quality","net_rr_score":"net_rr","execution_score":"execution"} if method=="PA"
+                        else {"g_quality":"signal_quality","net_rr":"net_rr","execution":"execution"})
+            exact=(claimed==num(plan.get("score"))==recomputed["score"] and inp["method"]==method
+                   and inp["direction"]==direction_of(plan.get("direction")) and inp["zone_stars"]==num(plan.get("zone_stars"))
+                   and inp["rr_net"]==num(plan.get("rr_net")) and inp["rr_verified"] is True
+                   and inp["confirmed_age_bars"]==num(plan.get("confirmed_age_bars"))
+                   and inp["entry_state"] in {"CURRENT","EXECUTABLE","ELIGIBLE"}
+                   and (plan.get("adapter_source_binding") or {}).get("score_inputs_sha256")==score_input_sha256(recomputed)
+                   and all(num(details.get(k))==points[v] for k,v in keys.items()))
+            if method=="PA":exact=exact and details.get("environment_detail")==recomputed["environment_detail"]
+            if not exact:claimed=None;reasons.append("INDEPENDENT_SCORE_PLAN_FACT_MISMATCH")
+    if plan.get("execution_binding") is not None or (require_actual_source and plan.get("score_verified") is True) or (receipt is not None and claimed is not None):
+        rr_ok,rr_reason=audit_execution_binding(plan,require_actual_source=require_actual_source)
+        gates["rr_current_net"]=AND(gates["rr_current_net"],rr_ok)
+        if rr_ok is not True:
+            claimed=None;reasons.append(rr_reason)
+    elif require_actual_source and status in {"ELIGIBLE","CURRENT"}:
+        # A caller cannot suppress the verified flag/binding to evade the
+        # independent source and arithmetic prerequisite.
+        gates["rr_current_net"]=AND(gates["rr_current_net"],None)
+        reasons.append("INDEPENDENT_RR_BINDING_MISSING")
+        rr_ok=None;rr_reason="INDEPENDENT_RR_BINDING_MISSING"
+    else:rr_ok=None;rr_reason="NOT_RUN_OR_EXPLICIT_MATHEMATICAL_FIXTURE"
     common_pass=AND(*gates.values())
+    method_hard_pass=AND(*independent.values())
+    method_score=claimed if method_hard_pass is True else None
+    score=method_score if common_pass is True else None
+    method_pass=AND(method_hard_pass,_gte(method_score,70))
     eligible=AND(common_pass,method_pass)
     for name,v in gates.items():
         if v is not True:reasons.append(name.upper()+"_"+("FAILED" if v is False else "UNKNOWN"))
@@ -202,7 +242,12 @@ def assess_plan(asset,plan,*,require_scope=True,allow_synthetic=False):
         if v is not True:reasons.append(method+"_"+name.upper()+"_"+("FAILED" if v is False else "UNKNOWN"))
     if score is None:reasons.append("INDEPENDENT_SCORE_UNKNOWN")
     elif score<70:reasons.append("INDEPENDENT_SCORE_INSUFFICIENT")
-    return {**plan,"method":method,"score":score,"common_pass":common_pass,"method_pass":method_pass,
+    return {**plan,"method":method,"score":score,"score_verified":score is not None,
+            "score_details":plan.get("score_details") if score is not None else None,
+            "observation_score":observation,"independent_method_score":method_score,
+            "score_status":"FORMAL_AWARDED" if score is not None else "FORMAL_SCORE_UNAVAILABLE",
+            "rr_binding_verified":rr_ok,"rr_binding_status":rr_reason,
+            "pre_score_method_pass":method_hard_pass,"common_pass":common_pass,"method_pass":method_pass,
             "eligible":eligible,"common_facts":gates,"independent_facts":independent,
             "reasons":list(dict.fromkeys(reasons)),"grade":rank_grade(eligible,score,status)}
 
@@ -236,8 +281,19 @@ def combine_asset(asset,plans,*,require_scope=True,allow_synthetic=False):
     gg=[p for p in assessed if p["method"]=="G"]
     # If a method was genuinely NOT_RUN/UNKNOWN, preserve unknown.
     def method_state(rows,key):
-        if rows:return OR(*(p["eligible"] for p in rows))
-        return False if asset.get(key) in {"NO_SIGNAL","INSUFFICIENT","INVALID","EXPIRED"} else None
+        state=asset.get(key)
+        completed=asset.get(key.replace("_status","_analysis_completed"))
+        # A known failing candidate is not proof that every independent path
+        # of an incomplete method failed. Conversely a verified qualifying
+        # candidate remains TRUE even if other candidates were not evaluated.
+        partial=(completed is False or state in {"UNKNOWN","NOT_RUN","PARTIAL","BLOCKED"}
+                 or (state in {None,"","RUN"} and completed is not True))
+        if rows:
+            outcomes=[p["eligible"] for p in rows]
+            if partial:outcomes.append(None)
+            return OR(*outcomes)
+        if partial:return None
+        return False if state in {"NO_SIGNAL","INSUFFICIENT","INVALID","EXPIRED"} else None
     pa_state,g_state=method_state(pa,"pa_status"),method_state(gg,"g_status")
     conflicts=[]; divergences=[]
     for p in qualified:

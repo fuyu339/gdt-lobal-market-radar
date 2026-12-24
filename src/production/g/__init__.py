@@ -13,6 +13,7 @@ from numbers import Integral
 from typing import Literal
 import pandas as pd
 from src.indicators import compute_indicators
+from src.production.decisions.score import score_receipt,cost_basis_payload
 
 Truth = bool | None
 
@@ -156,6 +157,9 @@ class GEvent:
     adx_pass: Truth = None
     score: int | None = None
     score_breakdown: dict = field(default_factory=dict)
+    score_receipt: dict = field(default_factory=dict)
+    target_geometry: dict = field(default_factory=dict)
+    execution_costs: dict = field(default_factory=dict)
     g_pass: Truth = None
     common_pass: Truth = None
     eligible: Truth = None
@@ -291,29 +295,6 @@ def _valid_ohlc(bars):
     return True
 
 
-def _score_environment(environment,direction):
-    score=0
-    for period, points in (("MN",6),("W1",8),("D1",6)):
-        val=(environment or {}).get(period)
-        if val in ("up","bullish","long") and direction=="long" or val in ("down","bearish","short") and direction=="short":
-            score += points
-        elif val in ("range","sideways","ranging","震荡"):
-            score += points//2
-    return score
-
-
-def _score_zone(stars, reacted):
-    base={5:20,4.5:18,4:16,3.5:14}.get(stars,0)
-    reaction=0 if reacted is None else 5 if reacted>=1 else 4 if reacted>=.5 else 2
-    return base+reaction
-
-
-def _score_rr(value, reviewed):
-    if value is None or value<1.5 or value>8 and reviewed is not True:
-        return 0
-    return 20 if value>=3 else 17 if value>=2.5 else 14 if value>=2 else 10
-
-
 def _grade(eligibility, score, status):
     if status in {"INVALID","EXPIRED","MISSED","COMPLETED","NOT_APPLICABLE"}:
         return "D"
@@ -346,36 +327,48 @@ def evaluate_g(event: GEvent, *, common=None, quote=None, environment=None, cuto
         event.gates["active"]=None
     event.gates["adx"] = event.adx_pass
     age=None if event.confirmation_idx is None or cutoff_idx is None else max(0,cutoff_idx-event.confirmation_idx)
-    envscore=_score_environment(environment,event.direction)
-    zonescore=_score_zone(event.zone_stars,event.reaction_atr)
-    quality=5*sum(v is True for v in (*event.quality_core,event.quality_confirmation_body,event.quality_confirmation_distance))
-    rrscore=_score_rr(event.rr_net,quote.rr_gt8_reviewed)
-    if event.status in {"INVALID","EXPIRED","COMPLETED","MISSED","NOT_APPLICABLE","UNKNOWN"}:
-        maturity=0
-    elif event.gates.get("quote") is True and event.gates.get("cost") is True and event.gates.get("confirmation_boundary") is True:
-        maturity=6
-    elif event.confirmation_idx is not None:
-        maturity=3
-    elif event.signal_idx is not None:
-        maturity=1
-    else:
-        maturity=0
-    fresh=0 if age is None or age>6 or event.gates["active"] is not True else 4 if age<=1 else 3 if age<=3 else 2 if age<=5 else 1
-    event.score_breakdown={"environment":envscore,"zone_quality":zonescore,"g_quality":quality,
-                           "net_rr":rrscore,"execution":maturity+fresh}
-    event.score=sum(event.score_breakdown.values())
-    event.gates["score_70"]=event.score>=70 if event.confirmation_idx is not None else None
     common_keys=("data_quality","five_necessary_checks","zone","quote","protection_reasonable",
                  "target","rr","active","path_order","direction_allowed","liquidity_valuation",
                  "cost","price_order","history","rr_gt8","timeframe")
     event.common_pass=and3(*(event.gates.get(k) for k in common_keys))
-    strategy_keys=("zone","trigger","confirm","adx","confirmation_boundary","score_70","active")
-    event.g_pass=and3(*(event.gates.get(k) for k in strategy_keys))
+    strategy_keys=("zone","trigger","confirm","adx","confirmation_boundary","active")
+    strategy_hard=and3(*(event.gates.get(k) for k in strategy_keys))
     if event.status in {"NOT_APPLICABLE","INVALID","EXPIRED","MISSED","COMPLETED"}:
-        event.g_pass=False
-    # G_Pass itself is independent of PA but not a formal executable pass
-    # absent public gates and exact quote/cost; preserve a separate score.
-    event.g_pass=and3(event.g_pass,event.common_pass)
+        strategy_hard=False
+    rr_verified=and3(event.gates.get("quote"),event.gates.get("cost"),event.gates.get("price_order"))
+    current_ready=and3(rr_verified,event.gates.get("confirmation_boundary"),event.gates.get("active"))
+    state=event.status
+    if current_ready is True:state="CURRENT"
+    elif state not in {"INVALID","EXPIRED","COMPLETED","MISSED","NOT_APPLICABLE","UNKNOWN"}:
+        state="WAIT_ENTRY" if event.confirmation_idx is not None else ("WAIT_CONFIRM" if event.path in {"G1","G2"} else "WAIT_RETEST") if event.signal_idx is not None else state
+    touched=(event.signal_idx is not None if event.path in {"G1","G2"} else event.confirmation_idx is not None)
+    if event.status=="UNKNOWN" and not touched:touched=None
+    receipt=score_receipt("G",direction=event.direction,periods=environment,zone_stars=event.zone_stars,
+        zone_touched=touched,reaction_atr=event.reaction_atr,
+        signal_checks=(*event.quality_core,event.quality_confirmation_body,event.quality_confirmation_distance),
+        rr_net=event.rr_net,rr_verified=rr_verified,rr_high_reviewed=quote.rr_gt8_reviewed,
+        entry_state=state,confirmed_age_bars=age)
+    event.score_receipt=receipt
+    points=receipt["points"]
+    # Preserve the five original numeric component fields. They are awarded
+    # observation points until all pre-score hard evidence is established.
+    event.score_breakdown={"environment":points["environment"],"zone_quality":points["zone_quality"],
+                           "g_quality":points["signal_quality"],"net_rr":points["net_rr"],"execution":points["execution"]}
+    event.score=receipt["score"]
+    # Original §31 formal qualification is checked before scoring; a partial
+    # numeric observation must never establish a known below-70 failure.
+    freshness=None if age is None else 0<=age<6
+    reaction_known=True if _finite_nonnegative(event.reaction_atr) else None
+    score_ready=and3(strategy_hard,rr_verified,freshness,reaction_known,
+                    *(event.gates.get(k) for k in ("target","rr","history","rr_gt8","timeframe")))
+    event.gates["pre_score_strategy"]=strategy_hard
+    event.gates["formal_score_ready"]=score_ready
+    event.gates["score_70"]=event.score>=70 if score_ready is True else None
+    if rr_verified is True:
+        event.execution_costs={"c_win":quote.c_win,"c_loss":quote.c_loss,"cost_source":quote.cost_source,
+                               "quote_source":quote.quote_source,"cost_basis":cost_basis_payload(quote.cost_basis)}
+    else:event.execution_costs={}
+    event.g_pass=and3(strategy_hard,event.gates["score_70"])
     event.eligible=and3(event.common_pass,event.g_pass)
     if event.eligible is True:
         event.transition("ELIGIBLE",cutoff_idx,"FORMAL_HARD_CONDITIONS_AND_SCORE_PASS")
@@ -384,6 +377,43 @@ def evaluate_g(event: GEvent, *, common=None, quote=None, environment=None, cuto
     event.grade=_grade(event.eligible,event.score,event.status)
     return event
 
+
+def reversal_trigger_components(bars, i, *, direction, lower, upper):
+    """Original §25.1–3 technical G-R predicates; not proof of a first frozen touch.
+
+    Input must be causal complete execution bars. Expose unknown rather than
+    infer any prior valid zone, first-touch deadline, target, cost or fill.
+    """
+    out={"approach":None,"p_body":None,"s_candle":None,"trigger":None}
+    if direction not in ("long","short") or not _positive(lower) or not _positive(upper) or lower>upper or not 11<=i<len(bars):return out
+    # replay_g already validates the full frame; standalone use must validate
+    # the exact P/S and ten-bar baseline window too.
+    if not _valid_ohlc(bars.iloc[i-11:i+1]):return out
+    d=1 if direction=="long" else -1;boundary=upper if d==1 else lower
+    p=bars.iloc[i-1]; row=bars.iloc[i];history=bars.iloc[i-11:i-1]
+    pbody=abs(p.close-p.open);pmean=float((history.close-history.open).abs().mean())
+    a,b,c=(float(x) for x in bars.close.iloc[i-3:i])
+    approach=bool(d*(b-a)<0 and d*(c-b)<0 and all(d*(x-boundary)>0 for x in (a,b,c)))
+    p_valid=bool(d*(p.close-p.open)<0 and pbody>0 and pbody>=pmean)
+    s_valid=bool(row.low<=upper and row.high>=lower and _directional(row,d) and _beyond(row,boundary,d))
+    return {"approach":approach,"p_body":p_valid,"s_candle":s_valid,"trigger":bool(approach and p_valid and s_valid)}
+
+
+def standard_retest_components(row, *, direction, lower, upper):
+    """Original §26 standard, distinct from deep/shallow observations.
+
+    Low-level legacy complete-bar mathematical fixtures may omit the flag;
+    the actual G adapter independently requires is_closed on every input.
+    An explicitly unclosed or invalid bar is unknown.
+    """
+    from src.patterns import valid_bar
+    if direction not in ("long","short") or not _positive(lower) or not _positive(upper) or lower>upper or not valid_bar(row):
+        return {"covered":None,"deep":None,"directional":None,"close_beyond":None,"standard":None}
+    d=1 if direction=="long" else -1; boundary=upper if d==1 else lower
+    covered=bool(row.low<=upper and row.high>=lower);deep=bool(row.low<lower if d==1 else row.high>upper)
+    directional=bool(_directional(row,d));beyond=bool(_beyond(row,boundary,d))
+    return {"covered":covered,"deep":deep,"directional":directional,"close_beyond":beyond,
+            "standard":bool(covered and not deep and directional and beyond)}
 
 def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tick_size,
              quote=None, common=None, environment=None, obstacles_complete=False,
@@ -397,6 +427,7 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
     """
     common=common or CommonEvidence(quality=quality)
     quote=quote or QuoteEvidence()
+    obstacles=tuple(obstacles)
     stories={}
     validbars=False
     if isinstance(bars,pd.DataFrame):
@@ -427,6 +458,10 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
         def done(status=None,idx=None,reason=""):
             if status:
                 event.transition(status,idx,reason)
+                if event.confirmation_idx is not None and idx==event.confirmation_idx+6 and validbars:
+                    # §30.4/31.6 frozen 20261224.1: historical-only freshness
+                    # for a processed sixth closed bar, including terminal.
+                    event.transitions[-1]["history_freshness"]=1
             event.evaluated_at=str(bars.index[last]) if validbars and last>=0 else None
             evaluate_g(event,common=common,quote=quote,environment=environment,cutoff_idx=last)
         if not relevant:
@@ -484,6 +519,13 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
         target, oid, gate, reason=_first_obstacle(obstacles,zone,direction,i,row.close,atr,target_buffer,obstacles_complete)
         event.target=target
         event.target_obstacle=oid
+        if gate is True:
+            selected=next((x for x in obstacles if x.obstacle_id==oid),None)
+            if selected is not None:
+                event.target_geometry={"obstacle_id":oid,"lower":selected.lower,"upper":selected.upper,
+                    "kind":selected.kind,"role":selected.role,"stars":selected.stars,
+                    "available_idx":selected.available_idx,"signal_idx":i,"target_buffer":target_buffer,
+                    "atr20_before_signal":atr,"tick_size":float(tick_size)}
         event.gates["target"]=gate
         event.notes.append(reason)
         if reversal:
@@ -498,12 +540,8 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
             event.p_body=float(pbody)
             event.p_body_mean=pmean
             event.midpoint=float((p.open+p.close)/2)
-            a,b,c=(float(x) for x in bars.close.iloc[i-3:i])
-            approach=(d*(b-a)<0 and d*(c-b)<0 and
-                      all(d*(x-boundary)>0 for x in (a,b,c)))
-            p_valid=(d*(p.close-p.open)<0 and pbody>0 and pbody>=pmean)
-            s_valid=_directional(row,d) and _beyond(row,boundary,d)
-            event.gates.update(approach=approach,p_body=p_valid,s_candle=s_valid,trigger=bool(approach and p_valid and s_valid))
+            trigger_components=reversal_trigger_components(bars,i,direction=direction,lower=zone.lower,upper=zone.upper)
+            event.gates.update(trigger_components)
             if event.gates["trigger"] is not True:
                 event.quality_core=(event.gates["zone"],False,None)
                 done("INVALID",i,"FIRST_TOUCH_FAILED_P_S_OR_STRICT_APPROACH")
@@ -550,12 +588,12 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
                     confirm=j
                     break
             else:
-                covered=_touched(b,zone)
-                deep=(b.low<zone.lower if d==1 else b.high>zone.upper)
-                if covered and deep and _beyond(b,boundary,d):
+                retest=standard_retest_components(b,direction=direction,lower=zone.lower,upper=zone.upper)
+                covered=retest["covered"];deep=retest["deep"]
+                if covered and deep and retest["close_beyond"]:
                     event.retest_observations.append({"idx":j,"type":"DEEP_EXPERIMENT_ONLY"})
                     continue
-                if covered and not deep and _directional(b,d) and _beyond(b,boundary,d):
+                if retest["standard"] is True:
                     confirm=j
                     event.retest_observations.append({"idx":j,"type":"STANDARD"})
                     ret_atr=indicators.atr20_prev.iloc[j]
@@ -621,21 +659,30 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
         ref_verified=(quote.quote_verified is True and quote.reference_is_first is True and
                       bool(quote.quote_source) and quote.reference_idx is not None and
                       confirm<quote.reference_idx<=last+1 and _positive(quote.reference_price))
-        if ref_verified and event.target is not None and d*(quote.reference_price-event.target)>=0:
-            done("MISSED",quote.reference_idx,"FIRST_AVAILABLE_QUOTE_ALREADY_AT_TARGET")
-            continue
-        if ref_verified and event.stop is not None and d*(quote.reference_price-event.stop)<=0:
-            done("INVALID",quote.reference_idx,"FIRST_AVAILABLE_QUOTE_THROUGH_PROTECTION")
-            continue
-        # Monitor only bars AFTER confirmation. Formal eligibility checks later.
+        ref_target=(ref_verified and event.target is not None and
+                    d*(quote.reference_price-event.target)>=0)
+        ref_stop=(ref_verified and event.stop is not None and
+                  d*(quote.reference_price-event.stop)<=0)
+        # A later quote must not rewrite a terminal earlier completed bar.
+        # Evaluate the reference in its own bucket, not before historical bars.
         later_invalid=False
         for j in range(confirm+1,min(last,confirm+6)+1):
             b=bars.iloc[j]
             st=_stop_hit(b,event.stop,d)
             tg=_target_hit(b,event.target,d)
-            if st and tg:
+            same_ref=ref_verified and quote.reference_idx==j
+            if (st and tg) or (same_ref and quote.reference_at_open is not True
+                              and ((st and ref_target) or (tg and ref_stop))):
                 event.flag("PATH_UNKNOWN")
                 done("UNKNOWN",j,"POST_CONFIRM_STOP_AND_TARGET_ORDER_UNKNOWN")
+                later_invalid=True
+                break
+            if same_ref and ref_target:
+                done("MISSED",j,"FIRST_AVAILABLE_QUOTE_ALREADY_AT_TARGET")
+                later_invalid=True
+                break
+            if same_ref and ref_stop:
+                done("INVALID",j,"FIRST_AVAILABLE_QUOTE_THROUGH_PROTECTION")
                 later_invalid=True
                 break
             if st or d*(b.close-opposite)<0:
@@ -653,9 +700,28 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
                 break
         if later_invalid:
             continue
-        if last-confirm>6:
-            done("EXPIRED",confirm+6,"POST_CONFIRM_SIX_BAR_TRACKING_EXPIRED")
+        if last-confirm>=6:
+            # Existing G directional veto may invalidate on the final closed
+            # bar (§27, §30.4), but a later bar's ADX may not revise it.
+            final=confirm+6
+            final_adx=adx_filter(indicators.adx.iloc[final],indicators.adx.iloc[final-1],
+                                 indicators.plus_di.iloc[final],indicators.minus_di.iloc[final],direction)
+            event.adx_pass=and3(event.adx_pass,final_adx)
+            if event.adx_pass is False:
+                event.flag("ADX_OBSERVATION_ONLY")
+                done("INVALID",final,"CURRENT_ADX_DIRECTION_FILTER_DENIED")
+            else:
+                if event.adx_pass is None:event.flag("ADX_MISSING")
+                done("EXPIRED",final,"POST_CONFIRM_SIX_BAR_TRACKING_EXPIRED")
             continue
+        # A reference in the still-open bucket is later than every closed bar.
+        if ref_verified and quote.reference_idx==last+1:
+            if ref_target:
+                done("MISSED",quote.reference_idx,"FIRST_AVAILABLE_QUOTE_ALREADY_AT_TARGET")
+                continue
+            if ref_stop:
+                done("INVALID",quote.reference_idx,"FIRST_AVAILABLE_QUOTE_THROUGH_PROTECTION")
+                continue
         # Recheck current ADX direction; a fresh veto also prohibits ranking.
         latest_adx=adx_filter(indicators.adx.iloc[last],indicators.adx.iloc[last-1],
                                indicators.plus_di.iloc[last],indicators.minus_di.iloc[last],direction)
@@ -697,7 +763,8 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
             entry=max(quote.reference_price,quote.current_price) if d==1 else min(quote.reference_price,quote.current_price)
             event.effective_entry=entry
             # Use current quote, not the later-only favorable effective entry, to verify retention.
-            event.gates["confirmation_boundary"]=bool(d*(quote.current_price-event.confirmation_boundary)>0)
+            actual_quote=event.gates["quote"] is True
+            event.gates["confirmation_boundary"]=bool(d*(quote.current_price-event.confirmation_boundary)>0) if actual_quote else None
             if event.target is not None and event.stop is not None:
                 # Original first verified quote is G's independent legal plan.
                 # The conservative current quote does not rewrite historical RR_plan.
@@ -705,22 +772,26 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
                     event.rr_plan=abs(event.target-quote.reference_price)/abs(quote.reference_price-event.stop)
                     event.rr_best=event.rr_plan
                 order_ok=bool(d*(entry-event.stop)>0 and d*(event.target-entry)>0)
-                event.gates["price_order"]=order_ok
+                event.gates["price_order"]=order_ok if actual_quote else None
                 if order_ok:
                     gain=abs(event.target-entry); risk=abs(entry-event.stop)
                     event.rr_current=gain/risk
                     if _finite_nonnegative(quote.c_win) and _finite_nonnegative(quote.c_loss):
                         event.rr_net=(gain-quote.c_win)/(risk+quote.c_loss)
-                        event.gates["rr"]=bool(event.rr_net>=1.5) if event.gates["cost"] is True else None
+                        event.gates["rr"]=bool(event.rr_net>=1.5) if actual_quote and event.gates["cost"] is True else None
                         event.gates["rr_gt8"]=quote.rr_gt8_reviewed if event.rr_net>8 else True
                     if event.gates.get("rr_gt8") is not True and event.rr_net is not None and event.rr_net>8:
                         event.flag("RR_GT8_REVIEW_REQUIRED")
                 elif d*(entry-event.target)>=0 and event.gates["quote"] is True:
                     done("COMPLETED",last,"VERIFIED_CURRENT_QUOTE_REACHED_TARGET")
                     continue
-                else:
+                elif actual_quote:
                     done("INVALID",last,"PRICE_ORDER_OR_PROTECTION_INVALID")
                     continue
+                else:
+                    # Unverified numeric quote/cost estimates cannot settle a
+                    # hard current boundary, terminal path, or RR failure.
+                    event.flag("UNVERIFIED_QUOTE_PRICE_ORDER_UNRESOLVED")
         if event.gates.get("rr") is False:
             done("INVALID",last,"CURRENT_VERIFIED_NET_RR_LT_1_5")
             continue
