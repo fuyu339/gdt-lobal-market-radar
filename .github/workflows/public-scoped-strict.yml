@@ -1,0 +1,78 @@
+name: Public code strict and synthetic engineering check
+on:
+  push:
+    branches: ['public-ci/v4.2-code']
+permissions:
+  contents: read
+concurrency:
+  group: public-code-scoped-strict
+  cancel-in-progress: false
+jobs:
+  scoped-strict:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PIP_NO_CACHE_DIR: '1'
+    steps:
+      - name: Anonymous exact public source checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "fuyu339/gdt-lobal-market-radar"
+          git init source
+          git -C source fetch https://github.com/fuyu339/gdt-lobal-market-radar.git "$GITHUB_SHA"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C source fsck --full --strict
+          cd source
+          sha256sum -c - <<'FROZEN'
+          0b1cfb9d68c00602c98ec2570db44fb0e2972531733a8e9dd36c0cb849de9aaa  docs/specifications/v4.2-production-original.txt
+          e9d0df1eb9f4d38268aa42a2aa7a7400b383a156a130f24d81dc48d7aa75345e  docs/specifications/v4.2-V-1.2-approved.txt
+          5340a5b81b89bd8bbcdcd4e5775784cacdd6a7a08ce77df7bfe8bf672daec6be  config/research_v1_2/parameters_frozen.json
+          0f16aaf47e3d069a43d22f1c3fb37dc4f72a1462fd52136689146c65b371d60f  docs/research-v1.2/experiment_registry.csv
+          FROZEN
+      - name: Install exact declared lock in disposable environment
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+          python3 -m venv .ci-env
+          cat > .ci-env/public-ci-wheels.lock <<'LOCK'
+          pandas==2.2.3 --hash=sha256:fffb8ae78d8af97f849404f21411c95062db1496aeb3e56f146f0355c9989319
+          numpy==2.3.5 --hash=sha256:0d8163f43acde9a73c2a33605353a4f1bc4798745a8b1d73183b28e5b435ae28
+          scipy==1.17.0 --hash=sha256:9eeb9b5f5997f75507814ed9d298ab23f62cf79f5a3ef90031b1ee2506abdb5b
+          PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+          python-dateutil==4.0.0 --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
+          pytz==2026.6 --hash=sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
+          tzdata==2026.6 --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
+          LOCK
+          .ci-env/bin/python -m pip install --require-hashes --only-binary=:all: --no-cache-dir -r .ci-env/public-ci-wheels.lock
+          .ci-env/bin/python -m pip check
+      - name: Strict synthetic-only scope
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          echo 'SCOPE=PUBLIC_SYNTHETIC_COMPONENT_ONLY; private full regression, real market, formal scientific validation and M5 NOT_RUN'
+          for mod in test_indicators test_patterns test_pivots test_no_lookahead test_execution test_statistics test_strategies test_production_zone_registry; do
+            .ci-env/bin/python -W error::ResourceWarning -m scripts.audit_sqlite_resources --pattern "$mod.py"
+          done
+          echo 'PUBLIC_SCOPED_STRICT_PASS=true'
+      - name: Full strict public-export regression (no private data)
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          echo 'SCOPE=PUBLIC_EXPORT_FULL_ONLY; private full regression and scientific validation NOT_RUN'
+          .ci-env/bin/python -W error::ResourceWarning - <<'PYTEST'
+          import sys
+          def deny_network(event, args):
+              if event in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname", "urllib.Request"}:
+                  raise RuntimeError("Public regression cannot access network")
+          sys.addaudithook(deny_network)
+          from scripts.audit_sqlite_resources import audit
+          raise SystemExit(audit())
+          PYTEST
+          echo 'PUBLIC_EXPORT_FULL_STRICT_PASS=true'
