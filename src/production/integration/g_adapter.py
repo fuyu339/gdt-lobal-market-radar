@@ -18,6 +18,7 @@ from src.production.g import (
     FrozenZone, Obstacle, QuoteEvidence, CommonEvidence, GEvent, replay_g,
 )
 from src.production.decisions import AND
+from src.production.decisions.score import make_execution_binding,score_input_sha256
 
 
 @dataclass(frozen=True)
@@ -239,11 +240,29 @@ def _check_archive(archive, approved_frame, bars, idx, *, event_index, actual_de
     return None
 
 
-def _quote_bucket(ts, pos, idx):
-    """Index means the containing execution bar, or next live bar (len)."""
+def _quote_bucket(ts, pos, idx, bars):
+    """Bind a quote to its containing execution interval, not a closed gap.
+
+    Preserve the original (previous close, next close] convention, so
+    a shared boundary belongs to the earlier bar. With an explicit start
+    later than the previous close, the new bar may include its own start
+    but not the intervening gap. For the next live bar (len), this contract
+    has no observed close/start yet; its independent quote freshness proof
+    is still required by the caller, not inferred from a presumed calendar.
+    """
     if type(pos) is not int or not 0<pos<=len(idx) or ts is None:
         return False
-    return ts>idx[pos-1] and (pos==len(idx) or ts<=idx[pos])
+    if not ts>idx[pos-1]:
+        return False
+    if pos==len(idx):
+        return True
+    if ts>idx[pos]:
+        return False
+    if "bar_start" in bars:
+        start=_timestamp(bars.iloc[pos]["bar_start"])
+        if start is None or ts<start:
+            return False
+    return True
 
 
 def run_g_adapter(request: GAdapterInput | None) -> GAdapterResult:
@@ -314,8 +333,16 @@ def run_g_adapter(request: GAdapterInput | None) -> GAdapterResult:
            c.liquidity_valuation_ok is True and c.path_conflict_free is True and
            q.special_fields_verified is True):
         return blocked("COMMON_OR_SPECIAL_FIELD_EVIDENCE_UNVERIFIED")
+    # A frozen version is part of the event's immutable identity. Unknown
+    # placeholders (including booleans, zero, and explicit sentinel text)
+    # are not version identifiers; use the same contract as the PA adapter.
+    version=z.zone.version
+    version_known=(type(version) is int and version>=1 or isinstance(version,str)
+                   and bool(version.strip()) and version.strip().upper() not in
+                   {"UNKNOWN","N/A","NA","NONE","NULL","NOT_RUN","UNVERIFIED","MISSING"})
     if (z.zone.valid is not True or not _finite(z.zone.formal_stars,positive=True) or
-        z.zone.formal_stars not in {3.5,4,4.5,5} or not z.zone.zone_id or z.zone.version in (None,"") or
+        z.zone.formal_stars not in {3.5,4,4.5,5} or not isinstance(z.zone.zone_id,str) or
+        not z.zone.zone_id.strip() or not version_known or
         not _finite(z.zone.lower,positive=True) or not _finite(z.zone.upper,positive=True) or
         z.zone.lower>z.zone.upper):
         return blocked("HISTORICAL_ZONE_VALIDITY_OR_MW_LINK_UNVERIFIED")
@@ -348,6 +375,14 @@ def run_g_adapter(request: GAdapterInput | None) -> GAdapterResult:
         structure_frames=request.approved_structure_frames)
     if reject:
         return blocked("OBSTACLE_SET_"+reject)
+    if explicit:
+        # The original signal-root structure—not a caller's current or
+        # string-substituted trend—supplies the independent environment score.
+        try:expected_environment=dict(o.clock.snapshot.direction_by_tf)
+        except (TypeError,AttributeError,ValueError):
+            return blocked("ACTUAL_SIGNAL_ENVIRONMENT_SNAPSHOT_MISSING")
+        if not isinstance(request.environment,dict) or request.environment!=expected_environment:
+            return blocked("SIGNAL_ENVIRONMENT_SNAPSHOT_MISMATCH")
     scoped_verified=False
     if request.synthetic_scoped_receipt is not None:
         # This isolated synthetic receipt is not a global obstacle signer.
@@ -408,7 +443,7 @@ def run_g_adapter(request: GAdapterInput | None) -> GAdapterResult:
         return blocked("QUOTE_RETROSPECTIVE_STALE_OR_AFTER_CUTOFF")
     if not (cost_from<=ref<=cur<=cost_to and cost_verified<=cutoff):
         return blocked("COST_EVIDENCE_NOT_APPLICABLE_AS_OF")
-    if not _quote_bucket(ref,qq.reference_idx,idx) or not _quote_bucket(cur,qq.current_idx,idx):
+    if not _quote_bucket(ref,qq.reference_idx,idx,bars) or not _quote_bucket(cur,qq.current_idx,idx,bars):
         return blocked("QUOTE_TIME_TO_EXECUTION_BAR_INDEX_MISMATCH")
     # A quote attested as at-open is used to prove same-bar path ordering by
     # replay_g. If the bar supplies explicit start timestamps enforce equality.
@@ -463,45 +498,81 @@ def decision_plan_from_g_event(event: GEvent, *, evidence: dict | None = None) -
     gates=event.gates
     path_unknown="PATH_UNKNOWN" in event.flags
     status="PATH_UNKNOWN" if path_unknown else event.status
-    return {
+    ready=gates.get("formal_score_ready") is True
+    # Verified current reference but below score is not a missing/failed
+    # lifecycle. Use CURRENT for that independent known threshold rejection.
+    if ready and status=="WAIT_ENTRY":status="CURRENT"
+    elif (status=="WAIT_ENTRY" and event.confirmation_idx is not None
+          and (gates.get("quote") is not True or gates.get("cost") is not True)):
+        status="UNKNOWN"
+    rr_verified=AND(gates.get("quote"),gates.get("cost"),gates.get("price_order"))
+    source={k:(evidence or {}).get(k) for k in ("zone_proof_id","obstacle_proof_id","quote_proof_id","clock_scope","cost_review_status")}
+    source["score_inputs_sha256"]=score_input_sha256(event.score_receipt)
+    geometry=event.target_geometry or {}
+    atr=geometry.get("atr20_before_signal")
+    stop_atr=(abs(event.effective_entry-event.stop)/atr if event.timeframe=="D1"
+              and _finite(event.effective_entry,positive=True) and _finite(event.stop,positive=True)
+              and _finite(atr,positive=True) else None)
+    active_now=None if status=="UNKNOWN" else status in {"ELIGIBLE","CURRENT"}
+    quote_fact=True if gates.get("quote") is True else None
+    cost_fact=True if gates.get("cost") is True else None
+    plan={
         "method":"G", "path":event.path,"path_id":event.path, "status":status,
         "instrument_id":(evidence or {}).get("instrument_id"),"symbol":event.instrument,
         "snapshot_id":(evidence or {}).get("snapshot_id"),"analysis_cutoff":(evidence or {}).get("cutoff"),
         "cost_evidence_kind":(evidence or {}).get("cost_evidence_kind"),"synthetic_fixture":(evidence or {}).get("synthetic_fixture",False),
         "g_lifecycle_status":event.status, "direction":event.direction,
+        "confirmed_age_bars":(event.last_status_idx-event.confirmation_idx
+                              if event.confirmation_idx is not None and event.last_status_idx is not None else None),
         "timeframe":event.timeframe, "event_id":event.event_id,
         "zone_id":event.zone_id,"zone_version":event.zone_version,
         "zone_lower":event.zone_lower,"zone_upper":event.zone_upper,
         "zone_stars":event.zone_stars,
         "signal_time":event.signal_time,"confirmation_time":event.confirmation_time,
+        "entry_type":"post_confirmation_quote","confirmation_boundary":event.confirmation_boundary,
         "entry":event.effective_entry,"stop":event.stop,"target":event.target,
         "rr_standard":event.rr_standard,"rr_plan":event.rr_plan,"rr_best":event.rr_best,
-        "rr_current":event.rr_current,"rr_net":event.rr_net,"quote_verified":gates.get("quote"),
-        "cost_verified":gates.get("cost"),"rr_high_reviewed":gates.get("rr_gt8"),
-        "score":event.score,"score_verified":event.score is not None,
-        "score_details":{"score":event.score,**event.score_breakdown},
+        "rr_current":event.rr_current if gates.get("quote") is True else None,
+        "rr_net":event.rr_net if rr_verified is True else None,
+        "rr_estimated":event.rr_net if rr_verified is not True else None,"quote_verified":quote_fact,
+        "cost_verified":cost_fact,"rr_high_reviewed":gates.get("rr_gt8"),
+        "score":event.score if ready else None,"score_verified":ready,
+        "score_details":{"score":event.score,**event.score_breakdown} if ready else None,
+        "score_receipt":event.score_receipt or None,"observation_score":event.score,
+        "observation_score_details":dict(event.score_breakdown),
+        "score_status":"INDEPENDENT_AWARDED" if ready else "OBSERVATION_ONLY_FORMAL_SCORE_UNAVAILABLE",
+        "first_obstacle_id":event.target_obstacle,"adapter_source_binding":source,
+        "stop_distance_d1_atr":stop_atr,
         "common":{
             "data_quality":gates.get("data_quality"),
             "checks_5_of_5":gates.get("five_necessary_checks"),
             "effective_mw_zone":gates.get("zone"),
             "direction_known":event.direction in {"long","short"},
-            "entry_verified":gates.get("quote"),
+            "entry_verified":quote_fact,
             "stop_valid":AND(gates.get("protection_reasonable"),gates.get("price_order")),
             "target_verified":AND(gates.get("target"),gates.get("price_order")),
             "rr_current_net":AND(gates.get("rr"),gates.get("rr_gt8")),
-            "active_lifecycle":AND(gates.get("active"),status=="ELIGIBLE"),
+            "active_lifecycle":AND(gates.get("active"),active_now),
             "path_resolved":False if path_unknown else gates.get("path_order"),
             "tool_direction_allowed":AND(gates.get("direction_allowed"),gates.get("timeframe")),
             "special_risk_resolved":gates.get("liquidity_valuation"),
         },
         "independent":{
             "signal":AND(gates.get("trigger"),gates.get("confirm")),
-            "entry_path_current":AND(gates.get("confirmation_boundary"),gates.get("quote"),status=="ELIGIBLE"),
+            "entry_path_current":AND(gates.get("confirmation_boundary"),quote_fact,active_now),
             "specific_conditions":AND(gates.get("history"),gates.get("zone"),gates.get("target"),
                                       gates.get("price_order"),gates.get("active")),
             "adx_pass":event.adx_pass,
         },
         "risk_flags":list(event.flags),"notes":list(event.notes),
+        **({"sixth_close_history_freshness":1} if any(x.get("history_freshness")==1 for x in event.transitions) else {}),
         "observation_only":"ADX_OBSERVATION_ONLY" in event.flags,
         "production_g_evidence":dict(evidence) if evidence is not None else None,
     }
+    costs=event.execution_costs or {}
+    if rr_verified is True and event.rr_net is not None:
+        plan["execution_binding"]=make_execution_binding(plan,first_reference=event.confirmation_price,
+            current_quote=event.current_quote,cost_win=costs.get("c_win"),cost_loss=costs.get("c_loss"),
+            basis_payload=costs.get("cost_basis"),target_geometry=geometry,source=source)
+    else:plan["execution_binding"]=None
+    return plan
