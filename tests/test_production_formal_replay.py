@@ -30,7 +30,7 @@ def fixture():
     frames={"MN":frame("MN",mn,np.interp(np.arange(30),[0,24,29],[130,100,115])),
             "W1":frame("W1",w,np.linspace(110,120,60)),
             "D1":frame("D1",d,np.interp(np.arange(100),[0,70,80,90,99],[110,100,102,100,101.2]))}
-    asset={"instrument_id":"TEST","asset_class":"FX","common_data_pass":True,"quality_grade":"A","checks_passed":5,
+    asset={"instrument_id":"TEST","synthetic_contract_transport_only":True,"asset_class":"FX","common_data_pass":True,"quality_grade":"A","checks_passed":5,
            "data_checks":dict.fromkeys(CHECKS,True),"periods":{tf:{"approved":True,"source_id":SOURCE} for tf in frames},
            "required_structure":["MN","W1","D1"],"required_execution":["D1"]}
     return frames,asset
@@ -65,6 +65,22 @@ class FormalReplayTests(unittest.TestCase):
         b=self.audit(**opts)
         self.assertFalse(b.screen_eligible)
         self.assertTrue(any("gap" in x for x in b.reasons))
+    def test_manual_negative_cannot_bypass_unapproved_impulse_completion(self):
+        # Same fictional OHLC, but remove the exact synthetic transport
+        # declaration; merely asserted complete negative is not sufficient.
+        c=inspect_formal_prefix(self.frames,self.asset,CUT)
+        self.assertTrue(any("impulse_origin" in z.evidence_types for zs in c["market"]["zones"].values() for z in zs))
+        a={**self.asset,"synthetic_contract_transport_only":False}
+        s=build_verified_snapshot(self.frames,a,"TEST",CUT,"D1",registry=self.registry,verified_at=VERIFIED,**reviews(c))
+        self.assertFalse(s.structure_verified)
+        self.assertTrue(any("IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED" in x for x in s.reasons))
+        # Even a caller-supplied fixture flag cannot admit nonfixture source IDs.
+        f={tf:x.assign(source_id="NONFIXTURE_SOURCE") for tf,x in self.frames.items()}
+        a={**self.asset,"periods":{tf:{**p,"source_id":"NONFIXTURE_SOURCE"} for tf,p in self.asset["periods"].items()}}
+        c=inspect_formal_prefix(f,a,CUT)
+        s=build_verified_snapshot(f,a,"TEST",CUT,"D1",registry=self.registry,verified_at=VERIFIED,**reviews(c))
+        self.assertFalse(s.structure_verified)
+        self.assertTrue(any("IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED" in x for x in s.reasons))
     def test_narrow_verified_parent_and_real_registry_time(self):
         s=self.audit()
         self.assertEqual(s.status,"VERIFIED_HORIZONTAL_CASE")

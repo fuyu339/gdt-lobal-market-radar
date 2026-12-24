@@ -152,6 +152,108 @@ def catalog_from_verified_snapshot(snapshot,*,rules_hash):
         snapshot.as_of,rules_hash,dict(snapshot.prefix_digests),snapshot.evidence_reference,
         "REBUILT_FROM_APPROVED_PREFIX",tuple(zone_items),tuple(snapshot.obstacles),True,True,True,True)
 
+def authenticate_cutoff_catalog(catalog,clock,frames,asset,*,snapshot_id,timeframe,
+                                market_as_of,latest_decision_at,rules_hash):
+    """Resolve a demanded catalog against an actual stored two-clock snapshot.
+
+    This verifies the narrow existing FormalSnapshot transport only, not
+    seven-method completion or slot-to-birth mapping. No backdated registry
+    replay or caller-stated completeness flags can substitute for the stored
+    version. Return metadata-only receipt; never a live qualification.
+    """
+    from src.production.integration.pa_adapter import verify_snapshot_clock
+    market=_utc(market_as_of);deadline=_utc(latest_decision_at)
+    scope={"instrument_id":asset.get("instrument_id"),"snapshot_id":snapshot_id,
+           "timeframe":timeframe,"market_as_of":_iso(market),"latest_decision_at":_iso(deadline),
+           "rules_hash":rules_hash}
+    def result(reason,**details):
+        return {"status":"BLOCKED","catalog_binding_verified":False,
+                "formal_exhaustive":False,"live_inventory_ready":False,
+                "scope":scope,"reason":reason,**details}
+    if (market is None or deadline is None or market>deadline or not _check_str(rules_hash)
+            or not isinstance(catalog,VerifiedCutoffCatalog)):
+        return result("AUTHENTICATED_CATALOG_SCOPE_OR_TYPE_INVALID")
+    if (catalog.instrument_id,catalog.snapshot_id,catalog.timeframe,_utc(catalog.as_of),catalog.rules_hash)!=(
+        asset.get("instrument_id"),snapshot_id,timeframe,market,rules_hash):
+        return result("AUTHENTICATED_CATALOG_SCOPE_MISMATCH")
+    # Independently read the actual registry batch and rehash approved market
+    # prefix/availability at the snapshot's own decision deadline.
+    snapshot=verify_snapshot_clock(clock,frames,snapshot_id=snapshot_id,instrument_id=asset.get("instrument_id"),
+        timeframe=timeframe,market_as_of=market,latest_decision_at=deadline)
+    if snapshot is None:return result("ACTUAL_CATALOG_REGISTRY_OR_AVAILABILITY_CLOCK_UNVERIFIED")
+    try:
+        expected=catalog_from_verified_snapshot(snapshot,rules_hash=rules_hash)
+        # Full equality matters: caller may otherwise omit one nearer
+        # obstacle or change a version while keeping a valid source digest.
+        if catalog!=expected:return result("AUTHENTICATED_CATALOG_PAYLOAD_MISMATCH")
+        binding={"scope":scope,"catalog_sha256":_digest(asdict(expected)),
+                 "snapshot_proof_id":snapshot.evidence_reference,
+                 "registry_batch_id":snapshot.registry_batch_id,
+                 "registry_known_at":_iso(snapshot.registry_known_at),
+                 "snapshot_decision_at":_iso(snapshot.decision_at),
+                 "catalog_consumption_decision_at":_iso(clock.decision_at)}
+        return {"status":"CATALOG_BINDING_VERIFIED","catalog_binding_verified":True,
+                "formal_exhaustive":False,"live_inventory_ready":False,
+                "scope":scope,**binding,"binding_sha256":_digest(binding),
+                "reason":"SLOT_BIRTH_TRANSITION_AND_LIVE_INVENTORY_STILL_SEPARATE"}
+    except (ValueError,TypeError,AttributeError,KeyError) as ex:
+        return result("AUTHENTICATED_CATALOG_RECONSTRUCTION_FAILED:"+type(ex).__name__)
+
+
+def authenticate_historical_catalogs(frames,asset,*,snapshot_id,cutoff,rules_hash,catalogs,catalog_clocks):
+    """Authenticate exact last-32 catalog receipt scope before formal binding.
+
+    A prior market-close catalog might be used as the pre-pattern/pre-touch
+    freeze by the next execution bar. Absent an independently known intrabar
+    touch time, reuse the PA/G adapters' conservative next-bar-start ceiling.
+    A newly rebuilt historical catalog that became known now cannot prove
+    it was already registered before that earlier touch.
+    """
+    required={};reasons=[];bindings=[]
+    c=_utc(cutoff)
+    scope={"instrument_id":asset.get("instrument_id"),"snapshot_id":snapshot_id,
+           "cutoff":_iso(c),"rules_hash":rules_hash}
+    if (c is None or not _check_str(rules_hash) or not isinstance(catalogs,Mapping)
+            or not asset.get("required_execution")):
+        return {"status":"BLOCKED","catalog_map_verified":False,"formal_exhaustive":False,
+                "live_inventory_ready":False,"scope":scope,"required_catalog_count":0,
+                "verified_catalog_count":0,"bindings":[],"reasons":["AUTHENTICATED_CATALOG_MAP_SCOPE_INVALID"]}
+    try:
+        for tf in sorted(set(asset["required_execution"])):
+            f=frames[tf]
+            if (not isinstance(f,pd.DataFrame) or len(f)<32 or "bar_start" not in f
+                    or not isinstance(f.index,pd.DatetimeIndex) or f.index.tz is None
+                    or not f.index.is_monotonic_increasing or not f.index.is_unique):
+                raise ValueError("BAD_REQUIRED_EXECUTION_FRAME:"+tf)
+            for j in range(len(f)-32,len(f)):
+                market=_utc(f.index[j])
+                deadline=(_utc(f.iloc[j+1]["bar_start"]) if j+1<len(f) else c)
+                if market is None or deadline is None or not market<=deadline<=c:
+                    raise ValueError("BAD_CATALOG_CONSUMPTION_BOUND:"+tf)
+                required[(tf,market.isoformat())]=(market,deadline)
+    except (ValueError,TypeError,AttributeError,KeyError) as ex:
+        return {"status":"BLOCKED","catalog_map_verified":False,"formal_exhaustive":False,
+                "live_inventory_ready":False,"scope":scope,"required_catalog_count":len(required),
+                "verified_catalog_count":0,"bindings":[],"reasons":["AUTHENTICATED_CATALOG_MAP_SCOPE_INVALID:"+str(ex)]}
+    clocks=catalog_clocks if isinstance(catalog_clocks,Mapping) else {}
+    if set(catalogs)!=set(required):reasons.append("AUTHENTICATED_CATALOG_EXACT_SCOPE_MISSING_OR_EXTRA")
+    if set(clocks)!=set(required):reasons.append("AUTHENTICATED_CATALOG_CLOCK_SCOPE_MISSING_OR_EXTRA")
+    for (tf,key),(market,deadline) in required.items():
+        if (tf,key) not in catalogs or (tf,key) not in clocks:
+            reasons.append(tf+"@"+key+":AUTHENTICATED_CATALOG_OR_CLOCK_MISSING")
+            continue
+        b=authenticate_cutoff_catalog(catalogs[tf,key],clocks[tf,key],frames,asset,
+            snapshot_id=snapshot_id,timeframe=tf,market_as_of=market,latest_decision_at=deadline,rules_hash=rules_hash)
+        if b["catalog_binding_verified"] is not True:reasons.append(tf+"@"+key+":"+b["reason"])
+        else:bindings.append(b)
+    verified=not reasons and len(bindings)==len(required)
+    return {"status":"CATALOG_MAP_VERIFIED" if verified else "BLOCKED",
+            "catalog_map_verified":verified,"formal_exhaustive":False,"live_inventory_ready":False,
+            "scope":scope,"required_catalog_count":len(required),"verified_catalog_count":len(bindings),
+            "bindings":bindings,"reasons":reasons,
+            "binding_set_sha256":_digest([b["binding_sha256"] for b in bindings])}
+
+
 def _data_errors(frames,asset,snapshot_id,cutoff):
     errors=[]
     if not snapshot_id or not _check_str(asset.get("instrument_id")):errors.append("APPROVED_SNAPSHOT_IDENTITY_MISSING")
