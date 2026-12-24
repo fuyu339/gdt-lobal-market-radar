@@ -158,11 +158,15 @@ def historical_prefix_digests(frames:Mapping[str,pd.DataFrame],as_of)->dict[str,
         output[tf]=sha256(payload).hexdigest()
     return output
 
-def verify_snapshot_clock(evidence,frames,*,snapshot_id,instrument_id,timeframe,market_as_of,latest_decision_at):
+def verify_snapshot_clock(evidence,frames,*,snapshot_id,instrument_id,timeframe,market_as_of,latest_decision_at,
+                          require_obstacle_set=True):
     """Verify independently stored actual-clock and availability bindings.
 
     Returns None on failure. This narrow receipt never confers extra market
-    authorization or proof of a full multi-method universe.
+    authorization or proof of a full multi-method universe. Actual PA/G
+    callers retain the default mandatory complete first-obstacle proof.
+    Explicit current Attention/watch use may verify structure/registry only;
+    this never establishes a formal executable plan.
     """
     from src.production.structure.formal_replay import FormalSnapshot,_availability_digests
     from src.production.structure.registry import ZoneRegistry
@@ -170,7 +174,7 @@ def verify_snapshot_clock(evidence,frames,*,snapshot_id,instrument_id,timeframe,
     s=evidence.snapshot;market=_utc(market_as_of);actual=_utc(evidence.decision_at);latest=_utc(latest_decision_at)
     deadline=_utc(s.decision_at);known=_utc(s.registry_known_at);reviewed=_utc(s.actual_verified_at)
     if None in (market,actual,latest,deadline,known,reviewed) or not market<=deadline<=reviewed<=known<=actual<=latest or actual>pd.Timestamp.now(tz="UTC"):return None
-    if (s.snapshot_id,s.instrument_id,s.execution_timeframe,_utc(s.as_of))!=(snapshot_id,instrument_id,timeframe,market) or s.status!="VERIFIED_HORIZONTAL_CASE" or not s.structure_verified or not s.obstacle_set_verified or not s.proof_bound():return None
+    if (s.snapshot_id,s.instrument_id,s.execution_timeframe,_utc(s.as_of))!=(snapshot_id,instrument_id,timeframe,market) or s.status!="VERIFIED_HORIZONTAL_CASE" or not s.structure_verified or (require_obstacle_set is not False and s.obstacle_set_verified is not True) or not s.proof_bound():return None
     try:
         if set(frames)!=set(s.prefix_digests):return None
         used={tf:f.loc[f.index<=market] for tf,f in frames.items()}
@@ -274,7 +278,14 @@ def _verify_approved(frames,asset,context,cutoff,*,decision_at=None):
 def _verified_zone(z,prior):
     if z is None:return False
     times=[_utc(z.confirmed_at),_utc(z.created_at)]
+    version=z.zone_version
+    # v4.2 §12.9: a signal binds the frozen pre-touch zone version.
+    # Unknown identifiers/versions are not valid historical zone evidence.
+    version_known=(type(version) is int and version>=1 or isinstance(version,str)
+                   and bool(version.strip()) and version.strip().upper() not in
+                   {"UNKNOWN","N/A","NA","NONE","NULL","NOT_RUN","UNVERIFIED","MISSING"})
     return (z.source_verified is True and z.active is True and all(t is not None and t<=prior for t in times)
+            and isinstance(z.zone_id,str) and bool(z.zone_id.strip()) and version_known
             and _positive(z.zone_lower) and _positive(z.zone_upper) and z.zone_lower<=z.zone_upper)
 
 def _precheck(ctx,as_of):
@@ -387,7 +398,7 @@ def _verify_historical(h,frames,asset,context,snapshot_id,signal_idx,pattern_nam
         reasons.append("PA_CONTEXT_ZONE_OBSTACLE_EVIDENCE_UNVERIFIED")
     return reasons
 
-def _plan(result,path,ctx,h,asset):
+def _plan(result,path,ctx,h,asset,*,cutoff_idx):
     """Canonical plan for decisions.combine_asset; keep all prices tied to path."""
     q_verified=ctx.quote is not None and ctx.quote.verified is True and ctx.quote_current is True
     price=path.effective_current_price
@@ -408,28 +419,36 @@ def _plan(result,path,ctx,h,asset):
       "instrument_id":h.instrument_id,"symbol":ctx.instrument,"snapshot_id":h.snapshot_id,
       "analysis_cutoff":_utc(ctx.analysis_cutoff).isoformat(),
       "status":status,"path_id":path.path_id,"score":path.score,"score_verified":current and actual,
+      "confirmed_age_bars":cutoff_idx-result.signal_idx,
       "score_details":{**path.score_detail,"score":path.score} if current and actual else None,
       "rr_net":path.rr_net if path.rr_status=="VERIFIED" else None,
       "rr_estimated":path.rr_net if path.rr_status=="ESTIMATED" else None,
       "rr_current":path.rr_current,"rr_plan":path.rr_plan,"rr_standard":result.RR_standard,"rr_best":result.RR_best,
       "cost_evidence_kind":ctx.cost_basis.evidence_kind if ctx.cost_basis else None,
-      "quote_verified":q_verified,"cost_verified":ctx.costs_verified is True and path.rr_status=="VERIFIED",
+      "quote_verified":q_verified,"cost_verified":(
+          None if status=="UNKNOWN" and path.rr_status=="UNKNOWN" and ctx.costs_verified is not False
+          else ctx.costs_verified is True and path.rr_status=="VERIFIED"),
       "rr_high_reviewed":ctx.rr_gt8_reviewed,
       "zone_stars":parent.zone_stars if parent else None,"zone_id":zone.zone_id if zone else None,
+      "zone_version":zone.zone_version if zone else None,
+      "parent_zone_id":parent.zone_id if parent else None,"parent_zone_version":parent.zone_version if parent else None,
       "zone_lower":zone.zone_lower if zone else None,"zone_upper":zone.zone_upper if zone else None,
       "entry":price,"planned_entry":path.intended_entry,"stop":path.stop,"target":path.target,
-      "confirmation_time":result.signal_time,"event_id":result.event_id+"|"+path.path_id,
+      "signal_time":result.signal_time,"confirmation_time":result.signal_time,
+      "event_id":result.event_id+"|"+path.path_id,
       "stop_distance_d1_atr":stop_atr,"pa_plus":(result.PA_plus if path.rr_status=="VERIFIED" and path.rr_net is not None and path.rr_net>=2 else FALSE),
       "common":{"data_quality":ctx.data_quality in {"S","A","B"},"checks_5_of_5":len(ctx.data_checks)==5 and all(_truth(v) is True for v in ctx.data_checks),
         "effective_mw_zone":_truth(result.A_pass),"direction_known":result.direction in {"long","short"},
         "entry_verified":actual if current else None,"stop_valid":valid_prices if current else None,
         "target_verified":valid_prices and h.obstacle_set_verified is True if current else None,
         "rr_current_net":path.rr_net>=1.5 if path.rr_net is not None and path.rr_status=="VERIFIED" else None,
-        "active_lifecycle":current,"path_resolved":ctx.path_conflict_clear is True and path.status!="PATH_UNKNOWN",
+        "active_lifecycle":None if status=="UNKNOWN" else current,
+        "path_resolved":ctx.path_conflict_clear is True and path.status!="PATH_UNKNOWN",
         "tool_direction_allowed":ctx.direction_allowed,"special_risk_resolved":ctx.liquidity_valuation_clear},
       "independent":{"signal":_truth(result.PA_Signal),"entry_path_current":_truth(path.current_valid),
          "specific_conditions":_truth(result.PA_Signal)},
       "adapter_path_reason":path.reason,
+      **({"sixth_close_history_freshness":1} if any(x.get("history_freshness")==1 for x in path.life) else {}),
       # Intentionally no special asset flags are invented here. decisions.py
       # independently requires explicit mapped tool/contract/liquidity facts.
     }
@@ -497,7 +516,7 @@ def evaluate_pa_adapter(frames:Mapping[str,pd.DataFrame],asset:Mapping,
     try:
         result=evaluate_pa(frame,direction,signal_idx,historical.zone,historical.obstacles,context,
                            cutoff_idx=len(frame)-1,pattern_name=pattern_name)
-        plans=[_plan(result,p,context,historical,asset) for p in result.paths if not p.path_id.startswith("E8_")]
+        plans=[_plan(result,p,context,historical,asset,cutoff_idx=len(frame)-1) for p in result.paths if not p.path_id.startswith("E8_")]
         for p in plans:p["synthetic_fixture"]=synthetic_fixture is True
         # decisions.assess_plan treats non-ELIGIBLE plan lifecycle as false.
         # Keep unresolved candidate paths in result/observed_plans rather than

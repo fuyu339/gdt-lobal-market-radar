@@ -266,6 +266,21 @@ def build_verified_snapshot(frames,asset,snapshot_id,as_of,execution_timeframe,*
         outcome="EXACT_HORIZONTAL_SET" if method=="horizontal" else "NO_VALID_OBSTACLES"
         if r is None or r.prefix_sha256!=prefix[tf] or r.set_sha256!=digest or r.outcome!=outcome or r.independently_verified is not True or not _valid_ref(r.reference):
             reasons.append(tf+"_"+method+"_INDEPENDENT_COMPLETE_SET_PROOF_MISSING")
+    # Threshold geometry is not a reviewed negative. While §12.4 formal
+    # completion remains undefined, a nonempty impulse set prevents an actual
+    # complete method-set assertion. Keep the old intentionally isolated
+    # synthetic contract-transport fixture (no market or real completion
+    # claim) distinct from actual-source evidence. Both input provenance and
+    # the explicitly synthetic reviewer references must match.
+    impulse_periods=[tf for tf in prefix if any("impulse_origin" in z.evidence_types
+                    for z in challenge["market"]["zones"][tf])]
+    synthetic_contract=(
+        asset.get("synthetic_contract_transport_only") is True and asset.get("instrument_id")=="TEST"
+        and all(asset["periods"][tf].get("source_id")=="SYNTHETIC_ISOLATED_APPROVAL_FIXTURE"
+                and challenge["prefixes"][tf].source_id.eq("SYNTHETIC_ISOLATED_APPROVAL_FIXTURE").all() for tf in prefix)
+        and all(_valid_ref(r.reference) and r.reference.startswith("SYNTHETIC-INDEPENDENT-") for r in (*chronology_reviews,*method_reviews,*zone_reviews)))
+    if impulse_periods and not synthetic_contract:
+        reasons.extend(tf+"_IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED" for tf in impulse_periods)
     zones=challenge["zones"]
     if len(reviewzones)!=len(tuple(zone_reviews)) or set(reviewzones)!=set(challenge["zone_digests"]):
         reasons.append("ZONE_REVIEW_SET_INCOMPLETE")
@@ -337,7 +352,8 @@ def build_verified_snapshot(frames,asset,snapshot_id,as_of,execution_timeframe,*
            "higher_retracement":None,"higher_structure_verified":None,"reasons":[],"zone_order":[z.zone_id for z in zones],
            "chronology":[asdict(chron[k]) for k in sorted(chron)],"methods":[asdict(methods[k]) for k in sorted(methods)],
            "zones":[asdict(reviewzones[k]) for k in sorted(reviewzones)],"zone_digests":challenge["zone_digests"],
-           "registry_batch":batch["batch_id"]}
+           "registry_batch":batch["batch_id"],
+           "impulse_completion_scope":"SYNTHETIC_CONTRACT_TRANSPORT_ONLY_NOT_REAL_COMPLETION_PROOF" if impulse_periods else "NO_RAW_IMPULSE_THRESHOLD_CANDIDATES"}
     manifest=json.dumps(proof,ensure_ascii=False,sort_keys=True,separators=(",",":"),default=str,allow_nan=False)
     ref=_digest(json.loads(manifest))
 
