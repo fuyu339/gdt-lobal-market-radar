@@ -167,9 +167,20 @@ def persist_bounded_response(root,grant,w,raw,*,received_at,fixture=False):
     with _db(p,grant,fixture,now) as c:
         c.execute("BEGIN IMMEDIATE")
         try:
-            old=c.execute("SELECT revision,body_sha256,row_sha256 FROM pages WHERE window_id=? ORDER BY revision DESC LIMIT 1",(wid,)).fetchone()
-            if old and old[1:]==(body_sha,row_sha):
-                c.execute("COMMIT");return {"status":"UNCHANGED_NO_REVISION","window_id":wid,"row_count":len(rows),"revision":old[0],"formal_OHLC":False,"M5":"LOCKED"}
+            old=c.execute("SELECT revision,body_sha256,row_sha256,raw_source_body FROM pages WHERE window_id=? ORDER BY revision DESC LIMIT 1",(wid,)).fetchone()
+            if old and old[1:3]==(body_sha,row_sha):
+                # A repeated identical request is still source evidence. Never
+                # drop the hashes required by the recovery inventory, or assert
+                # a retained raw body that the store cannot independently verify.
+                retained=old[3] is not None
+                if retained and _sha(old[3])!=body_sha:
+                    raise ValueError("CUSTODY_REOPEN_DIGEST_MISMATCH")
+                stored=c.execute("SELECT stamp,o,h,l,c FROM bars WHERE window_id=? AND revision=? ORDER BY stamp",(wid,old[0])).fetchall()
+                if _sha(_json(stored))!=row_sha:
+                    raise ValueError("CUSTODY_REOPEN_DIGEST_MISMATCH")
+                c.execute("COMMIT");return {"status":"UNCHANGED_NO_REVISION","window_id":wid,"row_count":len(rows),"revision":old[0],
+                    "source_body_sha256":body_sha,"normalized_sha256":row_sha,"raw_body_retained":retained,
+                    "formal_OHLC":False,"formal_research":False,"M5":"LOCKED"}
             rev=old[0]+1 if old else 0
             c.execute("INSERT INTO pages VALUES (?,?,?,?,?,?,?,?,?,?,?)",(wid,rev,w.symbol,w.interval,w.start_date,w.end_date,now.isoformat(),
                       body_sha,row_sha,_json(qa).decode(),raw if _raw_safe_shape(payload) else None))
