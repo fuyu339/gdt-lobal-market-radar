@@ -33,7 +33,8 @@ def reconcile(receipt,private_root):
         "formal_OHLC":False,"formal_research":False,"M5":"LOCKED"}
     root=Path(private_root)
     if not root.exists() or not (root/DB_NAME).exists():
-        result.update(status="PRIVATE_STORE_ABSENT_REFETCH_ONLY_IF_AUTHORIZED",exact_original_DB_bytes=False)
+        result.update(status="PRIVATE_STORE_ABSENT_REFETCH_ONLY_IF_AUTHORIZED",exact_original_DB_bytes=False,
+                      exact_source_windows=0,normalized_only_windows=0,unrestored_windows=len(expected))
         result["windows"]=[dict(v,window_id=k,recovery="SOURCE_REACQUISITION_REQUIRED_NO_RAW_RECONSTRUCTION") for k,v in expected.items()]
         return result
     p=_safe_root(root)/DB_NAME;_safe_file(p)
@@ -58,3 +59,32 @@ def reconcile(receipt,private_root):
     result["normalized_only_windows"]=sum(x["recovery"]=="NORMALIZED_ROWS_ONLY" for x in result["windows"])
     result["unrestored_windows"]=sum(x["recovery"]=="MISSING_OR_CHANGED_SOURCE_WINDOW" for x in result["windows"])
     return result
+
+
+def recovery_request_plan(receipt,private_root,*,require_original_raw=True):
+    """Derive an inert exact-window queue. Never authorize or execute HTTP.
+
+    A changed vendor response cannot restore an earlier byte identity. The old
+    hashes remain comparison targets, not replacements or evidence of current
+    rights. Valid source bytes are untouched; normalized-only is not exact.
+    """
+    if type(require_original_raw) is not bool:raise TypeError("EXPLICIT_RAW_REQUIREMENT_BOOLEAN")
+    observed=reconcile(receipt,private_root)
+    requested=[];reused=[]
+    for q in observed["windows"]:
+        state=q["recovery"]
+        if state=="EXACT_SOURCE_BYTES_AND_ROWS" or (state=="NORMALIZED_ROWS_ONLY" and not require_original_raw):
+            reused.append({"window_id":q["window_id"],"recovery":state});continue
+        if state not in ("NORMALIZED_ROWS_ONLY","MISSING_OR_CHANGED_SOURCE_WINDOW","SOURCE_REACQUISITION_REQUIRED_NO_RAW_RECONSTRUCTION"):
+            raise ValueError("RECOVERY_STATUS_UNRECOGNIZED")
+        w=Window(q["symbol"],q["interval"],q["start"],q["end"],None if q["interval"]=="1day" else "UTC")
+        if w not in windows(w.symbol,w.interval) or _sha(_json(asdict(w)))!=q["window_id"]:
+            raise ValueError("RECOVERY_PLAN_WINDOW_MISMATCH")
+        requested.append({"window_id":q["window_id"],"parameters":w.parameters(),
+            "old_source_body_sha256":q["source_body_sha256"],"old_normalized_sha256":q["normalized_sha256"],
+            "old_row_count":q["row_count"],"recovery":state})
+    result={"status":"PRIVATE_RECOVERY_REQUEST_PLAN_ONLY","source_store_state":observed["status"],
+        "exact_original_DB_bytes":observed["exact_original_DB_bytes"],"expected_windows":observed["expected_windows"],
+        "requests":requested,"reused":reused,"source_request_count":len(requested),"require_original_raw":require_original_raw,
+        "network":"NOT_RUN","requires_current_authorization":True,"formal_OHLC":False,"formal_research":False,"M5":"LOCKED"}
+    return {**result,"plan_sha256":_sha(_json(result))}
