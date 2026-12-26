@@ -16,3 +16,14 @@ bash deploy/macos/scan.command --synthetic-demo
 一套Python核心，Mac工具只管理环境与本地状态，公开与私人数据路径隔离。项目默认私人状态目录在仓库外 `~/Library/Application Support/GDT-Radar`，不提交至GitHub。`backup.command` 和 `restore.command` 仅支持该目录内已合法取得的SQLite，备份完整性校验并恢复至新目标；不是云端备份。 update.command 仅校验用户审核的本地Bundle，在Git项目工作树内使用。uninstall.command 不自动删除私人库或账户凭据。公开源代码不改现有Pages和日报。
 
 实际 Mac ARM64 pip 安装、真实行情、完整TOP10、08:30云端及Mac备份发布尚未验收。Linux工程测试不能替代真实设备验收。
+
+
+## Public candidate core v2
+
+Mac default private runtime is ~/GDT-Radar/runtime; an explicit GDT_MAC_STATE is still supported. The source-only candidate contains the same independently audited conditional horizontal/dynamic/impulse calculations and private report/index writer, without any actual private source data, authority or receipt. Current and batch real source runtime are unregistered and fail closed. Existing dependencies need not be installed again if already verified. Synthetic-demo only is not live data. The saved private report is intentionally NOT included.
+
+    bash deploy/macos/scan.command --current G18 D1 --report
+    bash deploy/macos/scan.command --batch G18:D1 G19:H4
+    bash deploy/macos/status.command --archive
+
+These current or batch invocations cannot create new actual reports until an independently authorized private runtime is registered. Archive status shows only prior verified private index metadata, never current opportunities. Public Pages publishing and 08:30 operation are NOT_RUN. No old reports, private history, API keys, claims of real validation, or auto-enrollment are provided by this code projection.

@@ -16,6 +16,9 @@ from .hybrid_math import (_root, _stamp, PRICE, identity, digest, summary, proxi
                           pattern_facts, _assess_math, validate_definition)
 from src.patterns import pinbar, engulfing
 from src.indicators import compute_indicators
+from .hybrid_candidate_detail import build as candidate_detail
+from .hybrid_local_evidence import CurrentG12Evidence
+from .hybrid_current_reference import CurrentReference
 
 # Stage-5 exact one-use readers are intentionally NOT registered here.
 # Actual owner registration is a distinct deployment task and must bind
@@ -40,7 +43,7 @@ def _frame_digest(frame):
     return labels, sha256(json.dumps([labels,rows],separators=(',',':')).encode()).hexdigest()
 
 
-def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, *, synthetic, period="D1"):
+def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, *, synthetic, period="D1", return_private_details=False,prefix_cache=None,tick_size=None,tick_basis=None):
     """Pure arithmetic only; no authority conferred by this internal function."""
     validate_definition()
     labels, actual = _frame_digest(frame)
@@ -61,10 +64,20 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
         raise ValueError('CURRENT_PREFIX_250_CONTIGUOUS_REQUIRED')
     q=frame.copy(deep=True);q.attrs['timeframe']=period
     valid, counts, direction = _root(q,len(q)-1)
-    count=Counter();scores={'PA':[], 'G1':[], 'G2':[]}
+    count=Counter();scores={'PA':[], 'G1':[], 'G2':[]};details=[];local_evidence=None;local_evidence_failed=False
     roots=Counter(identity(z,period,r) for z,r in valid)
     ind=compute_indicators(q);atr=float(ind.atr20.iloc[-1]);b=q.iloc[-1]
     sid=digest([instrument,source,period,captured_at,frame_sha])
+    reference_owner=None
+    def reference_for(**kwargs):
+        nonlocal reference_owner
+        if local_evidence is None:return None
+        try:
+            if reference_owner is None:
+                reference_owner=CurrentReference(q,instrument=instrument,source=source,period=period,captured_at=captured_at,frame_sha=frame_sha,evidence=local_evidence,tick_size=tick_size,tick_basis=tick_basis)
+            return reference_owner.calculate(**kwargs)
+        except (ValueError,TypeError,KeyError,ArithmeticError):
+            return None
     for z,role in valid if period=='D1' else []:
         ident=identity(z,period,role)
         if roots[ident] != 1:
@@ -89,7 +102,28 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
              'reference_RR':None,'reference_target_valid':None,'reference_protection_valid':None,
              'reference_basis':'UNKNOWN','attention_interval':None,'attention_same_event':None,
              'age_complete_bars':None,'position_label':'horizontal','signal_label':strategy+' / CURRENT_APPROACH_ONLY'}
-        scores[strategy].append(_assess_math(row,threshold=70))
+        # Same current A+B event: new conditional Attention only if exact
+        # independent geometry/role/root evidence proves it. No formal target.
+        evidence=None
+        try:
+            if local_evidence is None and not local_evidence_failed:local_evidence=CurrentG12Evidence(q,period)
+            if local_evidence is not None:evidence=local_evidence.one(ident,d)
+        except (ValueError,TypeError,KeyError,ArithmeticError):
+            local_evidence_failed=True
+        if evidence is not None and evidence['attention_same_event'] is True:
+            row['attention_interval']=evidence['local_attention_interval'];row['attention_same_event']=True
+        count[strategy+'|LOCAL_ATTENTION_'+('KNOWN_CONDITIONAL' if row['attention_same_event'] is True else 'UNKNOWN')]+=1
+        if evidence is not None:count[strategy+'|'+evidence['potential_obstacle_status']]+=1
+        result=_assess_math(row,threshold=70);scores[strategy].append(result)
+        if return_private_details:
+            struct=digest([instrument,source,period,ident])
+            reference=reference_for(candidate_id=result['candidate_id'],structure_identity=ident,strategy=strategy,direction=d)
+            item=candidate_detail(score=result,strategy=strategy,physical_id=digest([struct,strategy,d]),
+                structure_id=struct,origin_period=period,market_label=labels[-1],captured_at=captured_at,synthetic=synthetic,
+                phase='APPROACH_OBSERVED',original_role=role,current_role=True,b_nominal=labels[-1],
+                current_close=float(b.close),layout_bounds=[float(z.zone_lower),float(z.zone_upper)],
+                structure_edge=float(z.zone_lower if d=='long' else z.zone_upper),conditional_reference=reference)
+            item['conditional_local_evidence']=evidence;details.append(item)
     # Original current PA algorithm: observed complete standard shape at
     # latest prefix, independent same-role A before shape and at current label,
     # no adverse close, no plan/target/RR/age supplied from future data.
@@ -128,17 +162,81 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
                      'period_directions':{'MN':None,'W1':None,'D1':direction if period=='D1' else None},
                      'reference_RR':None,'reference_target_valid':None,'reference_protection_valid':None,'reference_basis':'UNKNOWN',
                      'attention_interval':None,'attention_same_event':None,'age_complete_bars':None,'position_label':'horizontal','signal_label':'PA / '+pat}
-                scores['PA'].append(_assess_math(row,threshold=70))
+                # Latest completed PA B has a distinct formation proof from G12.
+                # Verify the original A in its own prior prefix before using
+                # current same-role conditional local evidence.
+                evidence=None
+                try:
+                    if local_evidence is None and not local_evidence_failed:local_evidence=CurrentG12Evidence(q,period)
+                    if local_evidence is not None:evidence=local_evidence.one_pa(ident,d,pat,j,i)
+                except (ValueError,TypeError,KeyError,ArithmeticError):
+                    local_evidence_failed=True
+                if evidence is not None and evidence['attention_same_event'] is True:
+                    row['attention_interval']=evidence['local_attention_interval'];row['attention_same_event']=True
+                count['PA|LOCAL_ATTENTION_'+('KNOWN_CONDITIONAL' if row['attention_same_event'] is True else 'UNKNOWN')]+=1
+                if evidence is not None:count['PA|'+evidence['potential_obstacle_status']]+=1
+                result=_assess_math(row,threshold=70);scores['PA'].append(result)
+                if return_private_details:
+                    struct=digest([instrument,source,period,ident]);sig=facts['signal']
+                    reference=reference_for(candidate_id=cid,structure_identity=ident,strategy='PA',direction=d,pattern=pat,prior_idx=j,signal_idx=i)
+                    item=candidate_detail(score=result,strategy='PA',physical_id=digest([struct,'PA',d,pat,labels[-1]]),
+                        structure_id=struct,origin_period=period,market_label=labels[-1],captured_at=captured_at,synthetic=synthetic,
+                        phase='STANDARD_SHAPE_OBSERVED',original_role=ident[3],current_role=True,a_nominal=labels[j],b_nominal=labels[-1],
+                        pattern=pat,current_close=float(b.close),layout_bounds=[float(z.zone_lower),float(z.zone_upper)],
+                        structure_edge=float(min(z.zone_lower,sig['low']) if d=='long' else max(z.zone_upper,sig['high'])),conditional_reference=reference)
+                    item['conditional_local_evidence']=evidence;details.append(item)
+    # Explicitly approved native H4 nonhorizontal opportunity A+B only.
+    # No role proof at D1/W1/MN without finer same-source independent evidence.
+    if period=='H4':
+        try:
+            from .hybrid_nonhorizontal_candidates import current_pa as nonh_pa
+            from .hybrid_g3456_kernel import PrefixCache,Scope
+            cache=prefix_cache
+            expected=Scope(instrument,source,period,captured_at,frame_sha)
+            if cache is None:cache=PrefixCache(q,expected)
+            if type(cache)is not PrefixCache or cache.scope!=expected:raise ValueError('NONH_PA_CACHE_SCOPE')
+            extra,diag=nonh_pa(cache,synthetic=synthetic)
+            count.update(diag)
+            for e in extra:
+                cid=digest([sid,e['physical_id']])
+                if cid in seen:raise ValueError('NONH_PA_CANDIDATE_DUPLICATE')
+                seen.add(cid)
+                row={'lane':'SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CONDITIONAL_DEVELOPMENT',
+                     'source_receipt':'SYNTHETIC_FIXTURE' if synthetic else frame_sha,
+                     'legal_source':True,'basic_data_usable':True,'pool':'global','instrument_id':instrument,'symbol':symbol,
+                     'candidate_id':cid,'snapshot_id':sid,'timeframe':period,'method':'PA','direction':e['direction'],'lifecycle':'UNKNOWN',
+                     'local_geometry':True,'independent_anchor':True,'current_role':True,
+                     'technical_stage':e['technical_stage'],'quality_checks':e['quality_checks'],
+                     'period_directions':dict.fromkeys(('MN','W1','D1')),
+                     'reference_RR':None,'reference_target_valid':None,'reference_protection_valid':None,'reference_basis':'UNKNOWN',
+                     'attention_interval':None,'attention_same_event':None,'age_complete_bars':None,
+                     'position_label':e['method'],'signal_label':'PA / '+e['pattern']}
+                result=_assess_math(row,threshold=70);scores['PA'].append(result)
+                if return_private_details:
+                    item=candidate_detail(score=result,strategy='PA',physical_id=e['physical_id'],
+                        structure_id=e['structure_id'],origin_period=period,market_label=labels[-1],captured_at=captured_at,
+                        synthetic=synthetic,phase='STANDARD_SHAPE_OBSERVED',original_role=e['role'],current_role=True,
+                        a_nominal=e['prior_nominal'],b_nominal=e['signal_nominal'],pattern=e['pattern'],
+                        current_close=float(b.close),layout_bounds=e['current_bounds'],structure_edge=e['protective_structure_edge'],
+                        position_type=e['method'],formation_clock_basis='NOMINAL_H4_SOURCE_LABEL_AND_ROLE_PROOF')
+                    item['prior_role_proof_id']=e['prior_role_proof_id'];item['current_role_proof_id']=e['current_role_proof_id']
+                    item['projection_model']=e['projection_model'];item['conditional_local_evidence']=None
+                    details.append(item)
+        except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+            # The horizontal result remains valid. Nonhorizontal branch
+            # stops explicitly, never claims zero proved opportunities.
+            count['NONHORIZONTAL_PA_BRANCH_FAILED_'+type(exc).__name__.upper()]+=1
     if _frame_digest(frame)!=(labels,actual):
         raise ValueError('CURRENT_FRAME_CHANGED')
-    return {'schema':'GDT_HYBRID_CURRENT_KERNEL_V1','lane':'SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT',
+    aggregate={'schema':'GDT_HYBRID_CURRENT_KERNEL_V1','lane':'SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT',
             'M5':'LOCKED','instrument_id':instrument,'period':period,'actual_report_generated_at':datetime.now(timezone.utc).isoformat(),
             'actual_capture_at':None if synthetic else captured_at,'historical_publication_at':None,
             'position_geometry_role_counts':counts,'modeled_direction':direction,'approach_counts':dict(count),
             'strategy_results':{**{s:summary(vals) for s,vals in scores.items()},**dict.fromkeys(('G3','G4','G5','G6'),'NOT_RUN'),**(dict.fromkeys(('G1','G2'),'NOT_RUN_REQUIRES_D1_ORIGIN') if period=='H4' else {})},
-            'source_scope':period+'_HORIZONTAL_ONLY','whole_market_scan':False,'actual_0830':'NOT_RUN',
+            'source_scope':'H4_HORIZONTAL_AND_CONDITIONAL_NONH_PA' if period=='H4' else period+'_HORIZONTAL_ONLY','whole_market_scan':False,'actual_0830':'NOT_RUN',
             'publication':'BLOCKED_PRIVATE_ONLY','formal':None,'raw_prices_returned':False}
 
+    return (aggregate,details) if return_private_details else aggregate
 
 def run_registered_current(owner_id, capture_metadata):
     # Do not call a caller-provided reader or an expired study reader. Even

@@ -3,7 +3,12 @@
 set -euo pipefail
 umask 077
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-STATE=${GDT_MAC_STATE:-"$HOME/Library/Application Support/GDT-Radar"}
+if [[ "$(uname -s)" = Darwin ]]; then
+  DEFAULT_STATE="$HOME/GDT-Radar/runtime"
+else
+  DEFAULT_STATE="$HOME/Library/Application Support/GDT-Radar"
+fi
+STATE=${GDT_MAC_STATE:-"$DEFAULT_STATE"}
 if [[ -n "${GDT_PYTHON:-}" ]]; then
   PY=$GDT_PYTHON
 elif command -v python3.12 >/dev/null 2>&1; then
@@ -46,10 +51,15 @@ install)
   "$STATE/venv/bin/python" -m pip install --only-binary=:all: -r "$ROOT/requirements.lock"
   "$STATE/venv/bin/python" -m pip check
   "$STATE/venv/bin/python" -c 'import pandas,numpy,scipy,yaml; print("DEPENDENCIES_IMPORT_OK")'
-  echo '安装依赖完成；公共代码候选版，不含私人行情或历史收据。执行 status.command 或 scan.command --synthetic-demo。'
+  echo '安装依赖完成；公开代码候选版，无私人数据或历史收据。执行 status.command 或 scan.command --synthetic-demo。'
   ;;
 status)
   check_python; ensure_state
+  if [[ $# = 1 && "$1" = --archive ]]; then
+    run_shared archive-status --runtime mac --index-root "$STATE/data"
+    exit $?
+  fi
+  [[ $# = 0 ]] || usage 'status.command 或 status.command --archive'
   printf '工程根目录：%s\n私人状态目录：%s\n' "$ROOT" "$STATE"
   uname -s -m; "$PY" --version
   if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -C "$ROOT" rev-parse HEAD; else echo '源码为解压包：非Git工作树'; fi
@@ -62,13 +72,28 @@ status)
 start|scan)
   check_python; ensure_state
   case "${1:-}" in
+  --batch)
+    [[ $# -ge 2 && $# -le 5 ]] || usage '用法：scan.command --batch G18:D1 G19:H4（最多4个明确范围）'
+    shift
+    args=()
+    for scope in "$@"; do args+=(--scope "$scope"); done
+    RUN=$(mktemp -d "$STATE/reports/batch.XXXXXXXX")
+    rmdir "$RUN"
+    run_shared batch --runtime mac "${args[@]}" --output "$RUN" --index-root "$STATE/data"
+    echo "私人限定范围批次报告：$RUN/report.zh.html"
+    ;;
   --current)
     if [[ $# = 2 && "$2" = --scheduled ]]; then
       run_shared scheduled --runtime mac
+    elif [[ $# = 4 && "$4" = --report ]]; then
+      RUN=$(mktemp -d "$STATE/reports/current.XXXXXXXX")
+      rmdir "$RUN"
+      run_shared current --runtime mac --asset "$2" --period "$3" --output "$RUN" --index-root "$STATE/data"
+      echo "私人限定范围报告：$RUN/report.zh.html（非完整市场榜）"
     elif [[ $# = 3 ]]; then
       run_shared current --runtime mac --asset "$2" --period "$3"
     else
-      usage '用法：scan.command --current G18 D1（或G19/H4）；--current --scheduled仅核验日更阻断。'
+      usage '用法：scan.command --current G18 D1（或G19/H4，可加 --report）；--current --scheduled仅核验日更阻断。'
     fi
     ;;
   --synthetic-demo)
@@ -78,7 +103,7 @@ start|scan)
     run_core -m src.research_simplified.hybrid_public_entry synthetic-demo > "$RUN/result.json"
     echo "合成工程演示，不是真实机会：$RUN/result.json"
     ;;
-  *) usage 'BLOCKED_ACTUAL_GENERIC_RADAR_NOT_IMPLEMENTED：尚未验收可泛化真实采集→策略入口。不会读取密钥、重新使用旧历史行情或发布。可选 --current G18 D1（未注册会阻断）或 --synthetic-demo。公开代码包不含私人收据，--saved-report 不可用。';;
+  *) usage 'BLOCKED_ACTUAL_GENERIC_RADAR_NOT_IMPLEMENTED：尚未验收可泛化真实采集→策略入口。不会读取密钥、重新使用旧历史行情或发布。可选 --current G18 D1（未注册会阻断）、--batch 或 --synthetic-demo。公开代码包不含私人收据。';;
   esac
   ;;
 schedule)

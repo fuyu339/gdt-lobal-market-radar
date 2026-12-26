@@ -10,13 +10,13 @@ from math import isfinite
 from pathlib import Path
 from statistics import mean, median
 from types import SimpleNamespace
-import json,re
+import json,re,math
 import pandas as pd
 from src.indicators import compute_indicators
 from src.patterns import pinbar, engulfing
 from src.production.structure import production_pivots, direction_and_R, position_C
 from src.production.structure.automatic import _automatic_candidates
-from src.production.structure.reviewer import oracle, independent_geometry_signature
+from src.production.structure.reviewer import oracle, independent_geometry_signature, _tr_atr
 from src.production.structure.role_audit import audit_horizontal_role
 from src.production.structure.calculation import METHODS
 from src.production.pa import _combined, _pattern_metrics, _distance
@@ -423,6 +423,157 @@ def _assess_math(row, *, threshold=LEGACY_THRESHOLD):
     if row['lane']=='SYNTHETIC_ONLY':risk.append('SYNTHETIC_ONLY_NOT_REAL_MARKET')
     else:risk.append('PRIVATE_HISTORICAL_NOMINAL_CLOCK_NOT_ACTUAL_0830')
     return {'schema':'SIMPLIFIED-CANDIDATE-0.1','frozen_sha':FROZEN_SHA,**{k:row[k]for k in ('lane','pool','instrument_id','symbol','candidate_id','snapshot_id','timeframe','method','direction','position_label','signal_label')},'score_lower':round(low,10),'score_upper':round(high,10),'display_eligible':not reasons and low>=threshold,'label':_grade(low,threshold),'components':parts,'blocked_reasons':reasons,'reference_RR':rr if rr_usable else None,'reference_RR_status':rr_status,'risk':risk,'formal_trade_eligible':None,'M5':'LOCKED','actual_order':False,**policy,**(evidence_metadata(parts,low,high)if policy else {})}
+
+
+# event_attention._interval sha256:7b820be6448cc47bfb4022988f0464b1418d1563ea4bcbe5b7bb90a13450e8d8
+def _interval(values,weights):
+    lo=hi=0.
+    for v,w in zip(values,weights):
+        if v is None:a,b=0.,100.
+        elif isinstance(v,(tuple,list)):
+            a,b=map(float,v)
+        else:a=b=float(v)
+        if not all(math.isfinite(x) for x in (a,b)) or not 0<=a<=b<=100:raise ValueError("BAD_COMPONENT")
+        lo+=w*a;hi+=w*b
+    return [min(100.,lo),min(100.,hi)]
+
+
+# event_space._nearest sha256:d19120644c8c6be8633d3e4c3b4f91458c07cf9e10094d2c01e5e963be12940e
+def _nearest(rows,*,direction,entry,atr,excluded):
+    """Select a uniquely proven local barrier only, never pass unknown nearer rows."""
+    expected="resistance" if direction=="long" else "support"
+    opposite="support" if direction=="long" else "resistance"
+    certain=[];uncertain=[]
+    for r in rows:
+        if r["id"]==excluded:continue
+        lo,hi=r["lower"],r["upper"]
+        if r["geometry"] is not True:
+            # Unmatched coordinates cannot establish exclusion.
+            uncertain.append(0.);continue
+        if r["valid"] is False or (r["valid"] is True and r["role"]==opposite):
+            continue
+        if direction=="long":
+            if hi<entry:continue
+            dist=max(0.,lo-entry)
+        else:
+            if lo>entry:continue
+            dist=max(0.,entry-hi)
+        if dist>4*atr:continue
+        if r["valid"] is True and r["role"]==expected:certain.append((dist,r))
+        else:uncertain.append(dist)
+    if not certain:return None,"UNKNOWN_NEARER_OR_NO_LOCAL_BARRIER" if uncertain else "AUDITED_NO_LOCAL_BARRIER_WITHIN_4ATR"
+    distance=min(x[0] for x in certain)
+    closest=[r for d,r in certain if d==distance]
+    if distance==0:return None,"OVERLAPPING_LOCAL_OBSTACLE"
+    if any(v<=distance for v in uncertain):return None,"NEARER_OR_EQUAL_LOCAL_BARRIER_UNRESOLVED"
+    if len(closest)!=1:return None,"TIED_LOCAL_BARRIER_UNRESOLVED"
+    return closest[0],"LOCAL_UNIQUE_FIRST_BARRIER"
+
+
+# candidate_dynamic_A_replay.replay sha256:cfea76b3f3d26aee341493838aa2d57292732c889aff09fa06d3d04df325116b
+def replay(frame,ind,*,freeze_idx,direction,instrument,timeframe,tick,projection):
+    d=1 if direction=='long'else-1;last=len(frame)-1
+    breakout=first=second=stop=terminal=end=None;candidate='WATCH';structure='WAIT_BREAKOUT';body=distance=None;late=None;separated=False
+    if direction not in ('long','short')or timeframe not in ('H4','D1'):raise ValueError('DYNAMIC_REPLAY_SCOPE')
+    def unknown(reason):return {'status':'UNKNOWN','structure_status':reason,'breakout_idx':breakout,'first_idx':first,'second_idx':second,'terminal_idx':end,
+        'age':None,'first_body':body,'first_distance':distance,'stop':None,'second_after_candidate_expiry':None}
+    for i in range(freeze_idx+1,last+1):
+        b=frame.iloc[i];atr=ind.atr20_prev.iloc[i]
+        if not prior._positive(atr):return unknown('UNKNOWN_MISSING_ATR')
+        try:lo,hi=projection(i)['bounds']
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError):return unknown('UNKNOWN_DYNAMIC_PROJECTION')
+        brk,buf,_=buffers(instrument,timeframe,tick,float(atr));boundary=hi if d==1 else lo;opposite=lo if d==1 else hi
+        if breakout is None:
+            if d*(b.close-boundary)<brk:continue
+            breakout=i;stop=opposite-d*buf;structure='WAIT_FIRST_REACTION';continue
+        # The protected price is fixed at B; a moving boundary does not
+        # retrospectively move it. Reverse close tests current known projection.
+        if (b.low<=stop if d==1 else b.high>=stop)or d*(b.close-opposite)<0:
+            structure='INVALID_PROTECTION_OR_REVERSE_CLOSE'
+            if terminal is None:terminal='INVALID';end=i
+            break
+        ret=standard_retest_components(b,direction=direction,lower=lo,upper=hi)
+        if ret['standard'] is None:return unknown('UNKNOWN_DYNAMIC_BAR')
+        if first is None:
+            if ret['standard'] is True:
+                first=i;candidate='ACTIVE';structure='FIRST_REACTION_CONFIRMED';hist=frame.iloc[max(0,i-10):i]
+                if len(hist)==10:body=bool(abs(b.close-b.open)>=float((hist.close-hist.open).abs().median())and d*(b.close-b.open)>0)
+                distance=bool(d*(b.close-boundary)>=.25*float(atr))
+            elif i-breakout>=6:terminal='EXPIRED';end=i;structure='FIRST_REACTION_TIMEOUT';break
+            continue
+        if second is None:
+            if b.low>hi if d==1 else b.high<lo:separated=True;structure='LEFT_ZONE_AWAIT_SEPARATE_RETEST'
+            elif ret['covered'] is True:
+                if ret['standard']is True and separated:
+                    second=i;late=i-first>=6;structure='SECOND_REACTION_OBSERVED_AFTER_SIGNAL_EXPIRY'if late else'SECOND_REACTION_OBSERVED'
+                else:separated=False;structure='CONTINUOUS_OR_UNCONFIRMED_SECOND_CONTACT'
+        if terminal is None and i-first>=6:terminal='EXPIRED';end=i
+    if terminal is not None:candidate=terminal
+    elif first is None:candidate='OBSERVE'if breakout is not None else'WATCH'
+    return {'status':candidate,'structure_status':structure,'breakout_idx':breakout,'first_idx':first,'second_idx':second,'terminal_idx':end,
+            'age':None if first is None else last-first,'first_body':body,'first_distance':distance,'stop':stop,'second_after_candidate_expiry':late}
+
+
+# candidate_dynamic_A_replay.interval_breakout sha256:cf418002cb97a5413712b564401a626d1f173f2413fcaabab2ad1084bd618143
+def interval_breakout(frame,ind,*,left,right,direction,instrument,timeframe,tick,projection):
+    if not 0<=left<=right<len(frame):raise ValueError('DYNAMIC_INTERVAL_SCOPE')
+    d=1 if direction=='long'else-1
+    for i in range(left+1,right+1):
+        atr=ind.atr20_prev.iloc[i]
+        if not prior._positive(atr):return None,'B_ATR_UNKNOWN'
+        try:lo,hi=projection(i)['bounds']
+        except(ValueError,KeyError,TypeError,IndexError,AttributeError):return None,'B_DYNAMIC_PROJECTION_UNKNOWN'
+        brk,_,_=buffers(instrument,timeframe,tick,float(atr))
+        if d*(frame.close.iloc[i]-(hi if d==1 else lo))>=brk:return i,'B_EFFECTIVE_BREAKOUT'
+    return None,'B_NOT_OBSERVED'
+
+
+# ../production/structure/attention_audit._c sha256:326d46f8e121c92ddee6dec72dec7cbdc60f3282cabed5f4ca859d5c6fcf9ca0
+def _c(distance,atr):
+    if distance is None or atr is None or not math.isfinite(atr) or atr<=0:return None
+    z=distance/atr
+    return 100 if z<=.5 else 85 if z<=1 else 70 if z<=2 else 55 if z<=3 else 35 if z<=5 else 15
+
+
+# ../production/structure/attention_audit._partial_R sha256:ff85275f18dcbc37a4ba1c1492a033f89f5b3ffb1e955e2b3eb3f3f6cc0a4ba9
+def _partial_R(frame,points,atr):
+    """Ch14.2/14.3 independently calculated; no inferred Ch14.4 impulse."""
+    highs=[p[2] for p in points if p[1]=="resistance"][-3:]
+    lows=[p[2] for p in points if p[1]=="support"][-3:]
+    U=D=structure=direction=slope_score=None
+    if len(highs)==len(lows)==3:
+        deltas=[b-a for z in (highs,lows) for a,b in zip(z,z[1:])]
+        U=sum(v>0 for v in deltas)*25;D=sum(v<0 for v in deltas)*25
+        structure=max(U,D)
+        direction="UP" if U>=75 and U>D else "DOWN" if D>=75 and D>U else "UNCLEAR"
+    if len(frame)>=20 and atr is not None and math.isfinite(atr) and atr>0:
+        closes=tuple(map(float,frame.close.iloc[-20:]))
+        mean=math.fsum(closes)/20
+        slope=math.fsum((i-9.5)*(v-mean) for i,v in enumerate(closes))/math.fsum((i-9.5)**2 for i in range(20))
+        k=abs(slope)*20/atr
+        slope_score=100 if k>=2 else 85 if k>=1.5 else 70 if k>=1 else 50 if k>=.5 else 30 if k>=.25 else 15
+    return {"U":U,"D":D,"structure_direction":direction,"R_structure":structure,"R_slope":slope_score,
+            "R_retracement":None,"R":None,"retracement_status":"CONFIRMED_IMPULSE_AND_RETRACEMENT_NOT_INDEPENDENTLY_PROVED"}
+
+
+# ../production/structure/attention_audit._T_quality_scalars sha256:3ab82d563cda5dd180983bbea57dbde2040c3491afbb2f79368c492aa2b18fd4
+def _T_quality_scalars(count,maximum,bars,methods):
+    """Original §15.1 scalar arithmetic, after independent source proofs.
+
+    This is deliberately not a source/role/age authority. A methods set
+    containing a Fibonacci adjunct is not credited automatically.
+    """
+    if (type(count) is not int or count<1 or type(bars) is not int or bars<0
+        or not math.isfinite(float(maximum)) or maximum<0):
+        raise ValueError("SCORE_T_SCALAR_INPUT_INVALID")
+    names=set(methods)
+    out={"test_count":40 if count==1 else 70 if count==2 else 90 if count==3 else 100,
+         "reaction":30 if maximum<.5 else 60 if maximum<1 else 80 if maximum<1.5 else 100,
+         "freshness":100 if bars<=5 else 80 if bars<=10 else 60 if bars<=20 else 40,
+         "methods":None}
+    if names and "fibonacci" not in names:
+        n=len(names);out["methods"]=40 if n==1 else 70 if n==2 else 100
+    return out
 
 
 # Exact namespace adapters for two extracted function bodies. No old module

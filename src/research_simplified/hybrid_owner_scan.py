@@ -32,10 +32,14 @@ def _read(root,asset,period,*,synthetic,runtime=None):
             raise PermissionError('CURRENT_OWNER_DB_LANE')
         attempts=c.execute('SELECT scope_id,lower_label,upper_label,plan_sha,reservation_sha FROM attempts WHERE asset=? AND period=? AND status=? ORDER BY lower_label',(asset,period,'CAPTURED')).fetchall()
         if not attempts:raise ValueError('CURRENT_OWNER_CAPTURE_MISSING')
+        cutoff_diagnostic=None
         if not synthetic:
             latest=c.execute('SELECT receipt_json FROM captures WHERE scope_id=?',(attempts[-1][0],)).fetchone()
             if latest is None or runtime.verify_current_cutoff(asset,period,json.loads(latest[0])) is not True:
                 raise PermissionError('CURRENT_OWNER_CURRENT_CUTOFF_REJECTED')
+            diagnostic=getattr(type(runtime),'current_cutoff_diagnostic',None)
+            if callable(diagnostic):
+                cutoff_diagnostic=runtime.current_cutoff_diagnostic(asset,period)
         all_rows=[];captures=[];last_end=None
         for sid,lo,hi,ps,rs in attempts:
             if last_end is not None and lo<=last_end:raise ValueError('CURRENT_OWNER_CAPTURE_OVERLAP')
@@ -93,42 +97,82 @@ def _read(root,asset,period,*,synthetic,runtime=None):
             a=compute_indicators(frame).atr20_prev.iloc[max(20,len(frame)-30):]
             if len(a) and all(pd.notna(v) and .05*float(v)>=quantum for v in a):tick=quantum
         cap=max(captures).isoformat()
-        return frame,cap,tick,len(attempts)
+        return frame,cap,tick,len(attempts),cutoff_diagnostic
 
 
-def _run(root,asset,period,*,synthetic,runtime=None):
+def _run(root,asset,period,*,synthetic,runtime=None,return_private_details=False):
     if asset not in intake.ASSETS or period not in intake.MINIMUM:raise ValueError('CURRENT_OWNER_SCAN_SCOPE')
-    f,cap,tick,pages=_read(root,asset,period,synthetic=synthetic,runtime=runtime)
+    f,cap,tick,pages,cutoff_diagnostic=_read(root,asset,period,synthetic=synthetic,runtime=runtime)
     symbol=intake.ASSETS[asset].replace('/','')
     instrument='SYNTHETIC_OWNER_'+symbol if synthetic else symbol
     source='SYNTHETIC_FIXTURE' if synthetic else intake.PROVIDER
-    _,h=_frame_digest(f);p={};errors={}
+    _,h=_frame_digest(f);p={};errors={};details=[]
+    prefix_cache=PrefixCache(f,Scope(instrument,source,period,cap,h))
     # Independent branches after same exact source binding. A strategy
     # failure does not invent zero opportunities or discard other branch.
     for name,math in (
-        ('PA_G12',lambda:_calculate_bound(f,instrument,instrument,source,cap,h,synthetic=synthetic,period=period)),
-        ('G3456',lambda:_compute(PrefixCache(f,Scope(instrument,source,period,cap,h)),tick,synthetic=synthetic))):
+        ('PA_G12',lambda:_calculate_bound(f,instrument,instrument,source,cap,h,synthetic=synthetic,period=period,return_private_details=return_private_details,prefix_cache=prefix_cache,tick_size=tick,tick_basis='EXPLICIT_CONDITIONAL_TICK' if tick is not None else None)),
+        ('G3456',lambda:_compute(prefix_cache,tick,synthetic=synthetic,return_private_details=return_private_details))):
         try:
             if not synthetic and runtime.verify_read_rights(asset,period) is not True:
                 raise PermissionError('CURRENT_OWNER_READ_RIGHTS_REJECTED')
-            p[name]=math()
+            evaluated=math()
+            if return_private_details:
+                p[name],events=evaluated;details.extend(events)
+            else:p[name]=evaluated
         except (ValueError,TypeError,KeyError,ArithmeticError) as e:errors[name]=type(e).__name__
     result={'schema':'GDT_HYBRID_OWNER_CURRENT_SCAN_V1','lane':'SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT',
-            'M5':'LOCKED','actual_market':not synthetic,'period':period,'capture_pages_verified':pages,'actual_capture_at':None if synthetic else cap,
+            'M5':'LOCKED','actual_market':not synthetic,'roster_asset_id':asset,'period':period,'current_market_label':f.index[-1].isoformat(),'capture_pages_verified':pages,'actual_capture_at':None if synthetic else cap,
             'raw_price_rows_returned':False,'current_source_rows':len(f),'branches':p,'branch_errors':errors,
             'global_top10':'NOT_RUN','ETF_top10':'NOT_RUN','formal':None,'actual_0830':'NOT_RUN','publication':'BLOCKED_PRIVATE_ONLY'}
+    if cutoff_diagnostic is not None:
+        if (cutoff_diagnostic['status']!='AS_OF_LAST_OBSERVED_NOT_LATEST'
+                or cutoff_diagnostic['freshness']!='UNKNOWN'
+                or cutoff_diagnostic['latest_market_verified'] is not False
+                or f.index[-1].date().isoformat()!=cutoff_diagnostic['actual_last_label']
+                or any(e['actual_age'] is not None or e['components']['freshness']['lower']!=0
+                       for e in details)):
+            raise PermissionError('CURRENT_OWNER_ASOF_DIAGNOSTIC_OR_FRESHNESS')
+        result['cutoff_diagnostic']=cutoff_diagnostic
+    # Independent role diagnostics use the exact current G3456 root cache.
+    # Nonhorizontal proof does not admit A, a strategy candidate or score.
+    try:
+        from .hybrid_nonhorizontal_roles import inventory_handoff
+        if not synthetic and runtime.verify_read_rights(asset,period) is not True:
+            raise PermissionError('CURRENT_OWNER_ROLE_RIGHTS_REJECTED')
+        inventory,private_roles=inventory_handoff(prefix_cache,synthetic=synthetic,
+                                                    return_private_details=return_private_details)
+        result['role_inventory']=inventory
+        if private_roles is not None:result['private_role_evidence']=private_roles
+    except (PermissionError,ValueError,TypeError,KeyError,ArithmeticError,ImportError) as exc:
+        result['role_inventory']={'status':'FAILED_OR_UNKNOWN_ROLE_DIAGNOSTICS',
+                                  'error_type':type(exc).__name__,'M5':'LOCKED',
+                                  'candidate_eligibility_changed':False,'strategy_score_changed':False}
+    if return_private_details:
+        if len({x['candidate_id'] for x in details})!=len(details):
+            raise ValueError('CURRENT_OWNER_DUPLICATE_CANDIDATE_DETAIL')
+        for entry in details:
+            entry['roster_asset_id']=asset;entry['source']=source
+        result['candidate_details']={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':result['lane'],
+            'publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,
+            'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details)}
     return result
 
 
-def run_registered_current(runtime_id,asset,period):
+def run_registered_current(runtime_id,asset,period,*,return_private_details=False):
     if runtime_id not in owner._RUNTIME_FACTORIES:
         raise PermissionError('CURRENT_OWNER_RUNTIME_NOT_REGISTERED')
     runtime=owner._RUNTIME_FACTORIES[runtime_id]()
-    if any(not callable(getattr(runtime,k,None)) for k in ('verify_read_rights','verify_capture_receipt','verify_current_cutoff')) or runtime.verify_read_rights(asset,period) is not True:
-        raise PermissionError('CURRENT_OWNER_READ_RIGHTS_REJECTED')
-    return _run(runtime.private_root,asset,period,synthetic=False,runtime=runtime)
+    try:
+        if any(not callable(getattr(runtime,k,None)) for k in ('verify_read_rights','verify_capture_receipt','verify_current_cutoff')) or runtime.verify_read_rights(asset,period) is not True:
+            raise PermissionError('CURRENT_OWNER_READ_RIGHTS_REJECTED')
+        if return_private_details and (not callable(getattr(runtime,'verify_private_report_rights',None)) or runtime.verify_private_report_rights(asset,period) is not True):
+            raise PermissionError('CURRENT_OWNER_PRIVATE_REPORT_RIGHTS_REJECTED')
+        return _run(runtime.private_root,asset,period,synthetic=False,runtime=runtime,return_private_details=return_private_details)
+    finally:
+        close=getattr(runtime,'close',None)
+        if callable(close):close()
 
-
-def run_synthetic_owner(root,asset,period):
+def run_synthetic_owner(root,asset,period,*,return_private_details=False):
     # Explicit test-only path, cannot read production DB prices.
-    return _run(root,asset,period,synthetic=True)
+    return _run(root,asset,period,synthetic=True,return_private_details=return_private_details)
