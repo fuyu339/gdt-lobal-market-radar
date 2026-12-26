@@ -53,6 +53,65 @@ def known_local_obstacle(*,rows,direction,entry,atr,excluded=None):
         'nearest_known_edge':nearest[0][1]if smallest>0 and len(nearest)==1 else None,'distance':smallest,
         'effective_target':None,'global_first_obstacle':None,'unreviewed_nearer_possible':True}
 
+def checked_local_obstacle(known, *, direction, entry):
+    """Check the diagnostic against its current-close basis, not a planned fill.
+
+    A matching known-only edge is still not a global first obstacle.  Never
+    copy unrecognized payload fields or infer an executable target from it.
+    """
+    keys={'status','nearest_known_edge','distance','effective_target','global_first_obstacle','unreviewed_nearer_possible'}
+    if (not isinstance(known,dict) or set(known)!=keys or direction not in ('long','short') or not _pos(entry)
+        or known['effective_target'] is not None or known['global_first_obstacle'] is not None
+        or known['unreviewed_nearer_possible'] is not True):return None
+    status=known['status'];edge=known['nearest_known_edge'];distance=known['distance']
+    if status=='NO_KNOWN_LOCAL_VALID_RAW_OBSTACLE_WITHIN_4ATR':
+        valid=edge is None and distance is None
+    elif status=='OVERLAPPING_KNOWN_LOCAL_OBSTACLE':
+        valid=edge is None and type(distance) in (int,float) and distance==0
+    elif status=='TIED_KNOWN_LOCAL_OBSTACLES':
+        valid=edge is None and _pos(distance)
+    elif status=='NEAREST_KNOWN_LOCAL_VALID_RAW_OBSTACLE_ONLY':
+        valid=_pos(edge) and _pos(distance) and distance==(edge-entry if direction=='long'else entry-edge)
+    else:valid=False
+    return known.copy() if valid else None
+
+def conditional_entry_edge_relation(*, known, plan, strategy, direction):
+    """Compare a current *known subset* raw edge with conditional entry geometry.
+
+    This is a crossing warning, not a forecast: the edge could evolve before
+    any future entry, unreviewed nearer obstacles remain possible, and a
+    directional edge gap is deliberately not converted to a target or RR.
+    """
+    if (not isinstance(known,dict) or known.get('status')!='NEAREST_KNOWN_LOCAL_VALID_RAW_OBSTACLE_ONLY'
+        or known.get('effective_target') is not None or known.get('global_first_obstacle') is not None
+        or known.get('unreviewed_nearer_possible') is not True or not _pos(known.get('nearest_known_edge'))
+        or direction not in ('long','short')):return None
+    edge=known['nearest_known_edge'];stop=plan.get('conditional_model_protection')
+    def relation(price):
+        space=edge-price if direction=='long'else price-edge
+        return 'KNOWN_RAW_EDGE_AHEAD' if space>0 else 'KNOWN_RAW_EDGE_AT_ENTRY'if space==0 else'KNOWN_RAW_EDGE_BEHIND'
+    if strategy=='PA':
+        paths=plan.get('reference_entry_paths')or []
+        if not paths or len({x.get('path')for x in paths})!=len(paths):return None
+        items={}
+        for p in paths:
+            price=p.get('reference_price');r=_risk([price],stop,direction)
+            if (p.get('path')not in ('E5','E6','E7') or p.get('condition')!='FUTURE_LIMIT_TOUCH_AFTER_SIGNAL_CLOSE'
+                or p.get('actual_fill') is not None or r is None or p.get('conditional_risk_distance')!=r[0]):return None
+            items[p['path']]=relation(price)
+        basis='FROZEN_PA_DISCRETE_FUTURE_LIMIT_REFERENCES_ONLY'
+    elif strategy in ('G5','G6'):
+        zone=plan.get('observation_zone')
+        if not isinstance(zone,(tuple,list)) or len(zone)!=2 or not all(_pos(x)for x in zone)or zone[0]>zone[1]:return None
+        r=_risk(zone,stop,direction)
+        if r is None or r!=plan.get('conditional_risk_distance_range'):return None
+        items={'lower_zone_boundary':relation(zone[0]),'upper_zone_boundary':relation(zone[1])}
+        basis='EARLY_G_OBSERVATION_ZONE_BOUNDARIES_NOT_ENTRY_QUOTES'
+    else:return None
+    return {'scope':'CURRENT_KNOWN_RAW_EDGE_VS_CONDITIONAL_GEOMETRY_ONLY','entry_basis':basis,'relations':items,
+            'future_edge_stability':'UNKNOWN','unreviewed_nearer_possible':True,'actual_fill':None,
+            'effective_target':None,'reference_RR':None,'formal_trade_eligible':None,'score_authority':False}
+
 def _seal(out):
     """Seal even explicitly UNKNOWN plans; a digest is not proof of validity."""
     return {**out,'plan_sha256':digest(out)}
@@ -75,9 +134,15 @@ def build(detail):
     ref=detail.get('conditional_reference')or{}
     # This diagnostic is known-only from current exact owner, not a full
     # obstacle scope receipt; it may not be used as a target or score atom.
-    known=ref.get('nearest_known_local_obstacle')or detail.get('nearest_known_local_obstacle')
-    if isinstance(known,dict) and known.get('effective_target')is None and known.get('global_first_obstacle')is None and known.get('unreviewed_nearer_possible')is True:
-        out['known_local_obstacle']=known.copy()
+    nested=ref.get('nearest_known_local_obstacle'); direct=detail.get('nearest_known_local_obstacle')
+    # Do not pick one of two contradictory representations. Nested evidence
+    # must retain the explicit conditional reference scope and close basis.
+    if nested is not None and (ref.get('scope')!='PRIVATE_CURRENT_CONDITIONAL_REFERENCE_ONLY'
+        or ref.get('score_authority') is not False or ref.get('reference_current_close')!=detail.get('reference_current_close')):
+        known=None
+    elif nested is not None and direct is not None and nested!=direct:known=None
+    else:known=nested if nested is not None else direct
+    out['known_local_obstacle']=checked_local_obstacle(known,direction=d,entry=detail.get('reference_current_close'))
     stop=detail.get('conditional_model_protection')
     if strategy=='PA':
         p=_one(atoms,'pa_standard_shape','PA_STANDARD_PATTERN');prot=_one(atoms,'protection_valid','CONDITIONAL_PA_PROTECTION')
@@ -118,4 +183,8 @@ def build(detail):
             out['conditional_model_protection']=stop
             if early:out['conditional_risk_distance_range']=_risk(bounds,stop,d)
         out['reason']='G_EARLY_ZONE_SCENARIO_ONLY_NO_RETEST_OR_FILL'if early else'G_CONFIRMED_MODEL_PROTECTION_ONLY_NEXT_QUOTE_AND_GLOBAL_TARGET_UNKNOWN'
+    relation=conditional_entry_edge_relation(known=out['known_local_obstacle'],plan=out,strategy=strategy,direction=d)
+    # Existing UNKNOWN plans retain their exact prior shape; only verified
+    # conditional comparison receives the optional diagnostic.
+    if relation is not None:out['conditional_entry_edge_relation']=relation
     return _seal(out)
