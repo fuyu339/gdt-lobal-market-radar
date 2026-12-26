@@ -40,11 +40,40 @@ def make_graph(period,atr,raw,complete):
     g['owner_raw_geometry_sha256']=digest([period,atr,raw])
     return g
 
+def _graph_indexes_bound(graph,period,rows):
+    """Check consumed lookup/width metadata agrees with the hashed nodes.
+
+    The graph hash covers nodes+adjacency, not its inverse lookup or flattened
+    overwidth index. Check both without rebuilding per candidate. This is a
+    consistency check, not an independent formal graph/role certificate.
+    """
+    try:
+        by={};wide=set()
+        for nid,node in graph['nodes'].items():
+            if node['timeframe']!=period or node['role'] not in ('support','resistance'):return False
+            members=node['members']
+            if not members or len(members)!=len(set(members)):return False
+            if any(k[0]!=period or k[1] not in rows for k in members):return False
+            bounds=(min(rows[k[1]]['bounds'][0] for k in members),max(rows[k[1]]['bounds'][1] for k in members))
+            if tuple(node['bounds'])!=bounds:return False
+            w=set(node['overwidth_members'])
+            if not w<=set(members):return False
+            wide.update(w)
+            for k in members:
+                key=(k,node['role'])
+                if key in by:return False
+                by[key]=nid
+        expected={((period,k),role)for k in rows for role in ('support','resistance')}
+        return set(by)==expected and by==graph['component_by_member_role'] and wide==set(graph['overwidth_keys'])
+    except (KeyError,TypeError,ValueError,IndexError):
+        return False
+
+
 def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=None):
     out={'scope':'CURRENT_LOCAL_D02_CORRIDOR_NECESSARY_GEOMETRY_ONLY','M5':'LOCKED',
          'raw_geometry_complete':False,'eligible_context_geometry_complete':False,'outside_direct_raw_count':0,'within_or_touching_corridor_raw_count':0,
          'geometry_unknown_count':0,'outside_conservative_component_raw_count':None,'potential_corridor_component_raw_count':None,
-         'selected_component_members':None,'direct_corridor_role_closed':False,'direct_corridor_role_counts_by_method':{},'possible_component_member_reasons_by_method':{},'direct_ineligible_still_possible_fusion_count':None,'outside_direct_still_possible_fusion_count':None,'local_corridor_closed':False,'conditional_local_raw_space_upper_distance':None,
+         'selected_component_members':None,'corridor_fusion_blockers':None,'direct_corridor_role_closed':False,'direct_corridor_role_counts_by_method':{},'possible_component_member_reasons_by_method':{},'direct_ineligible_still_possible_fusion_count':None,'outside_direct_still_possible_fusion_count':None,'local_corridor_closed':False,'conditional_local_raw_space_upper_distance':None,
          'conditional_local_raw_space_to_model_risk_upper':None,'necessary_possible_distance_lower_bound':None,
          'global_first_obstacle':None,'effective_target':None,'reference_RR':None,'net_RR':None,'score_authority':False,
          'formal_exclusions_added':0,'reason':'LOCAL_RAW_GEOMETRY_UNPROVED'}
@@ -73,6 +102,13 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
         status_by_key[k]=reason
         if overlap(*bounds):out['within_or_touching_corridor_raw_count']+=1;direct_by_key[k]=True;direct[m][reason]+=1
         else:out['outside_direct_raw_count']+=1;direct_by_key[k]=False;direct[m]['OUTSIDE_DIRECT_INTERVAL']+=1
+    # Selected known geometry is provided by the independent role handoff.
+    # A matching identity alone does not transport its edge to this inventory.
+    selected_raw=rows_by_key.get(selected_digest)
+    if selected_raw is None or selected_raw['method']!=selected.get('method') or tuple(selected_raw['bounds'])!=tuple(selected['bounds']):
+        return {**out,'reason':'SELECTED_LOCAL_RAW_GEOMETRY_BINDING_UNKNOWN'}
+    if 'role' in selected and (selected['role']!=expected or selected_raw.get('proved_role')!=expected or selected_raw.get('role_state')!='EXACT_CURRENT_VALID_RAW_ROLE'):
+        return {**out,'reason':'SELECTED_LOCAL_RAW_ROLE_BINDING_UNKNOWN'}
     out['direct_corridor_role_counts_by_method']={m:dict(direct[m])for m in METHODS}
     out['direct_corridor_role_closed']=complete and selected_digest in seen and direct_by_key.get(selected_digest)is True and all(status_by_key[k]=='SELECTED_PROVED_LOCAL_RAW'or status_by_key[k].startswith('DIRECT_INELIGIBLE_') for k in rows_by_key if direct_by_key.get(k))
     out['raw_geometry_complete']=complete and legacy_complete
@@ -82,6 +118,8 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
     if graph is None:return out
     if graph.get('owner_raw_geometry_sha256')!=digest([period,atr,raw])or graph.get('decision_graph_sha256')!=_hash({'nodes':graph['nodes'],'adjacency':graph['adjacency']}):
         return {**out,'reason':'LOCAL_D02_GRAPH_SOURCE_OR_CONTENT_MISMATCH'}
+    if not _graph_indexes_bound(graph,period,rows_by_key):
+        return {**out,'reason':'LOCAL_D02_GRAPH_INDEX_OR_COMPONENT_BINDING_UNKNOWN'}
     role='resistance'if direction=='long'else'support'
     key=(period,digest(selected['identity']));nid=graph['component_by_member_role'].get((key,role))
     if nid is None:return {**out,'reason':'SELECTED_LOCAL_RAW_COMPONENT_UNKNOWN'}
@@ -102,6 +140,21 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
 
     distances=[max(0.,v['bounds'][0]-entry)if direction=='long'else max(0.,entry-v['bounds'][1])for v in near.values()]
     out['necessary_possible_distance_lower_bound']=min(distances,default=None)
+    # Nonexclusive reasons: one component may contain a known wrong-role,
+    # terminal or unproved member and also already overlap the entry. Do
+    # not treat raw direct ineligibility as a formal fusion exclusion.
+    selected_members={k[1] for k in component['members']}
+    other_ids=set(near)-{nid}
+    out['corridor_fusion_blockers']={
+        'selected_component_other_member_count':len(selected_members-{selected_digest}),
+        'other_intersecting_component_count':len(other_ids),
+        'other_component_entry_overlap_count':sum(v['bounds'][0]<=entry<=v['bounds'][1] for k,v in near.items() if k in other_ids),
+        'selected_component_overwidth_member_count':len(component['overwidth_members']),
+        'selected_raw_overwidth':key in graph['overwidth_keys'],
+        'impacted_unproved_role_member_count':sum(status_by_key[k] not in ('SELECTED_PROVED_LOCAL_RAW','DIRECT_OTHER_PROVED_OPPOSING') and not status_by_key[k].startswith('DIRECT_INELIGIBLE_') for k in impacted),
+        'impacted_direct_ineligible_member_count':out['direct_ineligible_still_possible_fusion_count'],
+        'actual_fusion_replayed':False,'global_scope_verified':False,
+    }
     # The selected raw is proved current local geometry/role upstream. Only
     # a singleton conservative component and NO other intersecting component
     # can close this *local raw* directional corridor. No actual fusion or
