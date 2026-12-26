@@ -33,6 +33,11 @@ class CorridorTest(unittest.TestCase):
         raw.append({**r('fibonacci','unproved',101.,101.),'role_state':'NO_INDEPENDENT_CURRENT_ROLE_PROOF'})
         z=audit(period='H4',entry=100.,direction='long',atr=2.,raw=raw,coverage=coverage(raw),selected=s)
         self.assertFalse(z['direct_corridor_role_closed']);self.assertEqual(z['direct_corridor_role_counts_by_method']['fibonacci']['NO_INDEPENDENT_CURRENT_ROLE_PROOF'],1)
+    def test_fib_context_never_relabels_legacy_geometry(self):
+        s=r('horizontal','a',103.,103.2);raw=[s];cov=coverage(raw,missing='fibonacci')
+        cov['fibonacci']['fibonacci_context']={'status':'PROVED_ABSENT_FIB_CONTEXT_INELIGIBLE_ONLY','eligible_context_geometry_complete':True,'candidate_only':True,'formal':None,'legacy_geometry_complete':False,'proved_context_ineligible_absent_count':1,'missing_expected_count':1}
+        x=audit(period='D1',entry=100.,direction='long',atr=2.,raw=raw,coverage=cov,selected=s)
+        self.assertFalse(x['raw_geometry_complete']);self.assertTrue(x['eligible_context_geometry_complete']);self.assertTrue(x['local_corridor_closed']);self.assertEqual(x['formal_exclusions_added'],0)
     def test_missing_or_nearer_remains_unknown_and_short_symmetry(self):
         s=r('horizontal','a',96.8,97.);raw=[s,r('density','near',98.5,99.)]
         q=audit(period='D1',entry=100.,direction='short',atr=2.,raw=raw,coverage=coverage(raw),selected=s,stop=102.)

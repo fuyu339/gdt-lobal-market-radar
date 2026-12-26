@@ -1,0 +1,36 @@
+{
+  "M5": "LOCKED",
+  "actual_market_run": "NOT_RUN",
+  "actual_publication": "NOT_RUN",
+  "ast_reversal_equal": true,
+  "files": {
+    "src/research_simplified/hybrid_fib_context_math.py": "6181b1c849ab13528f6fa0fd15a575f774b44b748454f2cbb09aa5883be48dde",
+    "src/research_simplified/hybrid_fibonacci_context.py": "24a8d483effbd530959646e2be1c45227564863b41c33868a20083fa0fc623c2",
+    "src/research_simplified/hybrid_higher_obstacles.py": "fda184f42c89509cf3932ac41debdd995b193e423c4b9c11ab9d69c50faf0fb6",
+    "src/research_simplified/hybrid_obstacle_corridor.py": "35427fd5b3ee2d12dd617f1ba8f75ea800e96cc8ed838076b12e38f02e91c67d",
+    "src/research_simplified/hybrid_seven_obstacle_inventory.py": "1968f46a1f0d75f5386550192472c6aa8738fc3c6d2f8137498cc22aa16e4a27",
+    "tests/test_hybrid_fibonacci_context.py": "79d1a3ad0c0499d18a9a467c4ae1abfb02d80ae75684b1c57432f97812ff2e8a",
+    "tests/test_hybrid_higher_obstacles.py": "275b6812118bc65ac36c975175e1ddbc1ac501a6f94f202875f260e2c3f457ed",
+    "tests/test_hybrid_obstacle_corridor.py": "c7fd3c2133f3399989dad436701f2888e5c4a7137233a4acadf08aa1cb452277",
+    "tests/test_hybrid_public_obstacle_lane.py": "c462cc3cb522dc99f2aa92630d119e2f02a99dd3c66cddaf96105b121e8de797"
+  },
+  "formal_production_modules_unchanged": true,
+  "owner_scan_not_projected": true,
+  "pure_dependency_function_equivalence": [
+    "classify",
+    "disposition",
+    "_groups",
+    "_suffix",
+    "_aggregate",
+    "_period_bounds",
+    "_snapshot_exact",
+    "_role_row",
+    "_stamp",
+    "digest",
+    "independent_geometry_signature"
+  ],
+  "schema": "GDT_PUBLIC_CODE_PROJECTION_V9",
+  "scope": "SYNTHETIC_MATHEMATICS_ONLY",
+  "source_and_receipt_records_included": false,
+  "tests": "6 new/affected synthetic controls; no old full repeat"
+}

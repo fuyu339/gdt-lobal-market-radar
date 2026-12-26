@@ -11,11 +11,13 @@ import pandas as pd
 from .hybrid_math import digest,_stamp,_role_row
 from src.production.structure.calculation import METHODS
 from src.indicators import compute_indicators
-from .hybrid_obstacle_corridor import audit as audit_corridor,make_graph
+from .hybrid_obstacle_corridor import audit as audit_corridor,make_graph,complete_geometry
+from .hybrid_fibonacci_context import audit as audit_fibonacci_context
 
 def _pos(v):return type(v)in(int,float)and isfinite(v)and v>0
 
 def compile_inventory(cache,handoff,*,synthetic):
+    if synthetic is not True:raise ValueError('PUBLIC_SEVEN_OBSTACLE_SYNTHETIC_ONLY')
     from .hybrid_nonhorizontal_roles import ConditionalRole,_project_index,_proof
     from .hybrid_nonhorizontal_candidates import _proof_bound
     f=cache.frame;s=cache.scope;n=len(f);root,oracle,audits=cache.root(n-1);raw=root[0];stats=root[1]
@@ -87,7 +89,8 @@ def compile_inventory(cache,handoff,*,synthetic):
         raw_geometry.append(dict(method=m,identity=k,bounds=[float(z.zone_lower),float(z.zone_upper)],geometry=geometry,role_state=status,proved_role=role))
 
     atr=float(compute_indicators(f).atr20_prev.iloc[-1])
-    complete=all(v['raw_geometry_universe_complete']is True and v['independent_geometry_anchor_count']==v['raw_geometry_count']for v in per.values())
+    per['fibonacci']['fibonacci_context']=audit_fibonacci_context(cache,(root,oracle,audits))
+    complete=complete_geometry(per,eligible_context=True)
     graph=make_graph(s.timeframe,atr,raw_geometry,complete)
     return {'schema':'GDT_PRIVATE_SEVEN_OBSTACLE_INVENTORY_V1','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY',
         'instrument_id':s.instrument_id,'source':s.source_id,'period':s.timeframe,'snapshot_id':digest([s.instrument_id,s.source_id,s.timeframe,s.captured_at,s.frame_digest]),

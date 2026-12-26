@@ -14,6 +14,18 @@ from src.production.structure.fusion_audit import _hash
 
 def _pos(v):return type(v)in(int,float) and isfinite(v) and v>0
 
+def complete_geometry(coverage,*,eligible_context=False):
+    if set(coverage)!=set(METHODS):return False
+    for m,q in coverage.items():
+        if q.get('independent_geometry_anchor_count')!=q.get('raw_geometry_count'):return False
+        if q.get('raw_geometry_universe_complete')is True:continue
+        fc=q.get('fibonacci_context')or{}
+        if not(eligible_context and m=='fibonacci' and fc.get('status')=='PROVED_ABSENT_FIB_CONTEXT_INELIGIBLE_ONLY'
+            and fc.get('eligible_context_geometry_complete')is True and fc.get('candidate_only')is True and fc.get('formal')is None
+            and fc.get('legacy_geometry_complete')is False and fc.get('proved_context_ineligible_absent_count',0)>0
+            and fc.get('proved_context_ineligible_absent_count')==fc.get('missing_expected_count')):return False
+    return True
+
 def make_graph(period,atr,raw,complete):
     """Pure conservative frozen D02 graph; no formal role exclusion."""
     if complete is not True or not _pos(atr):return None
@@ -30,7 +42,7 @@ def make_graph(period,atr,raw,complete):
 
 def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=None):
     out={'scope':'CURRENT_LOCAL_D02_CORRIDOR_NECESSARY_GEOMETRY_ONLY','M5':'LOCKED',
-         'raw_geometry_complete':False,'outside_direct_raw_count':0,'within_or_touching_corridor_raw_count':0,
+         'raw_geometry_complete':False,'eligible_context_geometry_complete':False,'outside_direct_raw_count':0,'within_or_touching_corridor_raw_count':0,
          'geometry_unknown_count':0,'outside_conservative_component_raw_count':None,'potential_corridor_component_raw_count':None,
          'selected_component_members':None,'direct_corridor_role_closed':False,'direct_corridor_role_counts_by_method':{},'possible_component_member_reasons_by_method':{},'direct_ineligible_still_possible_fusion_count':None,'outside_direct_still_possible_fusion_count':None,'local_corridor_closed':False,'conditional_local_raw_space_upper_distance':None,
          'conditional_local_raw_space_to_model_risk_upper':None,'necessary_possible_distance_lower_bound':None,
@@ -41,7 +53,7 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
     if not _pos(edge)or not (edge>entry if direction=='long'else edge<entry)or abs(edge-entry)>4*atr:return out
     lower,upper=min(entry,edge),max(entry,edge)
     def overlap(a,b):return a<=upper and b>=lower
-    complete=set(coverage)==set(METHODS) and all(q.get('raw_geometry_universe_complete')is True and q.get('independent_geometry_anchor_count')==q.get('raw_geometry_count')for q in coverage.values())
+    legacy_complete=complete_geometry(coverage);complete=complete_geometry(coverage,eligible_context=True)
     if len(raw)!=sum(q.get('raw_geometry_count',-1)for q in coverage.values()):complete=False
     seen=set();rows_by_key={};direct=defaultdict(Counter);direct_by_key={};status_by_key={};selected_digest=digest(selected['identity'])
     expected='resistance'if direction=='long'else'support'
@@ -63,7 +75,8 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
         else:out['outside_direct_raw_count']+=1;direct_by_key[k]=False;direct[m]['OUTSIDE_DIRECT_INTERVAL']+=1
     out['direct_corridor_role_counts_by_method']={m:dict(direct[m])for m in METHODS}
     out['direct_corridor_role_closed']=complete and selected_digest in seen and direct_by_key.get(selected_digest)is True and all(status_by_key[k]=='SELECTED_PROVED_LOCAL_RAW'or status_by_key[k].startswith('DIRECT_INELIGIBLE_') for k in rows_by_key if direct_by_key.get(k))
-    out['raw_geometry_complete']=complete
+    out['raw_geometry_complete']=complete and legacy_complete
+    out['eligible_context_geometry_complete']=complete
     if not complete:return {**out,'reason':'INCOMPLETE_SEVEN_METHOD_GEOMETRY_OUTSIDE_DIRECT_COORDINATES_ONLY_NO_FUSION_EXCLUSION'}
     if graph is None:graph=make_graph(period,atr,raw,complete)
     if graph is None:return out
