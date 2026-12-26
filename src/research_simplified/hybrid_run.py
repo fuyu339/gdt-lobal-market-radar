@@ -3,7 +3,7 @@
 The registered current source reader is the only price-computation route.
 A full automatic collect-to-report and publication dispatcher is not registered.
 """
-from datetime import datetime,timezone,time
+from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 import argparse,json
 from src.collectors import hybrid_twelve_owner as owner
@@ -34,14 +34,16 @@ def current(runtime,asset,period):
 
 
 def scheduled_check(*,now=None):
+    # Same Adelaide gate on Mac and Linux; no price access or live dispatch.
+    from .hybrid_daily_gate import plan
     stamp=datetime.now(timezone.utc) if now is None else now
-    if stamp.tzinfo is None:raise ValueError('SCHEDULE_CLOCK_REQUIRED')
+    receipt=plan(stamp)
     local=stamp.astimezone(ADELAIDE)
-    # No catch-up as a different report date, and never before target window.
-    return {'adelaide_now':local.isoformat(),'target':'08:30 Australia/Adelaide',
-            'in_target_window':time(8,30)<=local.time()<time(10,30),
+    return receipt | {'adelaide_now':local.isoformat(),
+            'target':'08:30 Australia/Adelaide',
+            'in_target_window':receipt['state']=='DUE_CANONICAL_STATE_UNKNOWN',
             'status':'BLOCKED_FULL_DAILY_DISPATCHER_NOT_REGISTERED',
-            'actual_0830':'NOT_RUN','requests':0,'credential_accesses':0,'M5':'LOCKED',
+            'actual_0830':'NOT_RUN',
             'publication':'BLOCKED_PRIVATE_ONLY'}
 
 

@@ -1,0 +1,34 @@
+name: Hybrid daily offline readiness (no deployment)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hybrid-daily-readiness
+  cancel-in-progress: false
+jobs:
+  readiness:
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Anonymous exact public code checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source fetch https://github.com/fuyu339/gdt-lobal-market-radar.git "$GITHUB_SHA"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Offline daily gate checks (no credentials, market requests or deploy)
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_hybrid_daily_gate.py'
+          set +e
+          python3 -m src.research_simplified.hybrid_daily_gate check
+          rc=$?
+          set -e
+          test "$rc" = 3
+          echo 'READINESS_CHECK_ONLY; actual daily market runtime and publication NOT_RUN'
