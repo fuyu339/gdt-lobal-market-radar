@@ -17,6 +17,27 @@ PLAN_REASONS=frozenset((
  'G_CONFIRMED_MODEL_PROTECTION_ONLY_NEXT_QUOTE_AND_GLOBAL_TARGET_UNKNOWN',
 ))
 STRATEGIES=('PA','G1','G2','G3','G4','G5','G6')
+CORRIDOR_REASONS=frozenset((
+    'LOCAL_RAW_GEOMETRY_UNPROVED',
+    'SELECTED_LOCAL_RAW_GEOMETRY_BINDING_UNKNOWN',
+    'SELECTED_LOCAL_RAW_ROLE_BINDING_UNKNOWN',
+    'INCOMPLETE_SEVEN_METHOD_GEOMETRY_OUTSIDE_DIRECT_COORDINATES_ONLY_NO_FUSION_EXCLUSION',
+    'LOCAL_D02_GRAPH_SOURCE_OR_CONTENT_MISMATCH',
+    'LOCAL_D02_GRAPH_INDEX_OR_COMPONENT_BINDING_UNKNOWN',
+    'SELECTED_LOCAL_RAW_COMPONENT_UNKNOWN',
+    'LOCAL_D02_COMPONENT_MEMBER_IDENTITY_MISMATCH',
+    'POSSIBLE_NEARER_TIE_OR_FUSION_COMPONENT_INFLUENCE_RETAINS_UNKNOWN',
+    'LOCAL_RAW_CORRIDOR_CLOSED_IF_SELECTED_RAW_RETAINED_GLOBAL_FUSION_ROLE_AND_TARGET_UNKNOWN',
+))
+FUSION_COUNTS=(
+    'selected_component_other_member_count',
+    'other_intersecting_component_count',
+    'other_component_entry_overlap_count',
+    'selected_component_overwidth_member_count',
+    'impacted_unproved_role_member_count',
+    'impacted_direct_ineligible_member_count',
+)
+
 def _pos(x):return type(x) in (int,float) and isfinite(x) and x>0
 def _range(x):return isinstance(x,(list,tuple))and len(x)==2 and all(_pos(v)for v in x) and x[0]<=x[1]
 def _bound(obj,d):
@@ -60,15 +81,66 @@ def classify(d):
         else:result['higher_obstacle']='NO_KNOWN_HIGHER_EDGE_NOT_NO_OBSTACLE'
     return result
 
+def _corridor_detail(d):
+    # Safe summaries preserve missing vs malformed evidence; a local raw
+    # geometry closure is not an independently replayed fusion or target.
+    q=d.get('seven_obstacle_diagnostic')
+    if not (_bound(q,d) and q.get('scope')=='CURRENT_SEVEN_METHOD_KNOWN_LOCAL_GEOMETRY_ONLY'
+            and q.get('global_first_obstacle') is None and q.get('unknown_nearer_possible') is True
+            and all(q.get(x) is None for x in ('effective_target','reference_RR','net_RR'))):
+        return 'NO_BOUND_LOCAL_DIAGNOSTIC',None
+    c=q.get('local_corridor')
+    if not isinstance(c,dict):return 'CORRIDOR_NOT_REQUESTED_OR_UNAVAILABLE',None
+    if (c.get('scope')!='CURRENT_LOCAL_D02_CORRIDOR_NECESSARY_GEOMETRY_ONLY'
+        or c.get('M5')!='LOCKED' or c.get('score_authority') is not False
+        or type(c.get('formal_exclusions_added')) is not int or c['formal_exclusions_added']!=0
+        or any(c.get(x) is not None for x in ('global_first_obstacle','effective_target','reference_RR','net_RR'))
+        or not _pos(q.get('known_local_nearest_edge'))):
+        return 'CORRIDOR_SCOPE_OR_AUTHORITY_UNBOUND',None
+    reason=c.get('reason')
+    if reason not in CORRIDOR_REASONS:return 'CORRIDOR_REASON_UNKNOWN',None
+    b=c.get('corridor_fusion_blockers')
+    if b is None:return reason,None
+    closed='LOCAL_RAW_CORRIDOR_CLOSED_IF_SELECTED_RAW_RETAINED_GLOBAL_FUSION_ROLE_AND_TARGET_UNKNOWN'
+    unresolved='POSSIBLE_NEARER_TIE_OR_FUSION_COMPONENT_INFLUENCE_RETAINS_UNKNOWN'
+    if (reason not in (closed,unresolved) or not isinstance(b,dict)
+        or set(b)!=set(FUSION_COUNTS)|{'selected_raw_overwidth','actual_fusion_replayed','global_scope_verified'}
+        or any(type(b[k]) is not int or b[k]<0 for k in FUSION_COUNTS)
+        or type(b['selected_raw_overwidth']) is not bool
+        or b['actual_fusion_replayed'] is not False or b['global_scope_verified'] is not False
+        or b['other_component_entry_overlap_count']>b['other_intersecting_component_count']
+        or c.get('selected_component_members')!=b['selected_component_other_member_count']+1
+        or b['selected_component_overwidth_member_count']>b['selected_component_other_member_count']+1
+        or (b['selected_raw_overwidth'] and b['selected_component_overwidth_member_count']==0)):
+        return 'CORRIDOR_FUSION_BLOCKER_METADATA_UNBOUND',None
+    local_closed=(b['selected_component_other_member_count']==0
+                  and b['other_intersecting_component_count']==0 and not b['selected_raw_overwidth'])
+    if c.get('local_corridor_closed') is not local_closed or (reason==closed)!=local_closed:
+        return 'CORRIDOR_FUSION_BLOCKER_METADATA_UNBOUND',None
+    return reason,b
+
 def summarize(details):
     by={}
     for d in details:
         k=d.get('strategy')
         if k not in STRATEGIES:raise ValueError('LAYOUT_DIAGNOSTIC_STRATEGY')
         row=by.setdefault(k,{'candidate_count':0,'layout':Counter(),'protection':Counter(),'global_target':Counter(),
-                             'local_obstacle':Counter(),'higher_obstacle':Counter(),'reason':Counter(),'higher_scope':Counter()})
+                             'local_obstacle':Counter(),'higher_obstacle':Counter(),'reason':Counter(),'higher_scope':Counter(),'corridor_reason':Counter(),'corridor_blocker_coverage':Counter(),
+                             'corridor_blocker_candidate_counts':Counter(),'corridor_blocker_member_occurrences':Counter()})
         row['candidate_count']+=1
         for name,reason in classify(d).items():row[name][reason]+=1
+        reason,blockers=_corridor_detail(d)
+        row['corridor_reason'][reason]+=1
+        if blockers is None:
+            row['corridor_blocker_coverage']['NOT_BOUND_OR_NOT_COMPUTED']+=1
+        else:
+            row['corridor_blocker_coverage']['BOUND_LOCAL_GEOMETRY_DIAGNOSTIC_ONLY']+=1
+            for field in FUSION_COUNTS+('selected_raw_overwidth',):
+                row['corridor_blocker_candidate_counts'][field]+=int(blockers[field]>0)
+            # Nonexclusive observations, not independent component counts;
+            # repeated candidates may share one obstacle component.
+            for field in FUSION_COUNTS:
+                row['corridor_blocker_member_occurrences'][field]+=blockers[field]
         h=d.get('higher_obstacle_diagnostic')
         expected=('W1','MN') if d.get('execution_period')=='D1' else ('D1','W1','MN') if d.get('execution_period')=='H4' else ()
         for p in expected:
