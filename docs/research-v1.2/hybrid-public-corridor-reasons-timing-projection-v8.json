@@ -1,0 +1,38 @@
+{
+  "M5": "LOCKED",
+  "actual_market_run": "NOT_RUN",
+  "actual_publication": "NOT_RUN",
+  "baseline_commit": "4e97b840499309e81ae14635242f8f2daf9dcb04",
+  "files": {
+    ".github/workflows/hybrid-daily-preview.yml": {
+      "sha256": "e9a65435283c5236c8b0fe322b8ef8a742bd8c3e8a541b23f380af3497fea34f"
+    },
+    "deploy/cloud/DAILY-READINESS.zh-CN.md": {
+      "sha256": "d5b7a89b564531ea800e4fb8619e33485159a2ee33565940fb618f2f409113cd"
+    },
+    "src/research_simplified/hybrid_obstacle_corridor.py": {
+      "sha256": "3c4b08d83ed4f21b23759cf35de4bc05489f6ab5f165b94efe9f6af9979efafa"
+    },
+    "src/research_simplified/hybrid_schedule_audit.py": {
+      "sha256": "c5f96feb388b9d01176cdd7ca3fec6dce921d08b73b7f78e5b4c8a95177d21f6"
+    },
+    "src/research_simplified/hybrid_seven_obstacle_inventory.py": {
+      "sha256": "ddc8f072b7814057cab197cdd5b523775521e9ebc404cef944be35e4c30137dd"
+    },
+    "tests/test_hybrid_obstacle_corridor.py": {
+      "sha256": "e39d7ab6cfee32384191a9ecf3701b8b70f3c78290434b9bb4d288aab08aa7f9"
+    },
+    "tests/test_hybrid_schedule_audit.py": {
+      "sha256": "c67457baa9e56252b862cac001569e01ee233c79249d45749103af82d6c10de9"
+    }
+  },
+  "formal_production_modules_unchanged": true,
+  "private_runtime_artifacts_included": false,
+  "projection": "Corridor and inventory pure generic code; corridor imports isolated exact AST graph projection; public seven/thirty-day timing validator has no real verifier.",
+  "schema": "GDT_PUBLIC_CODE_PROJECTION_V8",
+  "scope": "PUBLIC_CODE_ONLY_CANDIDATE_SYNTHETIC_VALIDATION",
+  "tests": [
+    "daily timing audit synthetic fixture 2/2 plus actual no-I/O CLI exit 3",
+    "new corridor direct-ineligible/fusion synthetic fixture 1/1"
+  ]
+}

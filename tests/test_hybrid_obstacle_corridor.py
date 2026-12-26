@@ -18,6 +18,21 @@ class CorridorTest(unittest.TestCase):
         self.assertEqual(z['outside_direct_raw_count'],1);self.assertEqual(z['outside_conservative_component_raw_count'],0);self.assertFalse(z['local_corridor_closed']);self.assertIsNone(z['conditional_local_raw_space_upper_distance'])
         wrong=make_graph('D1',2.,[s],True);x=audit(period='D1',entry=100.,direction='long',atr=2.,raw=raw,coverage=coverage(raw),selected=s,graph=wrong)
         self.assertEqual(x['reason'],'LOCAL_D02_GRAPH_SOURCE_OR_CONTENT_MISMATCH')
+    def test_terminal_direct_ineligible_kept_for_fusion(self):
+        s={**r('horizontal','selected',103.,103.2),'role_state':'EXACT_CURRENT_VALID_RAW_ROLE','proved_role':'resistance'}
+        terminal={**r('horizontal','terminal',102.8,102.9),'role_state':'EXACT_CURRENT_TERMINAL_EXPIRED'}
+        lowstar={**r('horizontal','lowstar',103.4,103.5),'role_state':'EXACT_CURRENT_VALID_ROLE_BELOW_STAR_GATE','proved_role':'resistance'}
+        aux={**r('density','aux',105.5,105.6),'role_state':'RAW_ROLE_UNKNOWN_AUXILIARY_NOT_INDEPENDENT_OBSTACLE'}
+        raw=[s,terminal,lowstar,aux]
+        z=audit(period='H4',entry=100.,direction='long',atr=2.,raw=raw,coverage=coverage(raw),selected=s)
+        self.assertTrue(z['direct_corridor_role_closed']);self.assertFalse(z['local_corridor_closed'])
+        self.assertEqual(z['direct_corridor_role_counts_by_method']['horizontal']['DIRECT_INELIGIBLE_TERMINAL'],1)
+        self.assertEqual(z['possible_component_member_reasons_by_method']['horizontal']['DIRECT_INELIGIBLE_BELOW_STAR'],1)
+        self.assertGreaterEqual(z['direct_ineligible_still_possible_fusion_count'],2)
+        self.assertEqual(z['formal_exclusions_added'],0);self.assertIsNone(z['reference_RR'])
+        raw.append({**r('fibonacci','unproved',101.,101.),'role_state':'NO_INDEPENDENT_CURRENT_ROLE_PROOF'})
+        z=audit(period='H4',entry=100.,direction='long',atr=2.,raw=raw,coverage=coverage(raw),selected=s)
+        self.assertFalse(z['direct_corridor_role_closed']);self.assertEqual(z['direct_corridor_role_counts_by_method']['fibonacci']['NO_INDEPENDENT_CURRENT_ROLE_PROOF'],1)
     def test_missing_or_nearer_remains_unknown_and_short_symmetry(self):
         s=r('horizontal','a',96.8,97.);raw=[s,r('density','near',98.5,99.)]
         q=audit(period='D1',entry=100.,direction='short',atr=2.,raw=raw,coverage=coverage(raw),selected=s,stop=102.)

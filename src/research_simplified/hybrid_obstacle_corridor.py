@@ -6,6 +6,7 @@ Missing geometry, ambiguous identities, role hypotheses and global scope all
 remain explicit. No actual target, RR or score.
 """
 from math import isfinite
+from collections import Counter,defaultdict
 from .hybrid_math import digest
 from src.production.structure.calculation import METHODS
 from .hybrid_corridor_graph_projection import build_decision_influence_graph
@@ -31,7 +32,7 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
     out={'scope':'CURRENT_LOCAL_D02_CORRIDOR_NECESSARY_GEOMETRY_ONLY','M5':'LOCKED',
          'raw_geometry_complete':False,'outside_direct_raw_count':0,'within_or_touching_corridor_raw_count':0,
          'geometry_unknown_count':0,'outside_conservative_component_raw_count':None,'potential_corridor_component_raw_count':None,
-         'selected_component_members':None,'local_corridor_closed':False,'conditional_local_raw_space_upper_distance':None,
+         'selected_component_members':None,'direct_corridor_role_closed':False,'direct_corridor_role_counts_by_method':{},'possible_component_member_reasons_by_method':{},'direct_ineligible_still_possible_fusion_count':None,'outside_direct_still_possible_fusion_count':None,'local_corridor_closed':False,'conditional_local_raw_space_upper_distance':None,
          'conditional_local_raw_space_to_model_risk_upper':None,'necessary_possible_distance_lower_bound':None,
          'global_first_obstacle':None,'effective_target':None,'reference_RR':None,'net_RR':None,'score_authority':False,
          'formal_exclusions_added':0,'reason':'LOCAL_RAW_GEOMETRY_UNPROVED'}
@@ -42,14 +43,26 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
     def overlap(a,b):return a<=upper and b>=lower
     complete=set(coverage)==set(METHODS) and all(q.get('raw_geometry_universe_complete')is True and q.get('independent_geometry_anchor_count')==q.get('raw_geometry_count')for q in coverage.values())
     if len(raw)!=sum(q.get('raw_geometry_count',-1)for q in coverage.values()):complete=False
-    seen=set()
+    seen=set();rows_by_key={};direct=defaultdict(Counter);direct_by_key={};status_by_key={};selected_digest=digest(selected['identity'])
+    expected='resistance'if direction=='long'else'support'
     for r in raw:
-        k=digest(r['identity']);bounds=r.get('bounds',[])
+        k=digest(r['identity']);bounds=r.get('bounds',[]);m=r.get('method','UNKNOWN')
         if k in seen or r.get('geometry')is not True or len(bounds)!=2 or not all(_pos(x)for x in bounds)or bounds[0]>bounds[1]:
-            out['geometry_unknown_count']+=1;complete=False
-        elif overlap(*bounds):out['within_or_touching_corridor_raw_count']+=1
-        else:out['outside_direct_raw_count']+=1
-        seen.add(k)
+            out['geometry_unknown_count']+=1;complete=False;direct[m]['UNKNOWN_GEOMETRY_OR_IDENTITY']+=1
+            continue
+        seen.add(k);rows_by_key[k]=r
+        state=r.get('role_state','UNKNOWN_RAW_ROLE')
+        if k==selected_digest:reason='SELECTED_PROVED_LOCAL_RAW'
+        elif state.startswith('EXACT_CURRENT_TERMINAL_'):reason='DIRECT_INELIGIBLE_TERMINAL'
+        elif state=='EXACT_CURRENT_VALID_ROLE_BELOW_STAR_GATE':reason='DIRECT_INELIGIBLE_BELOW_STAR'
+        elif state=='EXACT_CURRENT_VALID_RAW_ROLE'and r.get('proved_role') in ('support','resistance'):
+            reason='DIRECT_OTHER_PROVED_OPPOSING'if r['proved_role']==expected else'DIRECT_INELIGIBLE_OPPOSITE_ROLE'
+        else:reason=state if state in ('RAW_ROLE_UNKNOWN_AUXILIARY_NOT_INDEPENDENT_OBSTACLE','UNKNOWN_CURRENT_DYNAMIC_ROLE_OR_PROJECTION','NO_INDEPENDENT_CURRENT_ROLE_PROOF')else'UNKNOWN_RAW_ROLE'
+        status_by_key[k]=reason
+        if overlap(*bounds):out['within_or_touching_corridor_raw_count']+=1;direct_by_key[k]=True;direct[m][reason]+=1
+        else:out['outside_direct_raw_count']+=1;direct_by_key[k]=False;direct[m]['OUTSIDE_DIRECT_INTERVAL']+=1
+    out['direct_corridor_role_counts_by_method']={m:dict(direct[m])for m in METHODS}
+    out['direct_corridor_role_closed']=complete and selected_digest in seen and direct_by_key.get(selected_digest)is True and all(status_by_key[k]=='SELECTED_PROVED_LOCAL_RAW'or status_by_key[k].startswith('DIRECT_INELIGIBLE_') for k in rows_by_key if direct_by_key.get(k))
     out['raw_geometry_complete']=complete
     if not complete:return {**out,'reason':'INCOMPLETE_SEVEN_METHOD_GEOMETRY_OUTSIDE_DIRECT_COORDINATES_ONLY_NO_FUSION_EXCLUSION'}
     if graph is None:graph=make_graph(period,atr,raw,complete)
@@ -64,6 +77,16 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
     out['outside_conservative_component_raw_count']=len({k for i,v in nodes.items()if i not in near for k in v['members']})
     out['potential_corridor_component_raw_count']=len({k for v in near.values()for k in v['members']})
     component=nodes[nid];out['selected_component_members']=len(component['members'])
+    impacted={k[1]for v in near.values()for k in v['members']}
+    if not impacted<=set(rows_by_key):return {**out,'reason':'LOCAL_D02_COMPONENT_MEMBER_IDENTITY_MISMATCH'}
+    by_method=defaultdict(Counter)
+    for k in impacted:
+        r=rows_by_key[k];by_method[r['method']][status_by_key[k]]+=1
+        if not direct_by_key[k]:by_method[r['method']]['OUTSIDE_DIRECT_BUT_POSSIBLE_FUSION']+=1
+    out['possible_component_member_reasons_by_method']={m:dict(by_method[m])for m in METHODS}
+    out['direct_ineligible_still_possible_fusion_count']=sum(status_by_key[k].startswith('DIRECT_INELIGIBLE_')for k in impacted)
+    out['outside_direct_still_possible_fusion_count']=sum(not direct_by_key[k]for k in impacted)
+
     distances=[max(0.,v['bounds'][0]-entry)if direction=='long'else max(0.,entry-v['bounds'][1])for v in near.values()]
     out['necessary_possible_distance_lower_bound']=min(distances,default=None)
     # The selected raw is proved current local geometry/role upstream. Only
