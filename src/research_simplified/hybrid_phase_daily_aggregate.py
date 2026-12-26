@@ -29,9 +29,9 @@ def _report_clock(value):
     return stamp.astimezone(timezone.utc)
 
 
-def aggregate_verified(sources,*,now,synthetic=False,fixture_roster=None):
+def aggregate_verified(sources,*,now,synthetic=False,fixture_roster=None,_selected_projection=False):
     """Merge distinct actual verified scopes; never recalculate scores."""
-    _require(isinstance(now,datetime) and now.tzinfo is not None and now.utcoffset() is not None and len(sources)>=2,'DAILY_AGGREGATE_MULTIPLE_SOURCES_REQUIRED')
+    _require(isinstance(now,datetime) and now.tzinfo is not None and now.utcoffset() is not None and len(sources)>=(1 if _selected_projection else 2),'DAILY_AGGREGATE_MULTIPLE_SOURCES_REQUIRED')
     day=now.astimezone(ADELAIDE).date()
     lane='SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT'
     coverage={};events=[];ids=set();source_proofs=[];report_ids=set()
@@ -98,3 +98,102 @@ def aggregate_verified(sources,*,now,synthetic=False,fixture_roster=None):
 
 
 # Public code projection: no reviewed source ingestion or actual deployment entry.
+
+
+def _scope_clocks(c,report_clock):
+    """The capture and observed nominal bar label are independent clocks."""
+    observed=_report_clock(c['last_market_label'])
+    acquired=_report_clock(c['actual_capture_at'])
+    period=c['period']
+    _require(period in ('D1','H4'),'DAILY_SCOPE_SELECTION_NATIVE_PERIOD')
+    minimum=timedelta(days=1) if period=='D1' else timedelta(hours=4)
+    _require(observed+minimum<=acquired<=report_clock,
+              'DAILY_SCOPE_SELECTION_CAUSAL_CAPTURE')
+    return observed,acquired
+
+
+def aggregate_selected_verified(sources,*,now,synthetic=False,fixture_roster=None):
+    """Explicit one-report-per-scope selection; no greedy score choice.
+
+    Inputs are fully receipt-verified, same-day/model source reports, each
+    accompanied by the exact selected scope list. Every computed scope in
+    every input is either selected once or explicitly superseded by a
+    source with *strictly newer* observed bar AND actual capture clocks.
+    Equal, crossed, or unknown clocks fail closed. No row scores participate
+    in source selection. Exclusion counts are audit metadata only.
+    """
+    _require(isinstance(now,datetime) and now.tzinfo is not None and now.utcoffset() is not None
+        and len(sources)>=2,'DAILY_SCOPE_SELECTION_MULTIPLE_SOURCES')
+    day=now.astimezone(ADELAIDE).date();model=[v12.VERSION,v12.DEFINITION_SHA256]
+    lane='SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT'
+    parsed=[];union=set();chosen={};ids=set();receipts=set()
+    for meta,rows,approved in sources:
+        clock=_report_clock(meta['report_clock_utc'])
+        _require(meta['lane']==lane and meta['M5']=='LOCKED'
+            and meta['publication']=='BLOCKED_PRIVATE_ONLY' and meta['model_definition']==model
+            and clock<=now and clock.astimezone(ADELAIDE).date()==day
+            and meta['report_id'] not in ids and meta['receipt_sha256'] not in receipts,
+            'DAILY_SCOPE_SELECTION_MODEL_DATE_SCOPE')
+        ids.add(meta['report_id']);receipts.add(meta['receipt_sha256'])
+        encl=[(c['instrument_id'],c['period'])for c in meta['coverage']
+              if 'COMPUTED' in c['strategy_status'].values()]
+        actual={(c['instrument_id'],c['period']):c for c in meta['coverage']
+                if 'COMPUTED' in c['strategy_status'].values()}
+        allow=[tuple(x)for x in approved]
+        _require(bool(actual) and len(encl)==len(actual) and len(allow)==len(set(allow))
+            and set(allow)<=set(actual) and not(set(allow)&set(chosen)),
+            'DAILY_SCOPE_SELECTION_EXPLICIT_SCOPE')
+        clocks={k:_scope_clocks(c,clock)for k,c in actual.items()}
+        rowids=set();bykey=defaultdict(list)
+        for e in rows:
+            k=(e['asset'],e['period']);eid=(e['asset'],e['candidate_id'])
+            _require(k in actual and eid not in rowids and e['cross_capture_identity']=='UNKNOWN_NOT_LINKED'
+                and actual[k]['strategy_status'][e['strategy']]=='COMPUTED'
+                and e['actual_capture_at']==actual[k]['actual_capture_at']
+                and e['last_market_label']==actual[k]['last_market_label'],
+                'DAILY_SCOPE_SELECTION_EVENT_BINDING')
+            rowids.add(eid);bykey[k].append(e)
+        _require(len(rows)==meta['event_count'],'DAILY_SCOPE_SELECTION_EVENT_COUNT')
+        item={'meta':meta,'rows':rows,'actual':actual,'allow':set(allow),'clocks':clocks,'bykey':bykey}
+        parsed.append(item);union|=set(actual)
+        for k in allow:chosen[k]=item
+    _require(set(chosen)==union,'DAILY_SCOPE_SELECTION_UNREPLACED_SCOPE')
+    projected=[];audit=[]
+    for item in parsed:
+        meta=item['meta'];approved=item['allow'];audit_rows=[]
+        for k,cov in sorted(item['actual'].items()):
+            observed,acquired=item['clocks'][k];other=chosen[k]
+            events=item['bykey'][k]
+            record={'scope':list(k),'market_cutoff_utc':observed.isoformat(),
+                'actual_acquisition_utc':acquired.isoformat(),'candidate_count':len(events),
+                'model_eligible_candidate_count':sum(x['scores']['new'] is not None and x['scores']['new']['eligible'] for x in events)}
+            if k in approved:
+                record['status']='SELECTED_EXPLICITLY'
+            else:
+                newer,nacquired=other['clocks'][k]
+                _require(newer>observed and nacquired>acquired,
+                          'DAILY_SCOPE_SELECTION_NOT_STRICTLY_NEWER_BOTH_CLOCKS')
+                record.update(status='EXCLUDED_SUPERSEDED_BY_STRICTLY_NEWER_MARKET_AND_CAPTURE_CLOCKS',
+                    selected_report_id=other['meta']['report_id'],
+                    selected_receipt_sha256=other['meta']['receipt_sha256'],
+                    selected_market_cutoff_utc=newer.isoformat(),selected_actual_acquisition_utc=nacquired.isoformat())
+            audit_rows.append(record)
+        audit.append({'report_id':meta['report_id'],'receipt_sha256':meta['receipt_sha256'],
+                      'generated_at_utc':_report_clock(meta['report_clock_utc']).isoformat(),
+                      'explicit_selected_scopes':[list(k)for k in sorted(approved)],
+                      'scope_decisions':audit_rows})
+        if approved:
+            # No rescoring; projected rows are exact subsets of receipt-
+            # verified report content, selection independently established.
+            selected={**meta,'coverage':[r for k,r in item['actual'].items()if k in approved]}
+            selected_rows=[e for e in item['rows']if (e['asset'],e['period'])in approved]
+            projected.append((selected,selected_rows,sorted(approved)))
+    result=aggregate_verified(projected,now=now,_selected_projection=True,synthetic=synthetic,fixture_roster=fixture_roster)
+    result['scope_selection']={'schema':'GDT_PHASE_EXPLICIT_SCOPE_SELECTION_V1',
+        'policy':'EXPLICIT_SELECTION_STRICT_BOTH_CLOCKS_SUPERSESSION_NO_SCORE_SELECTION',
+        'original_verified_report_count':len(parsed),'selected_scope_count':len(chosen),
+        'excluded_scope_count':sum(len(x['actual'])-len(x['allow'])for x in parsed),
+        'excluded_candidate_count':sum(v['candidate_count'] for r in audit for v in r['scope_decisions']
+                                       if v['status']!='SELECTED_EXPLICITLY'),
+        'reports':audit,'score_recalculations':0,'source_market_reads':0}
+    return result

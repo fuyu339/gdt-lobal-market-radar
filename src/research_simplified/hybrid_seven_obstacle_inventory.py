@@ -11,6 +11,7 @@ import pandas as pd
 from .hybrid_math import digest,_stamp,_role_row
 from src.production.structure.calculation import METHODS
 from src.indicators import compute_indicators
+from .hybrid_obstacle_corridor import audit as audit_corridor,make_graph
 
 def _pos(v):return type(v)in(int,float)and isfinite(v)and v>0
 
@@ -70,9 +71,13 @@ def compile_inventory(cache,handoff,*,synthetic):
             'remaining_raw_role_or_identity_unknown_count':max(0,len(subset)-proved_n-terminal),
             'scope':('CURRENT_LOCAL_HORIZONTAL_VALID_ONLY'if m=='horizontal'else'CURRENT_H4_CONDITIONAL_DYNAMIC_PROJECTION_ONLY'if m in ('trendline','channel')and s.timeframe=='H4'else'CURRENT_H4_AUXILIARY_NOT_EFFECTIVE_OBSTACLE'if m in ('density','impulse_origin')and s.timeframe=='H4'else'ROLE_OR_FINER_SOURCE_UNPROVED'),
             'formal_fused_membership_verified':False}
+    raw_geometry=[dict(method=r['method'],identity=key(r['method'],r['zone'].zone_id,r['zone'].zone_version,[_stamp(x)for x in r['zone'].anchor_dates]),bounds=[float(r['zone'].zone_lower),float(r['zone'].zone_upper)],geometry=r['geometry']is True and r['anchor']is True)for r in raw]
+    atr=float(compute_indicators(f).atr20_prev.iloc[-1])
+    complete=all(v['raw_geometry_universe_complete']is True and v['independent_geometry_anchor_count']==v['raw_geometry_count']for v in per.values())
+    graph=make_graph(s.timeframe,atr,raw_geometry,complete)
     return {'schema':'GDT_PRIVATE_SEVEN_OBSTACLE_INVENTORY_V1','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY',
         'instrument_id':s.instrument_id,'source':s.source_id,'period':s.timeframe,'snapshot_id':digest([s.instrument_id,s.source_id,s.timeframe,s.captured_at,s.frame_digest]),
-        'source_frame_sha256':s.frame_digest,'current_previous_ATR20':float(compute_indicators(f).atr20_prev.iloc[-1]),'current_market_label':_stamp(f.index[-1]),'per_method':per,'reasons':dict(reasons),'known_geometry':known,
+        'source_frame_sha256':s.frame_digest,'current_previous_ATR20':atr,'raw_geometry_in_memory':raw_geometry,'conservative_graph_in_memory':graph,'current_market_label':_stamp(f.index[-1]),'per_method':per,'reasons':dict(reasons),'known_geometry':known,
         'actual_global_first_obstacle_verified':False,'effective_target':None,'formal':None,'score_authority':False}
 
 def diagnose(detail,inv):
@@ -91,14 +96,17 @@ def diagnose(detail,inv):
         lo,hi=r['bounds']
         if hi<entry if d=='long'else lo>entry:continue
         edge=lo if d=='long'else hi;distance=max(0.,edge-entry if d=='long'else entry-edge)
-        if distance<=4*atr:eligible.append((distance,edge,r['method']))
+        if distance<=4*atr:eligible.append((distance,edge,r['method'],r))
     if not eligible:return {**out,'reason':'NO_KNOWN_LOCAL_OPPOSING_GEOMETRY_WITHIN_4ATR'}
     closest=min(x[0]for x in eligible);rows=[x for x in eligible if x[0]==closest]
     if closest==0 or len(rows)!=1:return {**out,'reason':'KNOWN_LOCAL_GEOMETRY_OVERLAPPING_OR_TIED'}
-    distance,edge,m=rows[0]
+    distance,edge,m,selected=rows[0]
     out.update(known_local_nearest_edge=edge,known_local_distance=distance,known_local_method=m,reason='NEAREST_KNOWN_RAW_LOCAL_GEOMETRY_NOT_EFFECTIVE_FIRST_OBSTACLE')
     stop=detail.get('conditional_model_protection')
     # Raw boundary / model risk at observed composite close. This is not a
     # buffered target, RR or a fill claim; other closer unknowns may exist.
     if _pos(stop)and (stop<entry if d=='long'else stop>entry):out['local_geometric_space_to_risk']=distance/abs(entry-stop)
+    if 'raw_geometry_in_memory'in inv:
+        out['local_corridor']=audit_corridor(period=inv['period'],entry=entry,direction=d,atr=atr,raw=inv['raw_geometry_in_memory'],
+            coverage=inv['per_method'],selected=selected,graph=inv['conservative_graph_in_memory'],stop=stop)
     return out
