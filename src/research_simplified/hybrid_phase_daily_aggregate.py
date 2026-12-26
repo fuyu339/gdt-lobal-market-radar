@@ -17,18 +17,31 @@ def _require(v,msg):
     if not v:raise PermissionError(msg)
 
 
+def _report_clock(value):
+    """Archive ABI uses normalized ISO text; reject naive/unknown clocks."""
+    if type(value) is str:
+        try:stamp=datetime.fromisoformat(value)
+        except ValueError:raise PermissionError('DAILY_AGGREGATE_REPORT_CLOCK') from None
+    elif isinstance(value,datetime):stamp=value
+    else:raise PermissionError('DAILY_AGGREGATE_REPORT_CLOCK')
+    _require(stamp.tzinfo is not None and stamp.utcoffset() is not None,
+              'DAILY_AGGREGATE_REPORT_CLOCK')
+    return stamp.astimezone(timezone.utc)
+
+
 def aggregate_verified(sources,*,now,synthetic=False,fixture_roster=None):
     """Merge distinct actual verified scopes; never recalculate scores."""
-    _require(now.tzinfo is not None and len(sources)>=2,'DAILY_AGGREGATE_MULTIPLE_SOURCES_REQUIRED')
+    _require(isinstance(now,datetime) and now.tzinfo is not None and now.utcoffset() is not None and len(sources)>=2,'DAILY_AGGREGATE_MULTIPLE_SOURCES_REQUIRED')
     day=now.astimezone(ADELAIDE).date()
     lane='SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT'
     coverage={};events=[];ids=set();source_proofs=[];report_ids=set()
     model=[v12.VERSION,v12.DEFINITION_SHA256]
     for meta,rows,expected_scopes in sources:
+        report_clock=_report_clock(meta['report_clock_utc'])
         _require(meta['lane']==lane and meta['M5']=='LOCKED'
             and meta['publication']=='BLOCKED_PRIVATE_ONLY' and meta['model_definition']==model
-            and meta['report_clock_utc']<=now
-            and meta['report_clock_utc'].astimezone(ADELAIDE).date()==day
+            and report_clock<=now
+            and report_clock.astimezone(ADELAIDE).date()==day
             and meta['report_id'] not in report_ids,'DAILY_AGGREGATE_MODEL_DATE_SCOPE')
         report_ids.add(meta['report_id'])
         actual={(r['instrument_id'],r['period']):r for r in meta['coverage']
@@ -46,7 +59,7 @@ def aggregate_verified(sources,*,now,synthetic=False,fixture_roster=None):
             ids.add(eid);events.append(e)
         source_proofs.append({'receipt_sha256':meta['receipt_sha256'],
              'report_id':meta['report_id'],'scopes':[list(x)for x in sorted(actual)],
-             'generated_at_utc':meta['report_clock_utc'].isoformat()})
+             'generated_at_utc':report_clock.isoformat()})
     boards={}
     roster=base._roster(synthetic,fixture_roster)
     for pool in ('global','etf'):
