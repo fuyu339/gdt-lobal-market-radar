@@ -6,7 +6,7 @@ def build(*,score,strategy,physical_id,structure_id,origin_period,market_label,
           captured_at,synthetic,phase,original_role,current_role,
           a_nominal=None,b_nominal=None,c_nominal=None,d_nominal=None,
           pattern=None,current_close=None,layout_bounds=None,structure_edge=None,
-          model_protection=None,formation_clock_basis='NOMINAL_OBSERVATION_ONLY',position_type='horizontal',conditional_reference=None):
+          model_protection=None,formation_clock_basis='NOMINAL_OBSERVATION_ONLY',position_type='horizontal',conditional_reference=None,stage_score_evidence=None):
     # The explicit current reference adapter returns only conditional geometry.
     # Unknown/invalid protection must not become an actual stop or an RR.
     if conditional_reference is not None:
@@ -16,6 +16,8 @@ def build(*,score,strategy,physical_id,structure_id,origin_period,market_label,
             raise ValueError('CURRENT_REFERENCE_DETAIL_SCOPE')
         if conditional_reference.get('nominal_protection_valid') is True:
             model_protection=conditional_reference['conditional_model_protection']
+    if stage_score_evidence is not None and (stage_score_evidence.get('schema')!='GDT_STAGE_SCORE_FACTS_V1' or stage_score_evidence.get('candidate_id')!=score['candidate_id']):
+        raise ValueError('STAGE_SCORE_DETAIL_BINDING')
     threshold=60 if strategy in ('G5','G6') else 70
     # Frozen arithmetic unchanged. Overlay existing confirmed/early display
     # threshold only; no rank, target, quote or execution qualification.
@@ -37,7 +39,7 @@ def build(*,score,strategy,physical_id,structure_id,origin_period,market_label,
             'actual_entry':None,'actual_stop':None,'target':None,'reference_RR':score['reference_RR'],
             'price_basis':'SYNTHETIC_GEOMETRY_ONLY' if synthetic else 'COMPOSITE_MID_CONDITIONAL_GEOMETRY_NOT_EXECUTION',
             'score_lower':score['score_lower'],'score_upper':score['score_upper'],
-            'components':deepcopy(score['components']),'blocked_reasons':list(score['blocked_reasons']),
+            'components':deepcopy(score['components']),'stage_score_evidence':deepcopy(stage_score_evidence),'blocked_reasons':list(score['blocked_reasons']),
             'risk':list(score['risk']),'display_threshold':threshold,
             'display_eligible':not score['blocked_reasons'] and score['score_lower']>=threshold,
             'formal_trade_eligible':None,'actual_order':False}

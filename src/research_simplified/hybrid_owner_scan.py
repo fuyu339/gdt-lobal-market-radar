@@ -100,15 +100,21 @@ def _read(root,asset,period,*,synthetic,runtime=None,higher_source=False):
         if higher_source:
             if period!='D1':raise ValueError('CURRENT_OWNER_HIGHER_SOURCE_D1_ONLY')
             full=pd.DataFrame([tuple(map(float,x[1:]))+(True,) for x in all_rows],index=t,columns=['open','high','low','close','is_closed'])
-            return {'frame':full,'frame_sha256':_frame_digest(full)[1],'captured_at':cap,
+            higher={'frame':full,'frame_sha256':_frame_digest(full)[1],'captured_at':cap,
                     'scope_start':attempts[0][1],'scope_upper':attempts[-1][2],'invalid_labels':all_invalid,
                     'cutoff_diagnostic':cutoff_diagnostic,'receipt_sha256s':receipt_digests,'asset':asset,'period':period}
+            if higher_source=='WITH_EXECUTION':return frame,cap,tick,len(attempts),cutoff_diagnostic,higher
+            return higher
         return frame,cap,tick,len(attempts),cutoff_diagnostic
 
 
 def _run(root,asset,period,*,synthetic,runtime=None,return_private_details=False,include_multiperiod_context=False):
     if asset not in intake.ASSETS or period not in intake.MINIMUM:raise ValueError('CURRENT_OWNER_SCAN_SCOPE')
-    f,cap,tick,pages,cutoff_diagnostic=_read(root,asset,period,synthetic=synthetic,runtime=runtime)
+    daily_source=None
+    if include_multiperiod_context and period=='D1':
+        f,cap,tick,pages,cutoff_diagnostic,daily_source=_read(root,asset,period,synthetic=synthetic,runtime=runtime,higher_source='WITH_EXECUTION')
+    else:
+        f,cap,tick,pages,cutoff_diagnostic=_read(root,asset,period,synthetic=synthetic,runtime=runtime)
     symbol=intake.ASSETS[asset].replace('/','')
     instrument='SYNTHETIC_OWNER_'+symbol if synthetic else symbol
     source='SYNTHETIC_FIXTURE' if synthetic else intake.PROVIDER
@@ -156,14 +162,30 @@ def _run(root,asset,period,*,synthetic,runtime=None,return_private_details=False
                                   'candidate_eligibility_changed':False,'strategy_score_changed':False}
     if include_multiperiod_context:
         try:
-            from .hybrid_multiperiod_context import evaluate
-            if period!='H4':raise ValueError('MULTIPERIOD_EXECUTION_H4_ONLY')
             if not synthetic and runtime.verify_read_rights(asset,'D1') is not True:
                 raise PermissionError('MULTIPERIOD_D1_READ_RIGHTS_REJECTED')
-            daily=_read(root,asset,'D1',synthetic=synthetic,runtime=runtime,higher_source=True)
-            result['multiperiod_context']=evaluate(daily,asset=asset,execution_period=period,
-                execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,
-                analysis_at=datetime.now(timezone.utc),synthetic=synthetic)
+            if period=='D1':
+                if not return_private_details:raise ValueError('MULTIPERIOD_D1_CANDIDATE_DETAIL_REQUIRED')
+                from .hybrid_daily_candidate_context import evaluate_daily_candidates
+                aggregate,context=evaluate_daily_candidates(daily_source,asset=asset,instrument=instrument,
+                    execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,
+                    analysis_at=datetime.now(timezone.utc),details=details,synthetic=synthetic)
+                result['multiperiod_context']=aggregate
+                for entry in details:entry['candidate_higher_context']=context[entry['candidate_id']]
+            elif period=='H4':
+                from .hybrid_multiperiod_context import evaluate
+                daily=_read(root,asset,'D1',synthetic=synthetic,runtime=runtime,higher_source=True)
+                result['multiperiod_context']=evaluate(daily,asset=asset,execution_period=period,
+                    execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,
+                    analysis_at=datetime.now(timezone.utc),synthetic=synthetic)
+                if return_private_details:
+                    from .hybrid_daily_candidate_context import evaluate_daily_candidates
+                    aggregate,context=evaluate_daily_candidates(daily,asset=asset,instrument=instrument,
+                        execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,
+                        analysis_at=datetime.now(timezone.utc),details=details,synthetic=synthetic,execution_period='H4')
+                    result['candidate_multiperiod_context']=aggregate
+                    for entry in details:entry['candidate_higher_context']=context[entry['candidate_id']]
+            else:raise ValueError('MULTIPERIOD_EXECUTION_PERIOD')
         except (PermissionError,ValueError,TypeError,KeyError,ArithmeticError) as exc:
             result['multiperiod_context']={'status':'UNKNOWN_OR_UNADMITTED','error_type':type(exc).__name__,
                                            'score_transport_allowed':False}

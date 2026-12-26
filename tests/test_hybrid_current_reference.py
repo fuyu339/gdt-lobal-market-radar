@@ -40,7 +40,7 @@ class CurrentReferenceTests(unittest.TestCase):
         for d,p in [('long','G1'),('short','G2')]:
             f,e,ident,w,_=self.setup_case(d)
             v=w.calculate(candidate_id=digest([w.sid,p,ident,d]),structure_identity=ident,strategy=p,direction=d)
-            self.assertEqual(v['layout_bounds'],[99.5,100.5]);self.assertIsNone(v['conditional_model_protection']);self.assertIsNone(v['reference_RR'])
+            self.assertEqual(v['layout_bounds'],[99.5,100.5]);self.assertIsNone(v['conditional_model_protection']);self.assertIsNone(v['reference_RR']);self.assertIsNotNone(v['prospective_layout']['provisional_buffered_boundary']);self.assertFalse(v['prospective_layout']['score_authority'])
     def test_owner_mutation_and_unknown(self):
         f,e,ident,w,_=self.setup_case('long')
         args=dict(candidate_id=digest([w.sid,'G1',ident,'long']),structure_identity=ident,strategy='G1',direction='long')

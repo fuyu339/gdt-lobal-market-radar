@@ -19,6 +19,8 @@ from src.indicators import compute_indicators
 from .hybrid_candidate_detail import build as candidate_detail
 from .hybrid_local_evidence import CurrentG12Evidence
 from .hybrid_current_reference import CurrentReference
+from .hybrid_stage_evidence import build as stage_evidence, prior_reaction_quality, prior_reaction_claims, attach_ownership
+from .hybrid_conditional_plan import build as conditional_plan
 
 # Stage-5 exact one-use readers are intentionally NOT registered here.
 # Actual owner registration is a distinct deployment task and must bind
@@ -122,8 +124,12 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
                 structure_id=struct,origin_period=period,market_label=labels[-1],captured_at=captured_at,synthetic=synthetic,
                 phase='APPROACH_OBSERVED',original_role=role,current_role=True,b_nominal=labels[-1],
                 current_close=float(b.close),layout_bounds=[float(z.zone_lower),float(z.zone_upper)],
-                structure_edge=float(z.zone_lower if d=='long' else z.zone_upper),conditional_reference=reference)
-            item['conditional_local_evidence']=evidence;details.append(item)
+                structure_edge=float(z.zone_lower if d=='long' else z.zone_upper),conditional_reference=reference,
+                stage_score_evidence=stage_evidence(candidate_id=result['candidate_id'],strategy=strategy,row=row,position_original_role=True,proximity=pr,local_evidence=evidence,conditional_reference=reference,historical_reaction_quality=prior_reaction_quality(local_evidence,ident,evidence)))
+            attach_ownership(item,source=source,frame_sha=frame_sha,zone_key=ident,anchors=ident[4],
+                origin_role_material={'role':role,'source_root':labels[-1],'zone_role_status':z.role_status,'zone_confirmation':_stamp(z.confirmed_at),'anchor_confirmations':[_stamp(v)for v in z.anchor_confirmation_dates]},
+                frame=q,signal_indices=(len(q)-1,),proximity=pr,reaction_claims=prior_reaction_claims(local_evidence,ident,evidence))
+            item['conditional_local_evidence']=evidence;item['conditional_plan']=conditional_plan(item);details.append(item)
     # Original current PA algorithm: observed complete standard shape at
     # latest prefix, independent same-role A before shape and at current label,
     # no adverse close, no plan/target/RR/age supplied from future data.
@@ -183,8 +189,12 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
                         structure_id=struct,origin_period=period,market_label=labels[-1],captured_at=captured_at,synthetic=synthetic,
                         phase='STANDARD_SHAPE_OBSERVED',original_role=ident[3],current_role=True,a_nominal=labels[j],b_nominal=labels[-1],
                         pattern=pat,current_close=float(b.close),layout_bounds=[float(z.zone_lower),float(z.zone_upper)],
-                        structure_edge=float(min(z.zone_lower,sig['low']) if d=='long' else max(z.zone_upper,sig['high'])),conditional_reference=reference)
-                    item['conditional_local_evidence']=evidence;details.append(item)
+                        structure_edge=float(min(z.zone_lower,sig['low']) if d=='long' else max(z.zone_upper,sig['high'])),conditional_reference=reference,
+                        stage_score_evidence=stage_evidence(candidate_id=cid,strategy='PA',row=row,position_original_role=True,local_evidence=evidence,conditional_reference=reference))
+                    attach_ownership(item,source=source,frame_sha=frame_sha,zone_key=ident,anchors=ident[4],
+                        origin_role_material={'role':ident[3],'prior_root':labels[j],'current_root':labels[-1],'zone_role_status':z.role_status,'zone_confirmation':_stamp(z.confirmed_at),'anchor_confirmations':[_stamp(v)for v in z.anchor_confirmation_dates]},
+                        frame=q,signal_indices=tuple(range(start,i+1)),phase_material={'checks':facts['quality_checks'],'atr_prior':a,'projected_bounds':facts['projected_bounds']})
+                    item['conditional_local_evidence']=evidence;item['conditional_plan']=conditional_plan(item);details.append(item)
     # Explicitly approved native H4 nonhorizontal opportunity A+B only.
     # No role proof at D1/W1/MN without finer same-source independent evidence.
     if period=='H4':
@@ -218,10 +228,15 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
                         synthetic=synthetic,phase='STANDARD_SHAPE_OBSERVED',original_role=e['role'],current_role=True,
                         a_nominal=e['prior_nominal'],b_nominal=e['signal_nominal'],pattern=e['pattern'],
                         current_close=float(b.close),layout_bounds=e['current_bounds'],structure_edge=e['protective_structure_edge'],
-                        position_type=e['method'],formation_clock_basis='NOMINAL_H4_SOURCE_LABEL_AND_ROLE_PROOF')
+                        position_type=e['method'],formation_clock_basis='NOMINAL_H4_SOURCE_LABEL_AND_ROLE_PROOF',
+                        stage_score_evidence=stage_evidence(candidate_id=cid,strategy='PA',row=row,position_original_role=True))
+                    start=i if e['pattern']=='PINBAR'else i-1
+                    attach_ownership(item,source=source,frame_sha=frame_sha,zone_key=e['owner_origin_key'],anchors=e['owner_anchor_labels'],
+                        origin_role_material={'role':e['role'],'prior_proof':e['prior_role_proof_id'],'current_proof':e['current_role_proof_id'],'original_reaction_ids':list(e['owner_original_reaction_ids'])},
+                        frame=q,signal_indices=tuple(range(start,i+1)),phase_material={'checks':e['quality_checks'],'atr_prior':float(ind.atr20_prev.iloc[start]),'projected_bounds':e['owner_projected_bounds']})
                     item['prior_role_proof_id']=e['prior_role_proof_id'];item['current_role_proof_id']=e['current_role_proof_id']
                     item['projection_model']=e['projection_model'];item['conditional_local_evidence']=None
-                    details.append(item)
+                    item['conditional_plan']=conditional_plan(item);details.append(item)
         except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
             # The horizontal result remains valid. Nonhorizontal branch
             # stops explicitly, never claims zero proved opportunities.

@@ -14,7 +14,7 @@ from .hybrid_current_kernel import _frame_digest
 from src.indicators import compute_indicators
 from src.patterns import pinbar,engulfing
 
-ALLOWED={'trendline','channel','impulse_origin'}
+ALLOWED={'trendline','channel','impulse_origin','density'}
 
 def role_key(p):
     if type(p)is not ConditionalRole or p.method not in ALLOWED or p.role not in ('support','resistance'):raise ValueError('NONH_PA_ROLE_TYPE')
@@ -43,7 +43,9 @@ def _at(cache,index,synthetic):
     frame=cache.frame.iloc[:index+1].copy();_,h=_frame_digest(frame)
     s=cache.scope;sub=Scope(s.instrument_id,s.source_id,s.timeframe,s.captured_at,h)
     impulse,_,_=impulse_current(frame,sub,synthetic=synthetic)
-    return dynamic+impulse
+    from .hybrid_density_roles import density_roles_at
+    density,_=density_roles_at(cache,index,synthetic=synthetic)
+    return dynamic+impulse+density
 
 def project(p,index):
     if p.projection_model is not None:return (_project_index(dict(p.projection_model),index),)*2
@@ -56,7 +58,7 @@ def match_pair(prior,current,cache,prior_index,signal_index,direction):
     if prior.method not in ALLOWED or current.method not in ALLOWED:return None
     role='support' if direction=='long' else 'resistance'
     if prior.role!=role or current.role!=role or role_key(prior)!=role_key(current):return None
-    if prior.method=='impulse_origin' and (prior.projection_model is not None or current.projection_model is not None):return None
+    if prior.method in ('impulse_origin','density') and (prior.projection_model is not None or current.projection_model is not None):return None
     if prior.method in ('trendline','channel') and prior.projection_model is None:return None
     if (tuple(float(x).hex() for x in project(prior,prior_index))!=tuple(float(x).hex() for x in prior.bounds) or
         tuple(float(x).hex() for x in project(prior,signal_index))!=tuple(float(x).hex() for x in current.bounds)):
@@ -105,7 +107,8 @@ def current_pa(cache,*,synthetic):
                 'method':p.method,'direction':d,'role':p.role,'pattern':pat,'technical_stage':facts['technical_stage'],
                 'quality_checks':facts['quality_checks'],'prior_nominal':_stamp(f.index[j]),'signal_nominal':_stamp(f.index[i]),
                 'current_bounds':list(q.bounds),'protective_structure_edge':float(min(q.bounds[0],facts['signal']['low']) if d=='long' else max(q.bounds[1],facts['signal']['high'])),
-                'prior_role_proof_id':p.proof_id,'current_role_proof_id':q.proof_id,'projection_model':dict(p.projection_model) if p.projection_model else None,
+                'prior_role_proof_id':p.proof_id,'current_role_proof_id':q.proof_id,
+                'owner_origin_key':key,'owner_anchor_labels':p.anchor_labels,'owner_original_reaction_ids':p.reaction_ids,'owner_projected_bounds':bounds,'projection_model':dict(p.projection_model) if p.projection_model else None,
                 'current_role':True,'historical_actual_known_at':None})
             counts[p.method+'|NONHORIZONTAL_PA_AB_CURRENT_PROVED']+=1
     return rows,dict(counts)
@@ -129,7 +132,7 @@ def dynamic_g_records_at(cache,index,*,synthetic):
         key=(lineage,p.zone_version,k)
         keys[key]+=1
         records.append((key,{'method':p.method,'role':p.role,'lineage':lineage,'idx':index,
-            'bounds':tuple(p.bounds),'role_proof_id':p.proof_id,'projection_model':dict(p.projection_model)}))
+            'bounds':tuple(p.bounds),'role_proof_id':p.proof_id,'projection_model':dict(p.projection_model),'owner_anchor_labels':p.anchor_labels,'owner_original_reaction_ids':p.reaction_ids}))
     return [(k,r) for k,r in records if keys[k]==1],diag
 
 

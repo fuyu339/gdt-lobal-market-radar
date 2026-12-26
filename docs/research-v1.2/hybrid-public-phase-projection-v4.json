@@ -1,0 +1,163 @@
+{
+  "M5": "LOCKED",
+  "actual_market_results_included": false,
+  "base_public_commit": "ee692fb",
+  "files": {
+    "src/research_simplified/hybrid_candidate_detail.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "850185223b006aab84674b90ad623cb7fbf1dff2dc02e154ce62e31cb5b49c63"
+    },
+    "src/research_simplified/hybrid_conditional_plan.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "13d498954f8fec1aebe28251748c4866b3ee3691880ef52c68355e390b4f57bc"
+    },
+    "src/research_simplified/hybrid_current_kernel.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "f014260c552b4e89cdb240b49365b1427ccf906098d3e1809063e9dfff11b09c"
+    },
+    "src/research_simplified/hybrid_current_reference.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "bfb2a788684b74dde1f59ad7bdb88448c3f8c3b3d0a2692a72adc1c05803ec1e"
+    },
+    "src/research_simplified/hybrid_daily_candidate_context.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "43253e7ab4f9f102a18df8a6069f375f2fc956727ff30f26557516de96f6879b"
+    },
+    "src/research_simplified/hybrid_g12_prospective.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "bb9c7b14d4ddab832234bd1083a1bc9ab7360410bfd1a3fbeb36e47bfa087c43"
+    },
+    "src/research_simplified/hybrid_g3456_kernel.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "c8860372c3c5b9fe28c6897e930b007b2e3cab68799fd26ee90e76cafcd942b1"
+    },
+    "src/research_simplified/hybrid_nonhorizontal_candidates.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "3f67eca17a08d49efa9c1c3b2cbb3254c1370f2648c309d782da509370858aa8"
+    },
+    "src/research_simplified/hybrid_owner_scan.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "341098cf365ac816ba7e96516523322519f5c02c79af932e5adf5408b541dffe"
+    },
+    "src/research_simplified/hybrid_phase_archive.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "22848687d7df5a3d1dc1c3da896b9436785b2118b90df2284e949ba1f411e1da"
+    },
+    "src/research_simplified/hybrid_phase_daily_aggregate.py": {
+      "adaptation": "pure ranking only; private ingestion removed; explicit synthetic fixture lane added",
+      "sha256": "f0939175df530d82d09057c54d139a8c2cefd430bb180665bcf5fe3809de2cc0"
+    },
+    "src/research_simplified/hybrid_phase_paired_report.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "c3c2dd6833890a183432dcd509546ba65e59bf5a1d47fde6daf00bcd1faf0ef7"
+    },
+    "src/research_simplified/hybrid_stage_evidence.py": {
+      "adaptation": "exact code-only source",
+      "sha256": "6031898e961d653cf835c2c573c019204165fb1806381e69415351f4fceebc94"
+    },
+    "src/research_simplified/hybrid_stage_score.py": {
+      "adaptation": "public freeze digest constant only; arithmetic identical",
+      "sha256": "5aa960d8b9493c02a43a1f7a47f79b21521468b239fc4276982584d32790f3a3"
+    },
+    "src/research_simplified/hybrid_stage_score_v11.py": {
+      "adaptation": "public freeze digest constant only; arithmetic identical",
+      "sha256": "1420c3db8bcd314fefee67e0d82d2135a63931e537b5a83bdbda263bd404a2e5"
+    },
+    "src/research_simplified/hybrid_stage_score_v12.py": {
+      "adaptation": "public freeze digest constant only; arithmetic identical",
+      "sha256": "1001fd98893a233c9d754c9150ad330ad6e590eac5ee91a011afdb649ccaf211"
+    },
+    "tests/test_hybrid_conditional_plan.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "232d8f7f3dd5a3aba49e17a264328699d5099c47396f154b4992786e5be0cbd7"
+    },
+    "tests/test_hybrid_current_reference.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "d23871fb9fee78544d3acf6ce765f437a3828155ca8765d52f6ba04acde3e8ee"
+    },
+    "tests/test_hybrid_daily_candidate_context.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "be3f741298572cc4343808457b2408f3aac5dbe34419db551950b9584bd67c96"
+    },
+    "tests/test_hybrid_g12_prospective.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "38cefb9c2772835b0b0b0afe49e3fd6dcea08e2f092bfd9c474f61595abbb7df"
+    },
+    "tests/test_hybrid_phase_archive.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "81b42a8cb38619b7363a869795a0940bfbaa6d0eb9cc2fe07fe66a11eedc574e"
+    },
+    "tests/test_hybrid_phase_daily_aggregate.py": {
+      "adaptation": "pure synthetic assets and arbitrary fixture scores",
+      "sha256": "96910418728bdcf6aaad44fa4a18b47531b37a24771de5d5895b3f7942ed068d"
+    },
+    "tests/test_hybrid_phase_paired_report.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "b2d40bfec77bebbe56a0ab820c37cd6fc989336453f355da0eb9c8e6b3401806"
+    },
+    "tests/test_hybrid_phase_paired_report_v11.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "c38f4e3afc084b2a60b22b405f31fe6c7ce94c30fd907075632e339f2a40a63c"
+    },
+    "tests/test_hybrid_phase_paired_report_v12.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "4a01fa4d3b732a9273c79d3608f4fe1550376f1107d83e6edd3bd4f6e0e97252"
+    },
+    "tests/test_hybrid_stage_evidence.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "4e1988b35b9a7cccd607eba1c0dfa90228ab855877ee18ef5f3584b636a08fd0"
+    },
+    "tests/test_hybrid_stage_ownership_source.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "7791dd9056df1bbaf8137e7a057f5d2b4bd5929b2407bc06a448765c1007874a"
+    },
+    "tests/test_hybrid_stage_score.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "623a7dfc8110ec2160c3d8c9e24f60e2a30e3797f696b8159473a188fc872ea4"
+    },
+    "tests/test_hybrid_stage_score_v12.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "bd787c5419c0b171bceb9272d70eb9f668a850c18752b91ca21e4a418ffd79e9"
+    },
+    "tests/test_hybrid_stage_v12_source_integration.py": {
+      "adaptation": "synthetic fixture; no actual prices or results",
+      "sha256": "50b0c5f4a189fa17367927471c2ac9db1f9b2110fd04e1e70e321ad685fb8f9d"
+    }
+  },
+  "freeze_projection": {
+    "stage-aware-candidate-background-v1.1-frozen.json": {
+      "official_private_freeze_not_replaced": true,
+      "private_provenance_removed": true,
+      "public_sha256": "70713e0af56bb700e7bf9b1d105fa499749799c17feeae0914caa554a6445648",
+      "semantic_reversal_verified": true
+    },
+    "stage-aware-candidate-ownership-v1.2-frozen.json": {
+      "official_private_freeze_not_replaced": true,
+      "private_provenance_removed": true,
+      "public_sha256": "fb0d8e3910c2c6a6440dc80ec6c547e40c5ae62f533c9e357c03e895a0fa55ed",
+      "semantic_reversal_verified": true
+    },
+    "stage-aware-candidate-score-v1.0-frozen.json": {
+      "official_private_freeze_not_replaced": true,
+      "private_provenance_removed": true,
+      "public_sha256": "9ed3158f3bd15a38269118a46bf4770964d272c437eacffe7c88f4b82e23dccd",
+      "semantic_reversal_verified": true
+    }
+  },
+  "private_source_registry_included": false,
+  "public_runtime_registration": "NONE",
+  "publication": "NOT_DEPLOYED",
+  "real_validation": "NOT_RUN",
+  "rule_weights_unchanged": true,
+  "schema": "GDT_PUBLIC_PHASE_CODE_PROJECTION_V4",
+  "scope": "CODE_AND_SYNTHETIC_FIXTURES_ONLY",
+  "validation": {
+    "adjacent_checks_passed": 7,
+    "corrected_existing_test_loader_checks_passed": 4,
+    "existing_module_loader_error": "CORRECTED_TEST_DISCOVERY_PATH; NOT_A_PRODUCT_FAILURE",
+    "new_phase_checks_passed": 40,
+    "no_production_publication": true,
+    "real_market_acceptance": "NOT_RUN",
+    "scope": "NETWORK_BLOCKED_SYNTHETIC_ONLY"
+  }
+}

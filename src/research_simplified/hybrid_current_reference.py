@@ -11,13 +11,15 @@ from src.indicators import compute_indicators
 from src.production.g import buffers
 from .hybrid_math import _stamp, identity, digest, pattern_facts, proximity
 from .hybrid_local_evidence import CurrentG12Evidence
+from .hybrid_g12_prospective import prospective_layout
+from .hybrid_conditional_plan import known_local_obstacle
 
 def _blank(reason):
     return {'scope':'PRIVATE_CURRENT_CONDITIONAL_REFERENCE_ONLY','M5':'LOCKED',
         'layout_bounds':None,'reference_current_close':None,'protective_structure_edge':None,
         'conditional_model_protection':None,'nominal_protection_valid':None,'nominal_risk_distance':None,
         'tick_basis':None,'local_raw_obstacle_edge':None,'local_raw_potential_space':None,
-        'local_raw_obstacle_status':None,'target':None,'reference_RR':None,'gross_RR':None,
+        'local_raw_obstacle_status':None,'nearest_known_local_obstacle':None,'prospective_layout':None,'target':None,'reference_RR':None,'gross_RR':None,
         'reference_target_valid':None,'actual_entry':None,'actual_stop':None,'formal_RR':None,
         'formal_eligible':None,'score_authority':False,'actual_order':False,'reason':reason}
 
@@ -71,7 +73,17 @@ class CurrentReference:
         out.update(layout_bounds=[lo,hi],reference_current_close=close,protective_structure_edge=edge,
             local_raw_obstacle_edge=ev['local_first_obstacle_edge'],local_raw_potential_space=ev['local_potential_space'],
             local_raw_obstacle_status=ev['potential_obstacle_status'])
+        known_rows=[]
+        for key,items in self.evidence.valid.items():
+            if len(items)!=1:continue
+            oid,oz,oa=items[0]
+            if self.evidence.ids[oid]!=1 or oa is None or oa.state!='MATCH' or oa.expected_status!='VALID':continue
+            known_rows.append(dict(identity=oid,geometry=True,anchor=True,role_verified=True,role=oa.expected_role,
+                method='horizontal',stars=getattr(oz,'zone_stars',None),lower=float(oz.zone_lower),upper=float(oz.zone_upper)))
+        out['nearest_known_local_obstacle']=known_local_obstacle(rows=known_rows,direction=direction,entry=close,atr=float(self.ind.atr20_prev.iloc[n]),excluded=rid)
         if strategy!='PA':
+            out['prospective_layout']=prospective_layout(instrument=self.instrument,period=self.period,direction=direction,
+                lower=lo,upper=hi,current_close=close,atr_prior=float(self.ind.atr20_prev.iloc[n]),tick_size=self.tick,tick_basis=self.tick_basis)
             out['reason']='G12_APPROACH_ONLY_NO_FROZEN_TRIGGER_PROTECTION_OR_TARGET';return out
         if self.tick is None:
             out['reason']='PA_EXACT_GEOMETRY_TICK_UNPROVED';return out

@@ -1,0 +1,24 @@
+{
+  "M5": "LOCKED",
+  "approval": "PUBLIC_CODE_PROJECTION_PROVENANCE_REDACTED",
+  "background_weights": {
+    "D1": {
+      "MN": 2.5,
+      "W1": 2.5
+    },
+    "H4": {
+      "D1": 2,
+      "MN": 1,
+      "W1": 2
+    }
+  },
+  "base_v1_0_sha256": "9ed3158f3bd15a38269118a46bf4770964d272c437eacffe7c88f4b82e23dccd",
+  "evidence": "Only same candidate identity, source-scope/capture binding, current as-of nominal full prefix, event B or first C cutoff. W1/MN completed provider-derived groups; direction independently production/oracle agrees and ATR20 prev known. No historical actual publication claim. Daily missing label not latest; no artificial bars. Higher period context opposite or neutral contributes 0 only, no hard gate. Unknown contributes lower0 upper assigned weight. D1 execution direction not reused as higher context. Attention remains separate5 unchanged. No new weights outside background; no historical score rewrite; v1.0 preserved as paired comparator.",
+  "formal": "UNCHANGED",
+  "scope": "PRIVATE_CURRENT_CONDITIONAL_CANDIDATE_ONLY",
+  "thresholds": {
+    "G5_G6": 60,
+    "PA_G1_G2_G3_G4": 70
+  },
+  "version": "STAGE-AWARE-CANDIDATE-1.1-CONTEXT-20261227.1"
+}

@@ -15,6 +15,9 @@ from .hybrid_math import (_stamp, _snapshot_exact, _role_row, digest, summary,
                           _assess_math, validate_definition, interval_breakout as dynamic_breakout, replay as dynamic_replay)
 from src.indicators import compute_indicators
 from .hybrid_candidate_detail import build as candidate_detail
+from .hybrid_stage_evidence import build as stage_evidence,attach_ownership
+from .hybrid_conditional_plan import build as conditional_plan,known_local_obstacle
+from src.production.g import buffers
 
 STRATEGIES=('G3','G4','G5','G6')
 
@@ -46,7 +49,7 @@ def _compute(cache,tick,*,synthetic,return_private_details=False):
     ind=compute_indicators(f)
     active={};retired=set();consumed=set();seen=set();counts=Counter();methods=Counter()
     strats={p:Counter() for p in STRATEGIES};scores={p:[] for p in STRATEGIES};details=[]
-    start=max(19,n-31);dynamic_diag=Counter();dynamic_checked=False
+    start=max(19,n-31);dynamic_diag=Counter();dynamic_checked=False;known_current_rows=None
     if s.timeframe=='H4':
         from .hybrid_nonhorizontal_candidates import dynamic_g_records_at,project_dynamic_record
     for j in range(start,n):
@@ -135,14 +138,34 @@ def _compute(cache,tick,*,synthetic,return_private_details=False):
                     c_nominal=None if state['first_idx'] is None else _stamp(f.index[state['first_idx']]),
                     d_nominal=None if state['second_idx'] is None else _stamp(f.index[state['second_idx']]),
                     current_close=float(f.close.iloc[-1]),layout_bounds=projection(n-1)['bounds'] if is_dynamic else [lo,hi],
-                    model_protection=None if state['stop'] is None else float(state['stop']),position_type=r['method'])
+                    model_protection=None if state['stop'] is None else float(state['stop']),position_type=r['method'],
+                    stage_score_evidence=stage_evidence(candidate_id=cid,strategy=strategy,row=row,position_original_role=True,replay_state=state,phase=phase,projection_verified=is_dynamic,current_close=float(f.close.iloc[-1])))
+                origin_z=r.get('q',{}).get('zone')
+                anchor_labels=r.get('owner_anchor_labels') if is_dynamic else tuple(_stamp(v)for v in origin_z.anchor_dates)
+                role_material={'role':r['role'],'source_root':_stamp(f.index[r['idx']]),'proof_id':r.get('role_proof_id'),
+                    'original_reaction_ids':list(r.get('owner_original_reaction_ids',())),'zone_role_status':None if origin_z is None else origin_z.role_status,
+                    'zone_confirmation':None if origin_z is None else _stamp(origin_z.confirmed_at)}
+                b_atr=float(ind.atr20_prev.iloc[i]);b_buffer=buffers(s.instrument_id,s.timeframe,tick,b_atr)[0]
+                attach_ownership(item,source=s.source_id,frame_sha=s.frame_digest,zone_key=key,anchors=anchor_labels,
+                    origin_role_material=role_material,frame=f,signal_indices=(i,) if state['first_idx']is None else (i,state['first_idx']),
+                    phase_material={**state,'breakout_bounds':projection(i)['bounds']if is_dynamic else [lo,hi],'breakout_atr':b_atr,'breakout_buffer':b_buffer},
+                    projection_material={'current_bounds':projection(n-1)['bounds'],'original_model':r['projection_model'],'exact_role_proof':r['role_proof_id']}if is_dynamic else None)
                 if is_dynamic:
                     item['prior_role_proof_id']=r['role_proof_id'];item['current_role_proof_id']=None
                     item['projection_model']=r['projection_model']
                     item['A_projected_bounds']=projection(r['idx'])['bounds'];item['B_projected_bounds']=projection(i)['bounds']
                     item['C_projected_bounds']=None if state['first_idx'] is None else projection(state['first_idx'])['bounds']
                     item['D_projected_bounds']=None if state['second_idx'] is None else projection(state['second_idx'])['bounds']
-                details.append(item)
+                if known_current_rows is None:
+                    known_current_rows=[]
+                    root_now,oracle_now,audits_now=cache.root(n-1)
+                    prefix_now=f.iloc[max(0,n-250):n]
+                    for rr in root_now[0]:
+                        zz=rr['zone'];qq,_=_role_row(rr,audits_now.get(zz),oracle_now[2],prefix_now)
+                        if qq is not None:
+                            known_current_rows.append(dict(identity=str(zz.zone_id),geometry=True,anchor=True,role_verified=True,role=qq['role_kind'],method=rr['method'],stars=zz.zone_stars,lower=float(zz.zone_lower),upper=float(zz.zone_upper)))
+                item['nearest_known_local_obstacle']=known_local_obstacle(rows=known_current_rows,direction=d,entry=float(f.close.iloc[-1]),atr=float(ind.atr20_prev.iloc[-1]),excluded=str(origin_z.zone_id)if origin_z is not None else None)
+                item['conditional_plan']=conditional_plan(item);details.append(item)
     stats={}
     for p,vals in scores.items():
         threshold=60 if p in ('G5','G6') else 70
