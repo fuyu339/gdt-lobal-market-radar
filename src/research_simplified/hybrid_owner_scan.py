@@ -155,7 +155,18 @@ def _run(root,asset,period,*,synthetic,runtime=None,return_private_details=False
         inventory,private_roles=inventory_handoff(prefix_cache,synthetic=synthetic,
                                                     return_private_details=return_private_details)
         result['role_inventory']=inventory
-        if private_roles is not None:result['private_role_evidence']=private_roles
+        if private_roles is not None:
+            result['private_role_evidence']=private_roles
+            # Exact same scan role inventory and cached source geometry only.
+            # No obstacle targets or score promotion from partial coverage.
+            try:
+                from .hybrid_seven_obstacle_inventory import compile_inventory,diagnose
+                si=compile_inventory(prefix_cache,private_roles,synthetic=synthetic)
+                diagnostic_rows=[diagnose(e,si)for e in details]
+                for e,d in zip(details,diagnostic_rows,strict=True):e['seven_obstacle_diagnostic']=d
+                result['seven_obstacle_coverage']={'status':'CURRENT_CONDITIONAL_LOCAL_ONLY','per_method':si['per_method'],'formal':None,'score_authority':False,'global_first_obstacle':None}
+            except (ValueError,TypeError,KeyError,ArithmeticError,AttributeError,ImportError) as exc:
+                result['seven_obstacle_coverage']={'status':'UNKNOWN_OR_BINDING_BLOCKED','error_type':type(exc).__name__,'formal':None,'score_authority':False,'global_first_obstacle':None}
     except (PermissionError,ValueError,TypeError,KeyError,ArithmeticError,ImportError) as exc:
         result['role_inventory']={'status':'FAILED_OR_UNKNOWN_ROLE_DIAGNOSTICS',
                                   'error_type':type(exc).__name__,'M5':'LOCKED',

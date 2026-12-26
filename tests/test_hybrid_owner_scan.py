@@ -32,6 +32,16 @@ class TestOwnedScan(unittest.TestCase):
         self.assertEqual(set(r['branches']),{'PA_G12','G3456'})
         self.assertEqual(r['branches']['G3456']['cache']['unique_prefixes'],31)
         self.assertEqual(r['publication'],'BLOCKED_PRIVATE_ONLY')
+    def test_owner_private_detail_handoff(self):
+        r=scan.run_synthetic_owner(self.dbroot,'G18','D1',return_private_details=True)
+        d=r['candidate_details']
+        self.assertEqual(d['schema'],'GDT_PRIVATE_CANDIDATE_HANDOFF_V1')
+        self.assertEqual(d['lane'],'SYNTHETIC_ONLY')
+        self.assertEqual(d['candidate_details_sha256'],owner._digest(d['candidates']))
+        self.assertEqual(r['seven_obstacle_coverage']['status'],'CURRENT_CONDITIONAL_LOCAL_ONLY')
+        self.assertTrue(all(c['seven_obstacle_diagnostic']['reference_RR'] is None for c in d['candidates']))
+        self.assertEqual(r['branch_errors'],{})
+        self.assertTrue(all(c['roster_asset_id']=='G18' and c['source']=='SYNTHETIC_FIXTURE' for c in d['candidates']))
     def test_tamper_rejected_before_compute(self):
         with sqlite3.connect(self.dbroot/'current-product.sqlite') as c:
             c.execute("UPDATE rows SET o='99.999' WHERE source_label=(SELECT min(source_label) FROM rows)")

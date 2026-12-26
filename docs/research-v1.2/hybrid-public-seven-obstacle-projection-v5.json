@@ -1,0 +1,27 @@
+{
+  "M5": "LOCKED",
+  "files": {
+    "src/research_simplified/hybrid_owner_scan.py": {
+      "projection": "EXACT_CODE_OR_SYNTHETIC_FIXTURE_ONLY",
+      "sha256": "d55446459faf54474b2509cebf53f88a3cee34e5b53a653f36b77658c130ca56"
+    },
+    "src/research_simplified/hybrid_seven_obstacle_inventory.py": {
+      "projection": "EXACT_CODE_OR_SYNTHETIC_FIXTURE_ONLY",
+      "sha256": "20b3d94b9dfb7dea8754d00a68b25afabbebca9bcb0b443f224722e13e72a551"
+    },
+    "tests/test_hybrid_owner_scan.py": {
+      "projection": "EXACT_CODE_OR_SYNTHETIC_FIXTURE_ONLY",
+      "sha256": "90cd889014d693ef091f5409138ad373dfc1539230fa795ab5cffa24419be745"
+    },
+    "tests/test_hybrid_seven_obstacle_inventory.py": {
+      "projection": "EXACT_CODE_OR_SYNTHETIC_FIXTURE_ONLY",
+      "sha256": "20c8c4f22a99f6b9302506f822eeea4fc43decf7237a55a1f09b2c4f9b5aec10"
+    }
+  },
+  "production_qualification": "UNCHANGED",
+  "public_runtime_registration": "NONE",
+  "publication": "NOT_DEPLOYED",
+  "real_validation": "NOT_RUN",
+  "schema": "GDT_PUBLIC_SEVEN_OBSTACLE_PROJECTION_V5",
+  "scope": "CODE_ONLY_CONDITIONAL_LOCAL_OBSTACLE_NO_PRIVATE_SOURCE_AUTHORITY"
+}

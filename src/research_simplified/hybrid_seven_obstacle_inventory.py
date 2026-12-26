@@ -1,0 +1,104 @@
+"""Current owner seven-method obstacle evidence. Private diagnostics only.
+
+Consumes same-frame cached raw geometry and independent role handoff already
+produced during the scan. Distinguish full raw enumeration, positive current
+role, auxiliary research role, unproved role and unmapped rolling identity.
+No formal fusion/parent/rating certificate; local known edge is never a target.
+"""
+from collections import Counter
+from math import isfinite
+import pandas as pd
+from .hybrid_math import digest,_stamp,_role_row
+from src.production.structure.calculation import METHODS
+from src.indicators import compute_indicators
+
+def _pos(v):return type(v)in(int,float)and isfinite(v)and v>0
+
+def compile_inventory(cache,handoff,*,synthetic):
+    from .hybrid_nonhorizontal_roles import ConditionalRole,_project_index,_proof
+    from .hybrid_nonhorizontal_candidates import _proof_bound
+    f=cache.frame;s=cache.scope;n=len(f);root,oracle,audits=cache.root(n-1);raw=root[0];stats=root[1]
+    if (handoff.get('schema')!='GDT_PRIVATE_CURRENT_ROLE_PROOF_HANDOFF_V1' or handoff.get('M5')!='LOCKED' or handoff.get('publication')!='BLOCKED_PRIVATE_ONLY' or handoff.get('source_frame_sha256')!=s.frame_digest or handoff.get('proofs_sha256')!=digest(handoff.get('proofs')) or len(handoff['proofs'])!=handoff['proof_count']):
+        raise ValueError('SEVEN_OBSTACLE_ROLE_HANDOFF')
+    def key(method,zid,version,anchors):return(method,str(zid),str(version),tuple(anchors))
+    raw_keys=Counter(key(r['method'],r['zone'].zone_id,r['zone'].zone_version,[_stamp(x)for x in r['zone'].anchor_dates])for r in raw)
+    exact={key(r['method'],r['zone'].zone_id,r['zone'].zone_version,[_stamp(x)for x in r['zone'].anchor_dates]):r for r in raw if raw_keys[key(r['method'],r['zone'].zone_id,r['zone'].zone_version,[_stamp(x)for x in r['zone'].anchor_dates])]==1}
+    known=[];mapped=set();role_proved=set();aux=Counter();reasons=Counter();proof_keys=Counter()
+    for p in handoff['proofs']:
+        k=key(p['method'],p['zone_id'],p['zone_version'],p['anchor_labels']);proof_keys[k]+=1
+    for p in handoff['proofs']:
+        k=key(p['method'],p['zone_id'],p['zone_version'],p['anchor_labels']);m=p['method']
+        if m not in METHODS or proof_keys[k]!=1:reasons[m+'|DUPLICATE_OR_METHOD_UNKNOWN']+=1;continue
+        if (p['instrument_id'],p['source_identity'],p['source_period'],p['source_frame_sha256'],p['captured_source_sha256'],p['captured_at'],p['source_label'])!=(s.instrument_id,s.source_id,s.timeframe,s.frame_digest,s.frame_digest,s.captured_at,_stamp(f.index[-1])):
+            reasons[m+'|SOURCE_CLOCK_MISMATCH']+=1;continue
+        if p.get('formal')is not None or p.get('score')is not None or p.get('Attention')is not None or p.get('historical_actual_known_at')is not None or p['role']not in ('support','resistance'):
+            reasons[m+'|ROLE_AUTHORITY_MISMATCH']+=1;continue
+        obj=ConditionalRole(**{**p,'anchor_labels':tuple(p['anchor_labels']),'bounds':tuple(p['bounds']),'reaction_ids':tuple(p['reaction_ids']),'projection_model':None if p['projection_model'] is None else tuple(tuple(x)for x in p['projection_model'])})
+        if m in ('density','impulse_origin'):
+            # Approved research auxiliary, not automatically an effective
+            # obstacle. Derived end-clock identities need separate transport.
+            if _proof_bound(obj,cache,n-1):aux[m]+=1
+            else:reasons[m+'|AUXILIARY_BINDING_UNKNOWN']+=1
+            continue
+        r=exact.get(k)
+        if r is None or r['geometry']is not True or r['anchor']is not True:
+            reasons[m+'|EXACT_CURRENT_RAW_IDENTITY_UNPROVED']+=1;continue
+        z=r['zone'];lo,hi=map(float,obj.bounds)
+        if (lo.hex(),hi.hex())!=(float(z.zone_lower).hex(),float(z.zone_upper).hex())or not 0<lo<=hi:reasons[m+'|GEOMETRY_MISMATCH']+=1;continue
+        if m=='horizontal':
+            q,_=_role_row(r,audits.get(z),oracle[2],f)
+            if q is None or obj.role!=q['role_kind'] or obj.proof_id!=_proof(s,f,z,m,q['role_kind'],f.index[-1],(),None).proof_id:
+                reasons[m+'|ROLE_REPLAY_UNPROVED']+=1;continue
+            role_proved.add(k)
+            if z.zone_stars<3:reasons[m+'|VALID_ROLE_BUT_BELOW_ORIGINAL_OBSTACLE_STAR_GATE']+=1;continue
+        elif m in ('trendline','channel'):
+            if not _proof_bound(obj,cache,n-1) or obj.projection_model is None or obj.role!=z.kind or _project_index(dict(obj.projection_model),n-1).hex()!=lo.hex() or lo!=hi or obj.proof_id!=_proof(s,f,z,m,obj.role,pd.Timestamp(obj.modeled_at),obj.reaction_ids,dict(obj.projection_model)).proof_id:
+                reasons[m+'|DYNAMIC_PROJECTION_OR_ROLE_UNPROVED']+=1;continue
+        else:
+            reasons[m+'|NO_INDEPENDENT_CURRENT_ROLE']+=1;continue
+        role_proved.add(k);mapped.add(k);known.append(dict(method=m,identity=k,role=obj.role,bounds=[lo,hi],proof_id=obj.proof_id,
+            role_scope='CURRENT_CONDITIONAL_VALID_RAW_HORIZONTAL'if m=='horizontal'else'CURRENT_CONDITIONAL_DYNAMIC_PROJECTION',formal=None))
+    per={}
+    for m in METHODS:
+        subset=[r for r in raw if r['method']==m];matched=sum(k[0]==m for k in mapped);exact_n=sum(r['geometry']is True and r['anchor']is True for r in subset)
+        terminal=sum((a:=audits.get(r['zone']))is not None and a.state=='MATCH' and a.expected_status in ('INVALID','EXPIRED','FAILED_BREAK','CONVERSION_EXPIRED')for r in subset) if m=='horizontal'else 0
+        proved_n=sum(k[0]==m for k in role_proved)
+        per[m]={'raw_geometry_count':len(subset),'independent_geometry_anchor_count':exact_n,
+            'raw_geometry_universe_complete':stats[m]['detector_oracle_full_multiset_equal']is True,
+            'known_local_opposing_role_eligible_geometry_count':matched,'research_auxiliary_role_count':aux[m],
+            'known_valid_raw_role_count':proved_n,'verified_terminal_raw_count':terminal,'known_valid_role_below_obstacle_gate_count':proved_n-matched,
+            'remaining_raw_role_or_identity_unknown_count':max(0,len(subset)-proved_n-terminal),
+            'scope':('CURRENT_LOCAL_HORIZONTAL_VALID_ONLY'if m=='horizontal'else'CURRENT_H4_CONDITIONAL_DYNAMIC_PROJECTION_ONLY'if m in ('trendline','channel')and s.timeframe=='H4'else'CURRENT_H4_AUXILIARY_NOT_EFFECTIVE_OBSTACLE'if m in ('density','impulse_origin')and s.timeframe=='H4'else'ROLE_OR_FINER_SOURCE_UNPROVED'),
+            'formal_fused_membership_verified':False}
+    return {'schema':'GDT_PRIVATE_SEVEN_OBSTACLE_INVENTORY_V1','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY',
+        'instrument_id':s.instrument_id,'source':s.source_id,'period':s.timeframe,'snapshot_id':digest([s.instrument_id,s.source_id,s.timeframe,s.captured_at,s.frame_digest]),
+        'source_frame_sha256':s.frame_digest,'current_previous_ATR20':float(compute_indicators(f).atr20_prev.iloc[-1]),'current_market_label':_stamp(f.index[-1]),'per_method':per,'reasons':dict(reasons),'known_geometry':known,
+        'actual_global_first_obstacle_verified':False,'effective_target':None,'formal':None,'score_authority':False}
+
+def diagnose(detail,inv):
+    if (detail.get('candidate_id')is None or detail.get('snapshot_id')!=inv['snapshot_id']or detail.get('instrument_id')!=inv['instrument_id']or detail.get('execution_period')!=inv['period'] or detail.get('current_market_label')!=inv['current_market_label']):raise ValueError('SEVEN_OBSTACLE_CANDIDATE_BINDING')
+    entry=detail.get('reference_current_close');d=detail.get('direction')
+    out={'scope':'CURRENT_SEVEN_METHOD_KNOWN_LOCAL_GEOMETRY_ONLY','M5':'LOCKED','candidate_id':detail['candidate_id'],'snapshot_id':detail['snapshot_id'],'per_method':inv['per_method'],
+         'known_local_nearest_edge':None,'known_local_distance':None,'known_local_method':None,'local_geometric_space_to_risk':None,'global_first_obstacle':None,'effective_target':None,'reference_RR':None,'net_RR':None,'cost_status':'UNKNOWN','score_authority':False,'unknown_nearer_possible':True,'reason':'LOCAL_ROLE_OR_GLOBAL_SCOPE_UNPROVED'}
+    if not _pos(entry)or d not in ('long','short'):return out
+    # Original 4ATR is the execution-period source scale, not an invented
+    # cross-period filter. If absent, retain geometry inventory only.
+    atr=inv.get('current_previous_ATR20')
+    if not _pos(atr):return out
+    desired='resistance'if d=='long'else'support';eligible=[]
+    for r in inv['known_geometry']:
+        if r['role']!=desired:continue
+        lo,hi=r['bounds']
+        if hi<entry if d=='long'else lo>entry:continue
+        edge=lo if d=='long'else hi;distance=max(0.,edge-entry if d=='long'else entry-edge)
+        if distance<=4*atr:eligible.append((distance,edge,r['method']))
+    if not eligible:return {**out,'reason':'NO_KNOWN_LOCAL_OPPOSING_GEOMETRY_WITHIN_4ATR'}
+    closest=min(x[0]for x in eligible);rows=[x for x in eligible if x[0]==closest]
+    if closest==0 or len(rows)!=1:return {**out,'reason':'KNOWN_LOCAL_GEOMETRY_OVERLAPPING_OR_TIED'}
+    distance,edge,m=rows[0]
+    out.update(known_local_nearest_edge=edge,known_local_distance=distance,known_local_method=m,reason='NEAREST_KNOWN_RAW_LOCAL_GEOMETRY_NOT_EFFECTIVE_FIRST_OBSTACLE')
+    stop=detail.get('conditional_model_protection')
+    # Raw boundary / model risk at observed composite close. This is not a
+    # buffered target, RR or a fill claim; other closer unknowns may exist.
+    if _pos(stop)and (stop<entry if d=='long'else stop>entry):out['local_geometric_space_to_risk']=distance/abs(entry-stop)
+    return out
