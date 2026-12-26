@@ -50,6 +50,12 @@ jobs:
           LOCK
           .ci-env/bin/python -m pip install --require-hashes --only-binary=:all: --no-cache-dir -r .ci-env/public-ci-wheels.lock
           .ci-env/bin/python -m pip check
+      - name: Independent public core import smoke (no market or DB)
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" PYTHONNOUSERSITE=1 .ci-env/bin/python -I -B scripts/hybrid_public_smoke.py
       - name: Strict synthetic-only scope
         shell: bash
         working-directory: source

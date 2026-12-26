@@ -38,3 +38,12 @@ Pages 发布、Mac关机云端连续运行、连续7天和30天验收均 NOT_RUN
 `audit` 在可信外部 adapter 独立验证真实 runner、公开报告绑定及实际发布回读后才能
 计入连续7或30个 Adelaide 自然日。合成、缺失、失败、未确认、重复发布不通过。
 当前独立 adapter 尚未启用；公开发布权、云端私有数据及真实共享锁仍未核验。
+
+## 独立安装后公共核心 smoke
+
+使用 Python 3.12 已按 `requirements.lock` 安装的干净公共 checkout，执行：
+`python -I -B scripts/hybrid_public_smoke.py`。CI 使用现有已校验 wheel SHA 的临时
+环境并清空继承环境。验证全部7项依赖版本、14项共用核心导入路径、评分冻结链和空白行情
+owner registry；阻断 socket、SQLite 连接及子进程，不访问真实行情或发布。
+这是实际公共代码导入就绪检查，不等于独立云端扫描或正式部署。真实源 owner/合法持久化、
+免费账户凭据接入、跨主机互斥、公开衍生权及独立发布回读仍需验证。
