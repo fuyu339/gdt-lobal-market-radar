@@ -9,7 +9,7 @@ from dataclasses import dataclass,replace
 import math
 import pandas as pd
 from . import (ProductionZone,Reaction,WEIGHTS,cluster_price_candidates,
-               _local_stars,_overlap,_utc,_id,position_C,position_T)
+               _local_stars,_overlap,_utc,_id,position_C,position_T,basis_recency_key)
 METHODS=("horizontal","density","impulse_origin","trendline","channel","gap","fibonacci")
 RULES=("10.1","12.2–12.9","13.1","14.2–14.5","15.1–15.4","16.1")
 
@@ -83,7 +83,7 @@ def _fuse(period,evidence,cutoff):
         # Keep latest 5 structural evidence records; separately dedup reaction
         # events across methods; distinct timestamps <5 same-period bars not
         # independently counted.
-        recent=sorted(members,key=lambda e:(_utc(e.zone.confirmed_at),e.zone.zone_id),reverse=True)[:5]
+        recent=sorted(members,key=lambda e:basis_recency_key(e.zone),reverse=True)[:5]
         event_map={}
         for e in recent:
             for rid,r in zip(e.reaction_ids,e.zone.reactions):

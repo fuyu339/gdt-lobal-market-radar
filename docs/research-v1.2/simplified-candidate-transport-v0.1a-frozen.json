@@ -1,0 +1,13 @@
+{
+  "version": "SIMPLIFIED-TRANSPORT-0.1a",
+  "base_score_sha256": "d4a7a1dab278764573b520c20147a49b071f4b373f8c1f5576e80cdbca1ad98f",
+  "scope": "statistically equivalent input transport of an exact independently counted PA K1–K3 sum, no assignment to individual checks",
+  "PA_aggregate_schema": {
+    "K13_count": "integer 0..3",
+    "K4": "tri-state",
+    "K5": "tri-state"
+  },
+  "formula": "2*K13_count, equivalent to sum of 3 binary 2-point features; K4/K5 separately unknown/known; never infer individual K1/K2/K3",
+  "actual_nominal_risk": "private conditional historical original time label, not actual 08:30 release or market price",
+  "unchanged": "all weights, lower/upper bound, min85, no RR gate, formal RR1.5, M5 LOCKED"
+}

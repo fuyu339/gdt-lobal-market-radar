@@ -115,6 +115,23 @@ class ObstacleEvidence:
                    _attr(z,"active"),evidence_verified,_attr(z,"zone_stars"),kind)
 
 @dataclass(frozen=True)
+class PATargetScope:
+    """One exact-origin nearest/empty synthetic proof transport.
+
+    Not a signer. The isolated raw bridge independently recomputes and
+    binds each candidate's scope before using this transport. Real adapter
+    explicitly rejects it; actual full obstacle set remains mandatory.
+    """
+    anchor:float
+    prior_atr:float
+    direction:str
+    signal_at:Any
+    disposition:str
+    obstacle:ObstacleEvidence|None
+    proof_id:str
+
+
+@dataclass(frozen=True)
 class QuoteEvidence:
     buy:float|None=None
     sell:float|None=None
@@ -133,6 +150,10 @@ class EntryEvidence:
     # Explicit confirmation that lower TF or time-stamped tick/quote establishes
     # sequence in an otherwise ambiguous completed bar. No guessed OHLC order.
     path_sequence_resolved:bool|None=None
+
+# Compatibility aliases; both methods consume the same source-bound technical path.
+from src.production.lifecycle.live_quote_path import VerifiedLiveQuotePath as PALiveQuotePath, live_quote_path_digest as pa_live_quote_path_digest
+
 
 @dataclass
 class PAContext:
@@ -154,6 +175,8 @@ class PAContext:
     higher_structure_verified:bool|None=None
     zone_set_verified:bool|None=None
     obstacles_verified:bool|None=None
+    scoped_target_lane:str|None=None
+    scoped_targets:Mapping[str,PATargetScope]|None=None
     direction_allowed:bool|None=None
     liquidity_valuation_clear:bool|None=None
     path_conflict_clear:bool|None=None
@@ -166,6 +189,7 @@ class PAContext:
     # Optional explicit UTC or exchange-local cutoff for live quote beyond last closed bar.
     analysis_cutoff:Any=None
     cost_basis:Any=None
+    live_quote_path:PALiveQuotePath|None=None
     # No live quotes are inferred from daily OHLC.
 
 @dataclass
@@ -332,6 +356,56 @@ def _target(obstacles,d,entry,atr,at,exclude,*,complete=True):
     if unknown_dist and (nearest is None or min(unknown_dist)<=nearest[0]): return None,UNKNOWN
     return (nearest[2],TRUE) if nearest else (None,FALSE)
 
+def _path_target(ctx,obstacles,key,d,anchor,atr,at,exclude):
+    """Return independent per-origin target, availability and verified bit.
+
+    Legacy full-universe behavior is untouched. In scoped synthetic mode
+    missing, wrong-origin, stale, wrong-side or unreadable scope stays
+    UNKNOWN for this path only, not false or another path's nearest.
+    """
+    if ctx.scoped_targets is None and ctx.scoped_target_lane is None:
+        x,state=_target(obstacles,d,anchor,atr,at,exclude,complete=ctx.obstacles_verified)
+        return x,state,ctx.obstacles_verified,None
+    if ctx.scoped_target_lane!="SYNTHETIC_SCOPED_PA_RULE_AUDIT_ONLY":return None,UNKNOWN,None,None
+    try:
+        s=ctx.scoped_targets.get(key)
+        if (not isinstance(s,PATargetScope) or not finite(anchor) or not finite(atr)
+            or float(s.anchor)!=float(anchor) or float(s.prior_atr)!=float(atr)
+            or s.direction!=d or ts(s.signal_at)!=ts(at)
+            or not isinstance(s.proof_id,str) or len(s.proof_id)!=64
+            or any(c not in "0123456789abcdef" for c in s.proof_id)):
+            return None,UNKNOWN,None,None
+        if s.disposition=="AUDITED_EMPTY_4ATR" and s.obstacle is None:
+            return None,FALSE,True,s.proof_id
+        if s.disposition!="AUDITED_NEAREST" or type(s.obstacle) is not ObstacleEvidence:
+            return None,UNKNOWN,None,None
+        x,state=_target((s.obstacle,),d,anchor,atr,at,exclude,complete=True)
+        return (x,TRUE,True,s.proof_id) if state==TRUE and x==s.obstacle else (None,UNKNOWN,None,None)
+    except (AttributeError,TypeError,ValueError):return None,UNKNOWN,None,None
+
+
+def pa_scope_anchors(frame,direction,signal_idx,pattern_name,tick):
+    """Original E1 signal close, breakout and three limit anchors.
+
+    Independent exact signal-time scope is required for each distinct
+    origin; no later quote substitutes for the E1 frozen target. The
+    pattern's start determines prior ATR, including a two-bar engulfing.
+    """
+    if direction not in ("long","short") or not finite(tick) or tick<=0 or not 0<=signal_idx<len(frame):
+        raise ValueError("INVALID_PA_SCOPE_ANCHOR_INPUT")
+    i=signal_idx
+    if pattern_name=="PINBAR" and pinbar(frame.iloc[i],direction):start=i
+    elif pattern_name=="ENGULFING" and i>0 and engulfing(frame.iloc[i-1],frame.iloc[i],direction):start=i-1
+    else:raise ValueError("PA_SCOPE_CORE_PATTERN_NOT_OBSERVED")
+    sig=_combined(frame,start,i);F,_,_,_=_pattern_metrics(sig)
+    H,Lo,C=sig["high"],sig["low"],sig["close"];long=direction=="long"
+    be=float(H+tick if long else Lo-tick)
+    out={"STANDARD":float(C),"E1":float(C),"E2":be,"E3_BODY":be,"E3_RANGE":be,"E4":be}
+    for name,ratio in (("E5",.382),("E6",.5),("E7",.618)):
+        out[name]=float(H-ratio*F if long else Lo+ratio*F)
+    return start,out
+
+
 def _rr(entry,stop,target,d,win=0.,loss=0.):
     if not all(finite(v) for v in (entry,stop,target,win,loss)):return None
     if min(entry,stop,target)<=0 or min(win,loss)<0:return None
@@ -386,6 +460,17 @@ def _hit(bar,price,mode,d):
     if mode=="breakout": return bar.high>=price if d=="long" else bar.low<=price
     if mode=="limit": return bar.low<=price if d=="long" else bar.high>=price
     raise ValueError(mode)
+
+def _live_quote_path_terminal(path,ref,d,ctx,cutoff,last_completed,signal_time):
+    from src.production.lifecycle.live_quote_path import review_live_quote_path
+    tape=ctx.live_quote_path
+    if tape is None:return None
+    if ctx.quote is None:return "PATH_UNKNOWN","LIVE_QUOTE_PATH_EVIDENCE_INVALID",None
+    return review_live_quote_path(tape,direction=d,stop=path.stop,target=path.target,source=ctx.quote.source,
+        ref_source=ref.source,ref_at=ref.observed_at,ref_price=ref.price,current_at=ctx.quote.observed_at,
+        current_bid=ctx.quote.sell,current_ask=ctx.quote.buy,last_completed=last_completed,
+        known_not_before=signal_time,cutoff=cutoff)
+
 
 def _lifecycle(path,f,i,end,d,ctx,cutoff):
     """Evaluate bar-by-bar after signal close. No intrabar assumption."""
@@ -503,6 +588,18 @@ def _lifecycle(path,f,i,end,d,ctx,cutoff):
         path.status="UNKNOWN";path.reason="CURRENT_QUOTE_PRECEDES_ENTRY_REFERENCE";return
     if not finite(live):
         path.status="UNKNOWN";path.reason="CURRENT_PRICE_MISSING";return
+    terminal=_live_quote_path_terminal(path,ref,d,ctx,cutoff,f.index[end],f.index[i])
+    if terminal is not None:
+        path.status,path.reason,at=terminal
+        path.current_valid=UNKNOWN if path.status=="PATH_UNKNOWN" else FALSE
+        path.life.append({"status":path.status,"reason":path.reason,"observed_at":str(at) if at is not None else None,
+                          "quote_path_sha256":ctx.live_quote_path.evidence_sha256 if isinstance(ctx.live_quote_path,PALiveQuotePath) else None,
+                          "interpretation":"TECHNICAL_BOUNDARY_OBSERVATION_NOT_FILL"})
+        return
+    if isinstance(ctx.live_quote_path,PALiveQuotePath):
+        path.life.append({"status":"LIVE_QUOTE_PATH_VERIFIED_NO_BOUNDARY",
+                          "quote_path_sha256":ctx.live_quote_path.evidence_sha256,
+                          "interpretation":"TECHNICAL_BOUNDARY_OBSERVATION_NOT_FILL"})
     # A verified path trigger/reference already outside the frozen protection
     # or target cannot be rescued by a later quote. The max/min RR reference
     # is an arithmetic convention, not evidence that entry was executable.
@@ -648,10 +745,13 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
         r.status="REJECTED" if r.PA_Signal==FALSE else "UNKNOWN"
         return r
     # Standard RR nearest verified obstacle frozen at signal close; reference H/L.
-    barrier,barrier_status=_target(obstacles,d,C,atr,signal_cutoff,zone_id,complete=ctx.obstacles_verified)
+    barrier,barrier_status,standard_verified,standard_proof=_path_target(ctx,obstacles,"STANDARD",d,C,atr,signal_cutoff,zone_id)
     r.evidence["obstacle"]=asdict(barrier) if barrier else None
     r.evidence["obstacle_list_verified"]=ctx.obstacles_verified
-    if barrier and ctx.obstacles_verified is True:
+    if ctx.scoped_targets is not None:
+        r.evidence["standard_scoped_target_verified"]=standard_verified
+        r.evidence["standard_scoped_target_proof_id"]=standard_proof
+    if barrier and standard_verified is True:
         near=barrier.lower if long else barrier.upper
         r.RR_standard=(near-H)/F if long else (Lo-near)/F
     pre=f.iloc[max(0,start-20):start]
@@ -665,7 +765,7 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
     higher=str(ctx.market_directions.get(ref_tf,"UNKNOWN")).lower()
     trend_ok=higher in ({"long","up","bullish","上涨"} if long else {"short","down","bearish","下跌"})
     k4=None if ctx.higher_structure_verified is not True or higher=="unknown" or not finite(ctx.higher_retracement) or ref_tf is None else trend_ok and 0<=ctx.higher_retracement<=.618
-    k5= r.RR_standard>=1.5 if r.RR_standard is not None else None if barrier_status==UNKNOWN or ctx.obstacles_verified is not True else False
+    k5= r.RR_standard>=1.5 if r.RR_standard is not None else None if barrier_status==UNKNOWN or standard_verified is not True else False
     r.K={f"K{j}":tri(bool(k) if k is not None else None) for j,k in enumerate((k1,k2,k3,k4,k5),1)}
     r.PA_Stars=sum(x==TRUE for x in r.K.values())
     maxstars=r.PA_Stars+sum(x==UNKNOWN for x in r.K.values())
@@ -673,7 +773,8 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
     if r.PA_Signal!=TRUE:
         r.PA_Pass=r.PA_Signal;r.eligible=r.PA_Signal;r.status="REJECTED" if r.PA_Signal==FALSE else "UNKNOWN";return r
     # All legal paths calculated independently, no RR_best substitution.
-    if not finite(ctx.tick) or ctx.tick<=0 or ctx.tick_verified is not True or ctx.obstacles_verified is not True:
+    if (not finite(ctx.tick) or ctx.tick<=0 or ctx.tick_verified is not True
+        or (ctx.obstacles_verified is not True and ctx.scoped_target_lane!="SYNTHETIC_SCOPED_PA_RULE_AUDIT_ONLY")):
         r.reasons.append("TICK_OR_NEAREST_OBSTACLE_UNVERIFIED");return r
     tick=ctx.tick
     eurh4=ctx.instrument.upper().replace("/","").replace("_","")=="EURUSD" and ctx.timeframe=="H4"
@@ -701,7 +802,10 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
         # first obstacle is frozen at that close, not reselected using the
         # future first quote (which may already have crossed it).
         anchor=C if path_id=="E1" else entry
-        path_barrier,path_barrier_status=_target(obstacles,d,anchor,atr,signal_cutoff,zone_id,complete=ctx.obstacles_verified)
+        path_barrier,path_barrier_status,path_verified,path_proof=_path_target(ctx,obstacles,path_id,d,anchor,atr,signal_cutoff,zone_id)
+        path_ctx=copy(ctx);path_ctx.obstacles_verified=path_verified
+        if ctx.scoped_targets is not None:
+            r.evidence.setdefault("path_scoped_target_receipts",{})[path_id]={"verified":path_verified,"proof_id":path_proof}
         target=float(path_barrier.lower-target_buffer if long else path_barrier.upper+target_buffer) if path_barrier is not None else None
         r.evidence.setdefault("path_obstacles",{})[path_id]=asdict(path_barrier) if path_barrier else {"status":path_barrier_status}
         path=PAPath(path_id,entry_type,entry,stop,target,"WAIT_ENTRY","PLANNED")
@@ -709,11 +813,11 @@ def evaluate_pa(frame, direction, signal_idx, zone:ZoneEvidence|None, obstacles,
         else:_lifecycle(path,f,i,cutoff_idx,d,ctx,cutoff)
         path.score,path.score_detail,path.score_receipt=_score(d,zone,ctx,r.PA_Stars,touched,reaction,
             path.rr_net if path.rr_status=="VERIFIED" else None,path.status,cutoff_idx-i,r.K)
-        path.common_pass=_common(ctx,r.A_pass,path,path.rr_net if path.rr_status=="VERIFIED" else None,r)
+        path.common_pass=_common(path_ctx,r.A_pass,path,path.rr_net if path.rr_status=="VERIFIED" else None,r)
         # Scorable independent method evidence is separate from general
         # common/asset eligibility. A complete PA path may be TRUE while
         # Common_Pass=UNKNOWN (Chapter 32), never enter a formal rank then.
-        ready=tri_and(r.A_pass,r.PA_Signal,path.current_valid,ctx.obstacles_verified,
+        ready=tri_and(r.A_pass,r.PA_Signal,path.current_valid,path_verified,
             path.rr_status=="VERIFIED" if path.rr_status!="UNKNOWN" else None,cutoff_idx-i<6)
         path.formal_score_ready=ready
         if path.status=="CURRENT" and path.rr_status=="VERIFIED":

@@ -1,0 +1,38 @@
+{
+  "version": "SIMPLIFIED-CANDIDATE-DISPLAY-0.2-20261225",
+  "owner_approval": {
+    "received_adelaide": "PUBLIC_PROVENANCE_REDACTED",
+    "message_id": "PUBLIC_PROVENANCE_REDACTED",
+    "supersedes": [
+      "85-point original candidate display",
+      "80-point intermediate candidate display"
+    ]
+  },
+  "scope": "independent candidate report only; no change to score arithmetic or formal qualification",
+  "baseline_score_sha256": "d4a7a1dab278764573b520c20147a49b071f4b373f8c1f5576e80cdbca1ad98f",
+  "current_threshold": 70,
+  "comparison_thresholds": [
+    70,
+    80,
+    85,
+    90
+  ],
+  "labels": {
+    "95": "极高质量·优先关注",
+    "90": "高质量·重点关注",
+    "85": "较高质量·值得关注",
+    "80": "潜在机会·关注",
+    "70": "一般机会·观察",
+    "below_threshold": "后台研究"
+  },
+  "eligible": "unblocked candidate with reliable unrounded lower score >= chosen display threshold; upper bound never qualifies, no forcing or score adjustment",
+  "ranking": "per-market maximum 10 unique instruments; descending reliable lower score, stable identity tie-break; preserve already-observed conflicts and no PA/G stacking",
+  "risk": "RR<1.5 or RR unknown is not a candidate hard gate; report its status and risk; unchanged known invalid/data/lifecycle gates",
+  "backward_compatibility": "unchanged default historical assess()/rank() threshold85 with legacy result schema/labels; old receipts not reinterpreted; current CLI explicitly70; explicit research threshold80/90 allowed; new policy metadata required for nonlegacy reports",
+  "formal_unchanged": {
+    "RR_min": 1.5,
+    "M5": "LOCKED",
+    "original_17_14": "NOT_RUN",
+    "existing_pages": "unchanged"
+  }
+}

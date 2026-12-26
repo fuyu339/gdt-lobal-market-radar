@@ -159,6 +159,7 @@ class DynamicRoleAudit:
     event_path:tuple
     reaction_ledger:tuple
     reasons:tuple
+    recognition:dict|None=None
 
 def audit_dynamic_role(frame,zone,method):
     """Independently classify a projected line/channel at the closed prefix.
@@ -168,11 +169,19 @@ def audit_dynamic_role(frame,zone,method):
     a promoted dynamic conversion. Dynamic break paths are diagnostic only: the specification does not
     authorize an expiry window or permanent failed-break exclusion.
     """
-    def unknown(reason,path=(),known=None,value=None,events=()):
-        return DynamicRoleAudit("UNKNOWN",zone.kind,known,value,tuple(path),tuple(events),(reason,))
+    def unknown(reason,path=(),known=None,value=None,events=(),recognition=None):
+        return DynamicRoleAudit("UNKNOWN",zone.kind,known,value,tuple(path),tuple(events),(reason,),recognition)
     tf=zone.timeframe;right=1 if tf=="MN" else 2
     if method not in ("trendline","channel") or tf not in ("MN","W1","D1","H4") or zone.kind not in ("support","resistance"):
         return unknown("DYNAMIC_METHOD_OR_ROLE_INVALID")
+    if (not isinstance(frame,pd.DataFrame) or not isinstance(frame.index,pd.DatetimeIndex)
+        or frame.index.tz is None or "is_closed" not in frame or not frame.is_closed.isin([True,1]).all()):
+        return unknown("DYNAMIC_CLOSED_SOURCE_PREFIX_REQUIRED")
+    if (zone.evidence_types!=(method,) or zone.active is not False or zone.role_status!="AUXILIARY_CANDIDATE"
+        or zone.zone_version!=1 or zone.zone_stars!=2. or zone.test_count!=0 or zone.reactions
+        or zone.reaction_atr is not None or zone.last_test_at is not None or zone.first_recognized_at is not None
+        or zone.parent_zone_id is not None or zone.parent_stars is not None):
+        return unknown("DYNAMIC_RAW_CANDIDATE_STATE_MISMATCH")
     try:
         o,h,l,c=(list(map(float,frame[k])) for k in ("open","high","low","close"))
         anchors=tuple(int(frame.index.get_loc(t)) for t in zone.anchor_dates)
@@ -215,6 +224,44 @@ def audit_dynamic_role(frame,zone,method):
     value=project(n-1)+shift
     if known!=zone.confirmed_idx or zone.created_idx!=known or not _close(value,zone.zone_lower) or not _close(value,zone.zone_upper):
         return unknown("DYNAMIC_PROJECTION_OR_AVAILABILITY_MISMATCH",known=known,value=value,events=events)
+    expected_id=sha256((tf+"|"+zone.kind+"|"+method+"|"+repr(tuple(str(frame.index[j]) for j in anchors))).encode()).hexdigest()[:20]
+    if zone.zone_id!=expected_id or zone.created_at!=frame.index[known] or zone.confirmed_at!=frame.index[known]:
+        return unknown("DYNAMIC_RAW_ID_OR_KNOWLEDGE_TIME_MISMATCH",known=known,value=value,events=events)
+    # Prove the actual base triple existed at its earliest third-test
+    # recognition prefix, and channel opposite anchors at channel recognition.
+    # This is a recheck of the generated triple/anchors, not a new formal
+    # extra anchor spacing or trendline selection rule.
+    bp=_pivots(seq[:third[3]+1],base_role,right)
+    if (u,v,w) not in tuple(zip(bp,bp[1:],bp[2:])):
+        return unknown("DYNAMIC_BASE_ORIGIN_PREFIX_ANCHORS_UNVERIFIED",known=known,value=value,events=events)
+    if method=="channel" and not all(j in _pivots(opposite[:known+1],zone.kind,right) for j in (x,y)):
+        return unknown("CHANNEL_ORIGIN_PREFIX_OPPOSITE_ANCHORS_UNVERIFIED",known=known,value=value,events=events)
+    # Immutable recognition evidence: freeze anchor prices, projection at
+    # original recognition, and each first reaction value measured only up
+    # through its own availability. The old current-cutoff reaction ledger
+    # remains separate (its maximum may legitimately grow over five bars).
+    import json
+    anchor_rows=[]
+    for pos,j in enumerate(anchors):
+        k=base_role if pos<3 else zone.kind
+        series=l if k=="support" else h
+        anchor_rows.append((k,j,str(frame.index[j]),float(series[j]),str(frame.index[j+right])))
+    reaction_rows=[]
+    for k,j,q,available,_,_ in events:
+        p=l[j] if k=="support" else h[j]
+        moves=[(h[m]-p if k=="support" else p-l[m])/atr[j-1] for m in range(j+1,available+1)]
+        hit=next(m for m,v in enumerate(moves,j+1) if v>=.5)
+        reaction_rows.append((k,j,q,hit,available,str(frame.index[available]),float(max([0.]+moves))))
+    origin={"raw_zone_id":zone.zone_id,"method":method,"timeframe":tf,"role":zone.kind,
+            "base_role":base_role,"base_recognition_at":str(frame.index[third[3]]),
+            "market_recognition_at":str(frame.index[known]),"recognition_idx":known,
+            "projected_boundary_at_recognition":float(project(known)+shift),
+            "base_boundary_at_base_recognition":float(project(third[3])),
+            "slope_per_period":float(slope),"parallel_offset":float(shift),
+            "anchor_time_price_confirmations":tuple(anchor_rows),"causal_reactions_at_own_availability":tuple(reaction_rows),
+            "origin_ohlc_prefix_sha256":sha256(json.dumps([(str(t),o[j],h[j],l[j],c[j]) for j,t in enumerate(frame.index[:known+1])],separators=(",",":"),allow_nan=False).encode()).hexdigest(),
+            "actual_publication_verified":False,"formal_role_or_version_verified":False}
+    origin["recognition_sha256"]=sha256(json.dumps(origin,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
     # Dynamic conversion is deliberately not granted: a causal confirmed
     # opposite retest requires independent role semantics and a new version.
     def lifecycle(kind,boundary,start):
@@ -243,9 +290,9 @@ def audit_dynamic_role(frame,zone,method):
     if method=="channel":
         base_status,base_path=lifecycle(base_role,project,third[3])
         audit_path.extend(("BASE_"+p[0],*p[1:]) for p in base_path)
-        if base_status!="VALID":return unknown("CHANNEL_BASE_"+base_status,audit_path,known,value,events)
+        if base_status!="VALID":return unknown("CHANNEL_BASE_"+base_status,audit_path,known,value,events,origin)
     state,path=lifecycle(zone.kind,lambda j:project(j)+shift,known);audit_path.extend(path)
-    if state!="VALID":return unknown("DYNAMIC_"+state,audit_path,known,value,events)
+    if state!="VALID":return unknown("DYNAMIC_"+state,audit_path,known,value,events,origin)
     # Ch12.5 requires confirmed geometric anchors and an effective third
     # reaction; Ch12.1 already consolidates same-kind anchors <3 bars.
     # The Ch12.2/46 five-bar minimum is for counting independent tests,
@@ -255,7 +302,7 @@ def audit_dynamic_role(frame,zone,method):
     # geometry reactions; independent member/scoring ledgers still enforce
     # >=5 bars between credited tests. This geometric ledger does not
     # itself create tests, ratings, or a role conversion.
-    return DynamicRoleAudit("VERIFIED",zone.kind,known,value,tuple(audit_path),tuple(events),())
+    return DynamicRoleAudit("VERIFIED",zone.kind,known,value,tuple(audit_path),tuple(events),(),origin)
 
 @dataclass(frozen=True)
 class AuxiliaryRetestEvidenceAudit:

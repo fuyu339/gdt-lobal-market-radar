@@ -8,6 +8,7 @@ mechanical adjustment and obstacle completeness remain separately gated.
 from dataclasses import dataclass,asdict,replace
 from itertools import combinations
 from collections import Counter
+from numbers import Integral,Real
 from hashlib import sha256
 import json,math
 import pandas as pd
@@ -15,6 +16,7 @@ from .calculation import METHODS
 from .automatic import calculate_automatic_structure
 from .role_audit import audit_horizontal_role,audit_dynamic_role
 from . import Reaction
+from .period_scope import review_periods,detector_scope_matches,ETF
 
 TF=("MN","W1","D1","H4")
 def digest(x):return sha256(json.dumps(x,sort_keys=True,separators=(",",":"),default=str,allow_nan=False).encode()).hexdigest()
@@ -22,21 +24,86 @@ def stamp(x):
     t=pd.Timestamp(x)
     if t.tzinfo is None:raise ValueError("naive timestamp")
     return t.tz_convert("UTC")
-def prefix(f,cut,instrument):
+def prefix(f,cut,instrument,*,availability_cutoff=None):
+    """Exact completed market prefix, optionally with an observed-data clock.
+
+    Legacy/synthetic mode keeps its original close-clock contract. Explicit
+    mode does not silently drop unavailable rows or invent publication/revision
+    times: that would change the raw geometry and conceal missing evidence.
+    The decision cutoff is separate from nominal bar dates.
+    """
+    cut=stamp(cut)
+    deadline=stamp(availability_cutoff) if availability_cutoff is not None else None
+    if deadline is not None and deadline<cut:raise ValueError("AVAILABILITY_BEFORE_MARKET_CUTOFF")
     if not isinstance(f,pd.DataFrame) or not isinstance(f.index,pd.DatetimeIndex) or f.index.tz is None or not f.index.is_unique or not f.index.is_monotonic_increasing:
         raise ValueError("invalid chronology or duplicate bar")
     f=f.loc[f.index<=cut]
     if not len(f) or not all(c in f for c in ("instrument_id","open","high","low","close","is_closed")) or not f.instrument_id.eq(instrument).all():
         raise ValueError("missing or cross-asset identity")
     if "source_id" in f and (f.source_id.isna().any() or f.source_id.nunique()!=1):raise ValueError("mixed or missing source identity")
+    if deadline is not None:
+        required={"source_id","timeframe","bar_start","bar_end","published_at","revision","retrieved_at"}
+        if not required.issubset(f.columns):raise ValueError("EXPLICIT_AVAILABILITY_PROVENANCE_MISSING")
+        unknown={"","UNKNOWN","UNVERIFIED","NONE","NULL","N/A","NA"}
+        if (not isinstance(instrument,str) or instrument.strip().upper() in unknown
+            or not all(isinstance(v,str) and v.strip().upper() not in unknown for v in f.source_id)
+            or not all(isinstance(v,str) and v in TF for v in f.timeframe) or f.timeframe.nunique()!=1):
+            raise ValueError("EXPLICIT_AVAILABILITY_SOURCE_OR_PERIOD_UNKNOWN")
+    previous=None
     for i,r in f.iterrows():
         a,b,c,d=map(float,(r.open,r.high,r.low,r.close))
         if not all(math.isfinite(v) and v>0 for v in (a,b,c,d)) or not c<=min(a,d)<=max(a,d)<=b or r.is_closed not in (True,1):
             raise ValueError("invalid OHLC/closed status")
-        if "published_at" in f and stamp(r.published_at)>stamp(i):raise ValueError("future publication")
+        if deadline is None:
+            if "published_at" in f and stamp(r.published_at)>stamp(i):raise ValueError("future publication")
+            continue
+        # Exact raw bar revision at the selected source-vintage cutoff.
+        # Missing revision publication can be inferred only for explicit
+        # revision zero, when the original publication is authoritative.
+        start,end=stamp(r.bar_start),stamp(r.bar_end)
+        pub,ret=stamp(r.published_at),stamp(r.retrieved_at)
+        revision=r.revision
+        if isinstance(revision,bool) or not isinstance(revision,Integral) or revision<0:
+            raise ValueError("EXPLICIT_REVISION_ID_UNKNOWN")
+        if "revision_published_at" in f:rev=stamp(r.revision_published_at)
+        elif revision==0:rev=pub
+        else:raise ValueError("EXPLICIT_REVISION_PUBLICATION_UNKNOWN")
+        if (start>=end or end!=stamp(i) or (previous is not None and previous>start)
+                or not end<=pub<=rev<=ret<=deadline):
+            raise ValueError("EXPLICIT_RAW_AVAILABILITY_OR_BAR_CLOCK_INVALID")
+        previous=end
     return f
 
-def oracle(f,tf,*,include_points=False):
+def independent_geometry_signature(kind,lo,hi,anchors,*,exact_oracle_rows=()):
+    """Repair round dispatch only after exact independent binary endpoint proof.
+
+    Existing ten-decimal comparison and all candidate/role/causal gates are
+    unchanged. NumPy scalars can round differently than Python float for the
+    same represented binary value. Never normalize a nearby different value,
+    an ambiguous identity, or an endpoint whose conversion loses precision.
+    """
+    anchors=tuple(anchors)
+    legacy=(kind,round(lo,10),round(hi,10),anchors)
+    try:
+        if any(isinstance(v,bool) or not isinstance(v,Real) for v in (lo,hi)):return legacy,None
+        values=tuple(float(v) for v in (lo,hi))
+        if not all(math.isfinite(v) for v in values):return legacy,None
+        if any(v.as_integer_ratio()!=x.as_integer_ratio() for v,x in zip((lo,hi),values)):return legacy,None
+        canonical=(kind,round(values[0],10),round(values[1],10),anchors)
+        if canonical==legacy:return legacy,None
+        matched=[r for r in exact_oracle_rows if r[0]==kind and tuple(r[3])==anchors]
+        if len(matched)!=1:return legacy,None
+        expected=matched[0]
+        # hex binds exact binary representation, including sign of zero.
+        if tuple(x.hex() for x in values)!=tuple(float(x).hex() for x in expected[1:3]):return legacy,None
+        witness={"status":"ROUND_DISPATCH_ONLY_EXACT_BINARY_ENDPOINTS","exact_binary_endpoints":True,
+                 "independent_original_role_anchor_identity_count":1,"original_precision_decimals":10,
+                 "exact_endpoint_proof_sha256":digest([kind,anchors,tuple(x.hex() for x in values)])}
+        return canonical,{**witness,"witness_sha256":digest(witness)}
+    except (ValueError,TypeError,AttributeError,OverflowError):return legacy,None
+
+
+def oracle(f,tf,*,include_points=False,include_exact_geometry=False):
     n=len(f);H=list(map(float,f.high));L=list(map(float,f.low));C=list(map(float,f.close))
     tr=[H[0]-L[0]]+[max(H[i]-L[i],abs(H[i]-C[i-1]),abs(L[i]-C[i-1])) for i in range(1,n)]
     atr=[None]*19+[math.fsum(tr[i-19:i+1])/20 for i in range(19,n)] if n>=20 else [None]*n
@@ -62,12 +129,15 @@ def oracle(f,tf,*,include_points=False):
             if (H[j]-v if kind=="support" else v-L[j])>=.5*a:
                 return "CONFIRMED",max(confirmed,j)
         return ("FAILED" if i+5<n else "TESTING"),None
-    stores={m:[] for m in METHODS}
+    if include_exact_geometry and not include_points:raise ValueError("EXACT_GEOMETRY_REQUIRES_SOURCE_POINTS")
+    stores={m:[] for m in METHODS};exact_stores={m:[] for m in METHODS} if include_exact_geometry else None
+    def result():return (stores,points,exact_stores) if include_exact_geometry else (stores,points) if include_points else stores
     # Signatures retain distinct geometries for same anchor dates. Round
     # comparison only to 10 decimal places to absorb summation order error.
     def emit(m,kind,lo,hi,indices):
         stores[m].append((kind,round(lo,10),round(hi,10),tuple(indices)))
-    if n<20 or not atr[-1]:return (stores,points) if include_points else stores
+        if exact_stores is not None:exact_stores[m].append((kind,float(lo),float(hi),tuple(indices)))
+    if n<20 or not atr[-1]:return result()
     a=atr[-1];last=n-1
     for kind in ("support","resistance"):
         seq=[p for p in points if p[1]==kind]
@@ -121,7 +191,7 @@ def oracle(f,tf,*,include_points=False):
                 value=q[2]+(p[2]-q[2])*ratio
                 if any(max(0.,lo-value,value-hi)<=.25*a for _,lo,hi,_ in stores["horizontal"]):
                     emit("fibonacci","unknown",value,value,(p[0],q[0]))
-    return (stores,points) if include_points else stores
+    return result()
 
 
 def _tr_atr(f):
@@ -178,7 +248,12 @@ def _independent_nested_event_id(f,fin,kind,i,available_idx):
     payload="|".join((kind,"CONTIGUOUS_EPISODE","SYNTHETIC_RAW_SCENARIO","SYNTHETIC_CONTINUOUS_4H",stamp(part.index[first]).isoformat(),stamp(part.index[last]).isoformat(),price.hex()))
     return sha256(payload.encode()).hexdigest()
 
-def _verify_reaction(f,fin,z,r,arrays,*,audited_break_indices=()):
+def _verified_reaction_event_key(f,z,r,arrays,*,audited_break_indices=()):
+    """Every individual reaction must first pass its own independent checks.
+
+    The returned key is ONLY the input to the finest-source identity mapper,
+    not a proof that a reaction's geometry, strength, clock or role is valid.
+    """
     h,l,c,a=arrays;i=r.anchor_idx
     if i<20 or not a[i-1] or i>=len(f)-1:return None
     kind=z.kind
@@ -196,7 +271,31 @@ def _verify_reaction(f,fin,z,r,arrays,*,audited_break_indices=()):
     j=next((k for k,val in enumerate(values,i+1) if val>=.5),None)
     right=1 if z.timeframe=="MN" else 2
     if j is None or r.confirmed_idx!=i+right or r.available_idx!=max(j,i+right) or r.last_observed_at!=f.index[last] or not math.isclose(r.reaction_atr,max([0.]+values),rel_tol=1e-12,abs_tol=1e-12):return None
-    return _independent_nested_event_id(f,fin,kind,i,r.available_idx)
+    return kind,i,r.available_idx
+
+
+def _verify_reaction(f,fin,z,r,arrays,*,audited_break_indices=()):
+    key=_verified_reaction_event_key(f,z,r,arrays,audited_break_indices=audited_break_indices)
+    return None if key is None else _independent_nested_event_id(f,fin,*key)
+
+
+def _new_review_reaction_verifier(f,fin,arrays):
+    """One private period-prefix identity cache, discarded after this review.
+
+    The reviewer owns the exact read-only period/finest-prefix frames.
+    Neither scope nor memo is accepted from callers. Recheck every reaction,
+    including any break-specific shorter observation. Identical identity
+    lookup inputs may share the *independent* result (including unknown),
+    but invalid or tampered per-reaction inputs never reach the memo.
+    """
+    memo={}
+    def verify(z,r,*,audited_break_indices=()):
+        key=_verified_reaction_event_key(f,z,r,arrays,audited_break_indices=audited_break_indices)
+        if key is None:return None
+        if key not in memo:memo[key]=_independent_nested_event_id(f,fin,*key)
+        return memo[key]
+    return verify
+
 
 def _horizontal_role(f,z,arrays):
     # Independent no-breakout proof; converted/failed/pending transitions
@@ -261,26 +360,45 @@ def _raw_aux_integrity(f,z,method,anchors,arrays,points=None):
         problems.append("AUXILIARY_RAW_STATE_MISMATCH")
     return problems
 
-def _aux_role(f,z,method,anchors,arrays):
-    """Conservative independently evidenced unconverted auxiliary roles.
-    No inferred density role; no unreviewed gap classification or Fibonacci
-    standalone role. Dynamic geometry cannot be frozen into a past signal.
+def impulse_origin_completion_diagnostic(f,z,anchors,arrays):
+    """Legacy threshold/first non-advancing-close geometry diagnostic.
+
+    The user subsequently approved A; this legacy helper alone lacks the
+    exact expected calendar and source-availability proof of the new producer.
+    Formal role/use remains UNKNOWN; this is not a replacement for that proof.
+    Caller must supply the validated market-as-of closed prefix only.
     """
-    h,l,c,a=arrays
-    if method=="impulse_origin":
-        if len(anchors)!=1 or z.kind not in ("support","resistance"):return None
-        i=anchors[0];base=a[i]
-        if not base:return None
-        # First continuous directional run satisfying displacement.
-        sign=1 if z.kind=="support" else -1
-        first=None
-        for j in range(i+1,len(c)):
-            if (c[j]-c[j-1])*sign<=0:break
-            if j-i>=3 and (c[j]-c[i])*sign>=1.5*base:first=j;break
-        if first!=z.confirmed_idx:return None
-        if any((c[j]<=z.zone_lower if sign==1 else c[j]>=z.zone_upper) for j in range(first,len(c))):return None
-        return ("DIRECTIONAL_IMPULSE_UNBROKEN",first)
-    return None  # trendline/channel are audited independently in role_audit.py
+    out={"state":"INVALID_THRESHOLD_GEOMETRY","threshold_idx":None,
+         "threshold_at":None,"first_nonadvancing_idx":None,"first_nonadvancing_at":None,
+         "market_prefix_last_at":str(f.index[-1]),"formal_completion":"UNKNOWN",
+         "formal_role_eligible":False,"clock":"DIAGNOSTIC_NONADVANCING_CLOSE_ONLY"}
+    if len(anchors)!=1 or z.kind not in ("support","resistance"):return out
+    i=anchors[0];h,l,c,a=arrays
+    if not 0<=i<len(c) or not a[i]:return out
+    sign=1 if z.kind=="support" else -1
+    threshold=None;end_observed=None
+    for j in range(i+1,len(c)):
+        if sign*(c[j]-c[j-1])<=0:
+            end_observed=j;break
+        if threshold is None and j-i>=3 and sign*(c[j]-c[i])>=1.5*a[i]:threshold=j
+    if threshold is None or threshold!=z.confirmed_idx or threshold!=z.created_idx or f.index[threshold]!=z.confirmed_at or f.index[threshold]!=z.created_at:return out
+    if not math.isclose(l[i],z.zone_lower,rel_tol=1e-12,abs_tol=1e-12) or not math.isclose(h[i],z.zone_upper,rel_tol=1e-12,abs_tol=1e-12):return out
+    out.update(state="RIGHT_CENSORED_UNCONFIRMED" if end_observed is None else "NONADVANCING_CLOSE_OBSERVED_FORMAL_COMPLETION_UNVERIFIED",
+               threshold_idx=threshold,threshold_at=str(f.index[threshold]),first_nonadvancing_idx=end_observed,
+               first_nonadvancing_at=None if end_observed is None else str(f.index[end_observed]))
+    return out
+
+
+def _aux_role(f,z,method,anchors,arrays):
+    """No complete independent impulse POSITION role proof. Completion is
+    a necessary admission step, never a role grant. Threshold-only role use
+    and direct promotion based on the approved calculation definition remain
+    forbidden.
+
+    Dynamic trendline/channel roles have a separate independent audit. Density,
+    Fibonacci and gaps are handled explicitly at the receipt boundary.
+    """
+    return None
 
 def _gap_lifecycle(z,arrays,synthetic_scope_verified):
     """Only test-sponsored nonmechanical gaps can be classified here."""
@@ -309,6 +427,10 @@ class IndependentStructureReview:
     formal_eligible:bool=False
     obstacle_set_verified:bool=False
     status:str="INDEPENDENT_GEOMETRY_AUDIT_ONLY"
+    # Absent preserves the legacy proof-hash schema. When present this is
+    # source availability at the requested audit cutoff, NOT evidence of
+    # actual historical computation time or authorization.
+    availability_cutoff:str|None=None
     def obstacle_interval(self,entry,target):
         """No audited empty inference: an unknown/missing obstacle can block.
         This review never claims complete universe, even outside known boxes.
@@ -321,12 +443,31 @@ class IndependentStructureReview:
                 "unresolved_near_barriers":near,"scoped_geometry_status":
                     "UNRESOLVED_BARRIER_IN_INTERVAL" if near else "NO_KNOWN_UNRESOLVED_GEOMETRY_IN_INTERVAL" if self.raw_geometry_complete else "GEOMETRY_UNIVERSE_INCOMPLETE"}
     def proof_bound(self):
-        return self.proof_digest==digest([self.instrument_id,self.as_of,self.prefix_digest,self.method_results,self.unresolved,self.verified_horizontal_obstacles,self.verified_auxiliary_obstacles,self.verified_converted_obstacles,self.unresolved_obstacle_candidates,self.verified_exclusions,self.candidate_receipts,self.raw_geometry_complete,self.formal_eligible,self.obstacle_set_verified,self.status])
+        payload=[self.instrument_id,self.as_of,self.prefix_digest,self.method_results,self.unresolved,self.verified_horizontal_obstacles,self.verified_auxiliary_obstacles,self.verified_converted_obstacles,self.unresolved_obstacle_candidates,self.verified_exclusions,self.candidate_receipts,self.raw_geometry_complete,self.formal_eligible,self.obstacle_set_verified,self.status]
+        if self.availability_cutoff is not None:
+            try:
+                if stamp(self.availability_cutoff)<stamp(self.as_of) or any(
+                    stamp(r["known_at"])!=stamp(self.availability_cutoff) or stamp(r["market_as_of"])!=stamp(self.as_of)
+                    for r in self.candidate_receipts):return False
+            except (ValueError,TypeError,KeyError):return False
+            payload.append(self.availability_cutoff)
+        return self.proof_digest==digest(payload)
 
-def _review_prefix(frames,as_of,*,instrument_id,event_frame,synthetic_gap_scope=None):
+def _review_prefix(frames,as_of,*,instrument_id,event_frame,synthetic_gap_scope=None,availability_cutoff=None):
     cut=stamp(as_of)
-    if not instrument_id or set(frames)!=set(TF):raise ValueError("exact four instrument periods required")
-    f={t:prefix(frames[t],cut,instrument_id) for t in TF};fin=prefix(event_frame,cut,instrument_id)
+    deadline=stamp(availability_cutoff) if availability_cutoff is not None else None
+    if not instrument_id:raise ValueError("instrument identity required")
+    periods=review_periods(instrument_id,frames);finest="D1" if periods==ETF else "H4"
+    if deadline is not None and synthetic_gap_scope is not None:
+        raise ValueError("EXPLICIT_AVAILABILITY_CANNOT_AUTHORIZE_SYNTHETIC_GAP")
+    f={t:prefix(frames[t],cut,instrument_id,availability_cutoff=deadline) for t in periods}
+    fin=prefix(event_frame,cut,instrument_id,availability_cutoff=deadline)
+    if deadline is not None:
+        if (any(not x.timeframe.eq(t).all() for t,x in f.items()) or not fin.timeframe.eq(finest).all()
+                or len({x.source_id.iloc[0] for x in [*f.values(),fin]})!=1):
+            raise ValueError("EXPLICIT_AVAILABILITY_CROSS_PERIOD_SOURCE_MISMATCH")
+    if periods==ETF and (synthetic_gap_scope is not None or not fin.equals(f["D1"])):
+        raise ValueError("ETF_EXACT_D1_FINEST_SOURCE_REQUIRED")
     # Explicit fixture-only declaration, never an approval of market rights.
     source_id=synthetic_gap_scope.get("source_id") if isinstance(synthetic_gap_scope,dict) else None
     synthetic_gap_ok=(isinstance(synthetic_gap_scope,dict)
@@ -337,22 +478,56 @@ def _review_prefix(frames,as_of,*,instrument_id,event_frame,synthetic_gap_scope=
         and bool(synthetic_gap_scope.get("reference"))
         and len(fin)>1 and (fin.index.to_series().diff().iloc[1:]==pd.Timedelta(hours=4)).all()
         and all("source_id" in x and x.source_id.eq(source_id).all() for x in [*f.values(),fin]))
-    prefix_hash=digest({"instrument_id":instrument_id,"synthetic_gap_scope":synthetic_gap_scope if synthetic_gap_ok else None,
+    payload={"instrument_id":instrument_id,"synthetic_gap_scope":synthetic_gap_scope if synthetic_gap_ok else None,
         "prefixes":{t:{"ohlc":list(zip(map(str,x.index),x.open,x.high,x.low,x.close)),
                       "source_id":tuple(map(str,x.source_id)) if "source_id" in x else None,
                       "published_at":tuple(map(str,x.published_at)) if "published_at" in x else None}
-                    for t,x in {**f,"finest":fin}.items()}})
-    return cut,f,fin,synthetic_gap_ok,prefix_hash
+                    for t,x in {**f,"finest":fin}.items()}}
+    if periods==ETF:payload.update(configured_required_periods=periods,finest_period="D1")
+    if deadline is not None:
+        payload["market_as_of"]=str(cut);payload["availability_cutoff"]=str(deadline)
+        for t,x in {**f,"finest":fin}.items():
+            payload["prefixes"][t]["observed_revision_provenance"]=[
+                (str(stamp(i)),str(stamp(r.bar_start)),str(stamp(r.bar_end)),str(r.timeframe),
+                 int(r.revision),str(stamp(r.revision_published_at)) if "revision_published_at" in x else None,
+                 str(stamp(r.retrieved_at))) for i,r in x.iterrows()]
+    return cut,f,fin,synthetic_gap_ok,digest(payload)
 
-def review_prefix_digest(frames,as_of,*,instrument_id,event_frame,synthetic_gap_scope=None):
+def review_prefix_digest(frames,as_of,*,instrument_id,event_frame,synthetic_gap_scope=None,availability_cutoff=None):
     """Bind the exact as-of raw OHLC, instrument and source/scope fields."""
-    return _review_prefix(frames,as_of,instrument_id=instrument_id,event_frame=event_frame,synthetic_gap_scope=synthetic_gap_scope)[-1]
+    return _review_prefix(frames,as_of,instrument_id=instrument_id,event_frame=event_frame,synthetic_gap_scope=synthetic_gap_scope,availability_cutoff=availability_cutoff)[-1]
 
-def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected=None,synthetic_gap_scope=None):
-    cut,f,fin,synthetic_gap_ok,prefix_hash=_review_prefix(frames,as_of,instrument_id=instrument_id,event_frame=event_frame,synthetic_gap_scope=synthetic_gap_scope)
+def _impulse_completion_expected_calendar(frame,tf,cut,*,synthetic_scope_ok,availability,source_id):
+    """Construct expected slots independently of candidate geometry.
+
+    Only the established isolated continuous synthetic calendar or the
+    existing actual UTC adapter calendar is recognized here. Unknown market
+    calendars cannot be reconstructed by using observed timestamps as expected.
+    Actual scope is a component-only read, never a signer/rights attestation.
+    """
+    if synthetic_scope_ok:
+        freqs={"MN":"ME","W1":"W-SUN","D1":"D","H4":"4h"}
+        expected=pd.date_range(frame.index[0],cut,freq=freqs[tf])
+        return tuple(expected),"SYNTHETIC_ONLY"
+    if availability is not None and source_id=="binance_spot_rest":
+        from .actual_proof import _calendar_24h
+        # Reconstruct the known UTC source clock; the actual-observed lane
+        # still requires an externally authenticated source/calendar/registry
+        # before any formal role can pass.
+        starts=_calendar_24h(frame,tf,cut)
+        if len(starts)!=len(frame):raise ValueError("ACTUAL_CALENDAR_SCOPE_MISSING")
+        return tuple(frame.index),"ACTUAL_OBSERVED"
+    return (),None
+
+def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected=None,synthetic_gap_scope=None,availability_cutoff=None):
+    cut,f,fin,synthetic_gap_ok,prefix_hash=_review_prefix(frames,as_of,instrument_id=instrument_id,event_frame=event_frame,synthetic_gap_scope=synthetic_gap_scope,
+                                                         availability_cutoff=availability_cutoff)
+    availability=stamp(availability_cutoff) if availability_cutoff is not None else None
     if detected is None:detected=calculate_automatic_structure(f,cut,event_frame=fin,include_raw_evidence=True)
     raw=detected.get("raw_method_evidence")
     if not isinstance(raw,dict) or set(raw)!=set(TF):raise ValueError("exact raw method evidence missing")
+    if tuple(f)==ETF and not detector_scope_matches(detected,tuple(f)):
+        raise ValueError("ETF_DETECTOR_OMITTED_H4_SCOPE_NOT_EMPTY")
     rows=[];unknown=[];verified=[];aux_verified=[];converted_verified=[];unresolved_candidates=[];excluded=[];bad_nesting=set();receipts=[]
     # Exact same-source aggregation, independently of event mapper. The
     # first supplied period bar may start before the source prefix.
@@ -364,9 +539,17 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
             r=x.iloc[j]
             if a.empty or a.index[-1]!=right or tuple(map(float,(a.open.iloc[0],a.high.max(),a.low.min(),a.close.iloc[-1])))!=tuple(map(float,(r.open,r.high,r.low,r.close))):
                 unknown.append(t+":SOURCE_NESTING_MISMATCH");bad_nesting.add(t);break
-    for t in TF:
+    for t in f:
         if set(raw[t])!=set(METHODS):raise ValueError("missing method evidence: "+t)
-        expected,points=oracle(f[t],t,include_points=True);arrays=_tr_atr(f[t]);active_geometries=[];horizontal_audit_complete=True;index={stamp(v):i for i,v in enumerate(f[t].index)}
+        expected,points,exact_geometry=oracle(f[t],t,include_points=True,include_exact_geometry=True);arrays=_tr_atr(f[t]);active_geometries=[];horizontal_audit_complete=True;index={stamp(v):i for i,v in enumerate(f[t].index)}
+        # Exact source-prefix, one cache per independent period review.
+        verify_reaction=_new_review_reaction_verifier(f[t],fin,arrays)
+        impulse_source=str(f[t].source_id.iloc[0]) if "source_id" in f[t] else None
+        try:
+            impulse_expected,impulse_lane=_impulse_completion_expected_calendar(f[t],t,cut,synthetic_scope_ok=synthetic_gap_ok,
+                availability=availability,source_id=impulse_source)
+        except (ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+            impulse_expected,impulse_lane=(),None
         for m in METHODS:
             actual=[];seen=set();ids=set();invalid=[];local_verified=[];local_aux=[];local_converted=[];local_unresolved=[];local_excluded=[];role_paths=[];local_receipts=[]
             if t in bad_nesting:invalid.append("SOURCE_NESTING_MISMATCH")
@@ -374,7 +557,13 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
                 if horizontal_audit_complete:
                     expected[m]=[g for g in expected[m] if any(max(0.,lo-g[1],g[1]-hi)<=.25*arrays[3][-1] for lo,hi in active_geometries)]
                 else:invalid.append("ACTIVE_PARENT_ROLE_UNVERIFIED")
-            for z in raw[t][m]:
+            completion_batch=None
+            if m=="impulse_origin" and impulse_lane is not None and impulse_expected and t not in bad_nesting:
+                from .section_12_4_completion import audit_section_12_4_completion_batch
+                completion_batch=audit_section_12_4_completion_batch(f[t],raw[t][m],expected_bar_ends=impulse_expected,
+                    market_as_of=f[t].index[-1],decision_at=cut if availability is None else availability,
+                    instrument_id=instrument_id,source_id=impulse_source,lane=impulse_lane)
+            for zone_idx,z in enumerate(raw[t][m]):
                 try:
                     anchors=tuple(index[stamp(v)] for v in z.anchor_dates)
                     if z.timeframe!=t or z.evidence_types[0]!=m or stamp(z.created_at)>cut or stamp(z.confirmed_at)>cut:raise ValueError("future or wrong method")
@@ -400,7 +589,10 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
                         elif role.original_kind:
                             kind=role.original_kind
                             if role.expected_status=="VALID":active_geometries.append((z.zone_lower,z.zone_upper))
-                    signature=(kind,round(z.zone_lower,10),round(z.zone_upper,10),anchors)
+                    if m=="horizontal":
+                        signature,geometry_dispatch_witness=independent_geometry_signature(kind,z.zone_lower,z.zone_upper,anchors,exact_oracle_rows=exact_geometry[m])
+                    else:
+                        signature=(kind,round(z.zone_lower,10),round(z.zone_upper,10),anchors);geometry_dispatch_witness=None
                     if signature in seen:invalid.append("DUPLICATE_GEOMETRY")
                     # Only verified unconverted horizontal roles may enter
                     # the narrow audited candidate set. Exact reaction IDs,
@@ -413,7 +605,7 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
                     if role is not None and role.state=="MATCH":
                         full_reactions=tuple(Reaction(f[t].index[i],f[t].index[q],f[t].index[end],i,q,j,v,state)
                                              for i,q,j,v,state,end in role.retained_ledger)
-                    event_ids=tuple(_verify_reaction(f[t],fin,event_zone,r,arrays,audited_break_indices=breaks) for r in full_reactions)
+                    event_ids=tuple(verify_reaction(event_zone,r,audited_break_indices=breaks) for r in full_reactions)
                     dynamic=None;reaction_roles=tuple(kind for _ in full_reactions)
                     if m in ("trendline","channel"):
                         dynamic=audit_dynamic_role(f[t],z,m)
@@ -423,7 +615,7 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
                         full_reactions=tuple(Reaction(f[t].index[i],f[t].index[q],f[t].index[end],i,q,j,v,"CONFIRMED")
                                              for _,i,q,j,v,end in dynamic.reaction_ledger)
                         reaction_roles=tuple(r[0] for r in dynamic.reaction_ledger)
-                        event_ids=tuple(_verify_reaction(f[t],fin,replace(z,kind=k),r,arrays) for k,r in zip(reaction_roles,full_reactions))
+                        event_ids=tuple(verify_reaction(replace(z,kind=k),r) for k,r in zip(reaction_roles,full_reactions))
                         role_paths.append((z.zone_id,asdict(dynamic)))
                     retest=None
                     if role is not None and role.state=="MATCH" and role.expected_status=="VALID" and "role_conversion" in z.evidence_types:
@@ -485,15 +677,75 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
                             if aux is not None:
                                 local_aux.append(record+(aux,));disposition="VERIFIED_AUXILIARY";basis=aux[0]
                             else:local_unresolved.append(record)
+                    if m=="impulse_origin":
+                        completion=impulse_origin_completion_diagnostic(f[t],z,anchors,arrays)
+                        basis=completion["state"]
+                        completion_A=None;completion_cutoff_exclusion=None
+                        if completion_batch is not None:
+                            from .section_12_4_completion import completion_receipt_hash_bound
+                            completion_A=completion_batch[zone_idx]
+                            if not completion_receipt_hash_bound(completion_A):raise ValueError("IMPULSE_COMPLETION_PROOF_INTEGRITY")
+                            basis=completion_A["status"]
+                            # The approved completion does NOT change disposition
+                            # or role/reaction identity. A complete proof only
+                            # opens the separately audited position qualification.
+                            # In the fully observed synthetic calendar only,
+                            # exact noncompletion is a distinct cutoff-only
+                            # negative; the future remains right censored.
+                            from .section_12_4_completion import bind_current_cutoff_noncompletion
+                            completion_cutoff_exclusion=bind_current_cutoff_noncompletion(completion_A,z,
+                                expected_bar_ends=impulse_expected,review_prefix_sha256=prefix_hash,review_market_at=cut,
+                                review_decision_at=cut if availability is None else availability)
+                            if completion_cutoff_exclusion is not None:
+                                if disposition!="UNKNOWN" or record not in local_unresolved:
+                                    raise ValueError("IMPULSE_NONCOMPLETION_CONFLICTING_ROLE")
+                                local_unresolved.remove(record)
+                                local_excluded.append(record+("SECTION_12_4_COMPLETE_PUSH_NOT_YET_KNOWN",
+                                    completion_cutoff_exclusion["witness_sha256"]))
+                                disposition="EXCLUDED_THIS_CUTOFF"
+                        else:
+                            basis="IMPULSE_COMPLETION_CALENDAR_OR_SOURCE_NOT_ESTABLISHED"
                     local_receipts.append({"timeframe":t,"method":m,"zone_id":z.zone_id,"geometry":(z.zone_lower,z.zone_upper),
                         "original_role":kind,"current_role":record[3],"raw_active":z.active,
                         "role_status":role.expected_status if role is not None and role.state=="MATCH" else "UNKNOWN",
-                        "known_at":str(cut),"raw_confirmed_at":str(z.confirmed_at),"raw_digest":digest(asdict(z)),
+                        "known_at":str(cut if availability is None else availability),"raw_confirmed_at":str(z.confirmed_at),"raw_digest":digest(asdict(z)),
                         "role_path":role.event_path if role is not None and role.state=="MATCH" else (),
                         "role_audit_digest":digest(asdict(role)) if role is not None else None,
                         "dynamic_role_audit":asdict(dynamic) if dynamic is not None else None,"reaction_roles":reaction_roles,
                         "reaction_event_ids":event_ids,"reaction_ledger":tuple((r.anchor_idx,r.confirmed_idx,r.available_idx,r.reaction_atr,str(r.last_observed_at)) for r in full_reactions),
                         "disposition":disposition,"basis":basis})
+                    if geometry_dispatch_witness is not None:
+                        local_receipts[-1]["geometry_round_dispatch_witness"]=geometry_dispatch_witness
+                    if m=="density":
+                        from .density_width_evidence import density_grid_width_witness
+                        witness=density_grid_width_witness(f[t],z,anchors,arrays,prefix_sha256=prefix_hash,
+                            raw_digest=local_receipts[-1]["raw_digest"])
+                        if witness is not None:local_receipts[-1]["density_grid_width_witness"]=witness
+                    if dynamic is not None and dynamic.recognition is not None:
+                        # Origin geometry is a market-prefix reconstruction,
+                        # not an actual historical registry version or
+                        # publication timestamp. Bind the independently
+                        # nested reaction identities without substituting
+                        # current-cutoff maximum magnitude into origin proof.
+                        dr=dynamic.recognition
+                        ids_ok=bool(event_ids and len(event_ids)==len(dr["causal_reactions_at_own_availability"])
+                                    and all(event_ids) and len(set(event_ids))==len(event_ids))
+                        witness={"origin_recognition_sha256":dr["recognition_sha256"],
+                                 "source_event_ids":event_ids if ids_ok else (),
+                                 "same_source_reaction_identity_verified":ids_ok,
+                                 "current_review_prefix_sha256":prefix_hash,
+                                 "current_market_as_of":str(cut),
+                                 "actual_historical_registry_known_time_verified":False,
+                                 "formal_role_or_version_verified":False}
+                        local_receipts[-1]["dynamic_recognition_source_witness"]={**witness,"witness_sha256":digest(witness)}
+                    if m=="impulse_origin":
+                        local_receipts[-1]["impulse_completion_diagnostic"]=completion
+                        local_receipts[-1]["impulse_completion"]=completion_A
+                        if completion_cutoff_exclusion is not None:
+                            local_receipts[-1]["impulse_cutoff_noncompletion_witness"]=completion_cutoff_exclusion
+                    if availability is not None:
+                        local_receipts[-1]["market_as_of"]=str(cut)
+                        local_receipts[-1]["clock_scope"]="SOURCE_AVAILABILITY_AS_OF_ONLY_NOT_HISTORICAL_OBSERVATION"
                     seen.add(signature);actual.append(signature)
                 except (KeyError,IndexError,ValueError,TypeError):invalid.append("RAW_EVIDENCE_INVALID")
             reported=detected.get("method_reviews",{}).get(t,{}).get(m,{})
@@ -528,6 +780,8 @@ def review_automatic_structure(frames,as_of,*,instrument_id,event_frame,detected
                 "ROLE_EXCLUSIONS_RESOLVED" if not local_unresolved and len(local_verified)+len(local_aux)+len(local_converted)+len(local_excluded)==len(actual) and not set(invalid)-{"ROLE_OR_EXCLUSION_UNVERIFIED"} else "UNRESOLVED_ROLES_OR_EXCLUSIONS")
             rows.append((t,m,state,len(expected[m]),len(actual),tuple(sorted(set(invalid))),digest(actual),digest(expected[m]),digest(role_paths),missing,excess,independent_role_status,geometry_match))
     unresolved=tuple(unknown)+("INDEPENDENT_ROLE_LIFECYCLE_AND_FROZEN_FUSION_REQUIRED","COMPLETE_OBSTACLE_UNIVERSE_NOT_PROVED")
-    geometry_complete=len(rows)==28 and all(r[-1] for r in rows) and not any("SOURCE_NESTING_MISMATCH" in x for x in unknown)
+    geometry_complete=len(rows)==len(f)*len(METHODS) and all(r[-1] for r in rows) and not any("SOURCE_NESTING_MISMATCH" in x for x in unknown)
     payload=[instrument_id,str(cut),prefix_hash,tuple(rows),unresolved,tuple(verified),tuple(aux_verified),tuple(converted_verified),tuple(unresolved_candidates),tuple(excluded),tuple(receipts),geometry_complete,False,False,"INDEPENDENT_GEOMETRY_AUDIT_ONLY"]
-    return IndependentStructureReview(instrument_id,str(cut),prefix_hash,tuple(rows),unresolved,tuple(verified),tuple(aux_verified),tuple(converted_verified),tuple(unresolved_candidates),tuple(excluded),digest(payload),tuple(receipts),geometry_complete)
+    if availability is not None:payload.append(str(availability))
+    return IndependentStructureReview(instrument_id,str(cut),prefix_hash,tuple(rows),unresolved,tuple(verified),tuple(aux_verified),tuple(converted_verified),tuple(unresolved_candidates),tuple(excluded),digest(payload),tuple(receipts),geometry_complete,
+                                      availability_cutoff=None if availability is None else str(availability))

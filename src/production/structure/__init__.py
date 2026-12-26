@@ -90,6 +90,22 @@ class ProductionZone:
     def touches(self,low,high):
         return low<=self.zone_upper and high>=self.zone_lower
 
+def basis_recency_key(zone):
+    """§12.8: original qualifying basis clock, not projected observation.
+
+    Dynamic and rolling density candidates carry their original recognition
+    separately. Horizontal first recognition can precede required reaction
+    availability, so its qualifying confirmation remains the key. No role
+    eligibility or historical actual-availability assertion follows from this.
+    """
+    c=_utc(zone.confirmed_at)
+    if zone.evidence_types[0] in ("trendline","channel","density") and zone.first_recognized_at is not None and "role_conversion" not in zone.evidence_types:
+        first=_utc(zone.first_recognized_at)
+        if first>_utc(zone.created_at) or first>c:raise ValueError("BASIS_RECOGNITION_AFTER_GEOMETRY_VERSION")
+        c=first
+    return c,zone.zone_id
+
+
 def aggregate_completed_periods(daily, expected_sessions, as_of, timeframe, *, trade_timezone="UTC"):
     """Aggregate D1 only when explicitly provided calendar covers the period.
 
@@ -236,7 +252,7 @@ def _process_role(frame,indicators,z,*,_arrays=None,_all_reactions=None):
         else:return z
     return z
 
-def _horizontal(frame, tf, ind, pivots):
+def _horizontal(frame, tf, ind, pivots, *, full_reaction_sink=None):
     """Generate immutable qualifying pair candidates at first availability.
 
     Geometry anchored at the first close both pivots and reactions become
@@ -300,7 +316,13 @@ def _horizontal(frame, tf, ind, pivots):
               c,created,count,reaction,_local_stars(tf,count),zone_version=2 if confirmed and c>created else 1,role_status="VALID" if confirmed else "TESTING",
               active=confirmed,last_test_at=valid_rr[-1].anchor_at if valid_rr else None,reactions=valid_rr[-5:],
               anchor_confirmation_dates=tuple(p.confirmed_at for p in pp),first_recognized_at=frame.index[created])
-            zones.append(_process_role(frame,ind,z,_arrays=role_arrays,_all_reactions=valid_rr) if z.active else z)
+            final=_process_role(frame,ind,z,_arrays=role_arrays,_all_reactions=valid_rr) if z.active else z
+            zones.append(final)
+            # Only unchanged original current valid role is eligible for the
+            # automatic candidate pool. Transport its complete causal ledger
+            # separately from the five-display-row dataclass.
+            if full_reaction_sink is not None and final.active and final.role_status=="VALID" and "role_conversion" not in final.evidence_types:
+                full_reaction_sink[final.zone_id]=valid_rr
 
     return zones
 
@@ -331,9 +353,9 @@ def _auxiliary(frame,tf,ind,pivots,primary):
             if distinct!=list(range(distinct[0],distinct[-1]+1)):continue
             add("density",distinct[0]*width,(distinct[-1]+1)*width,tuple(frame.index[-20:][hits]),i)
     if len(frame)>=4:
-        # Freeze each confirmed impulse origin when the first qualifying
-        # three-or-more-step displacement becomes observable, not only
-        # today's trailing move.
+        # Record raw threshold-candidate geometry at the first qualifying
+        # three-or-more-step displacement. This clock is NOT §12.4 completed
+        # impulse or role availability. Formal completion stays unresolved.
         c=frame.close.to_numpy(float); dif=np.diff(c)
         start=0; direction=0; emitted=False
         for j,change in enumerate(dif):
@@ -584,17 +606,18 @@ def cluster_price_candidates(candidates,atr):
     """
     if not _finite(atr) or atr<=0:
         raise ValueError("finite positive ATR required")
+    from .geometry_width import represented_span_within
     grouped={}
     rejected=[]
     key=lambda z:((z.zone_lower+z.zone_upper)/2,z.zone_lower,z.zone_upper,z.zone_id)
     for z in candidates:
-        if not _finite(z.zone_lower) or not _finite(z.zone_upper) or z.zone_upper<z.zone_lower or z.zone_upper-z.zone_lower>atr:
+        if not represented_span_within(z.zone_lower,z.zone_upper,atr):
             rejected.append(z)
         else:
             grouped.setdefault((z.timeframe,z.kind),[]).append(z)
     clusters=[]
     def recurse(group):
-        if max(z.zone_upper for z in group)-min(z.zone_lower for z in group)<=atr:
+        if represented_span_within(min(z.zone_lower for z in group),max(z.zone_upper for z in group),atr):
             return [tuple(group)]
         # sorted by ascending representative price; largest gap first, ties
         # naturally choose the lowest interval (first index).
@@ -623,7 +646,7 @@ def cluster_price_candidates(candidates,atr):
                 al,au=min(z.zone_lower for z in a),max(z.zone_upper for z in a)
                 bl,bu=min(z.zone_lower for z in b),max(z.zone_upper for z in b)
                 narrow=min(au-al,bu-bl)
-                if narrow>0 and max(0.,min(au,bu)-max(al,bl))/narrow>=.5 and max(au,bu)-min(al,bl)<=atr:
+                if narrow>0 and max(0.,min(au,bu)-max(al,bl))/narrow>=.5 and represented_span_within(min(al,bl),max(au,bu),atr):
                     clusters[i]=tuple(sorted(a+b,key=key));clusters.pop(j);changed=True;break
     return {"clusters":tuple(clusters),"rejected":tuple(rejected),
             "status":"CANDIDATE_GEOMETRY_ONLY","unresolved":"persistent_first_recognition_registry_and_independent_evidence_score"}
@@ -676,7 +699,7 @@ def record_cluster_versions(clustering, as_of, previous=None):
         tests=[]
         for idx in sorted(unique):
             if not tests or idx-tests[-1]>=5: tests.append(idx)
-        newest=sorted(group,key=lambda z:(_utc(z.confirmed_at),z.zone_id),reverse=True)
+        newest=sorted(group,key=basis_recency_key,reverse=True)
         evidence=tuple(dict.fromkeys(z.zone_id for z in newest))[:5]
         methods=tuple(sorted({m for z in group for m in z.evidence_types}))
         lo=min(z.zone_lower for z in group); hi=max(z.zone_upper for z in group)

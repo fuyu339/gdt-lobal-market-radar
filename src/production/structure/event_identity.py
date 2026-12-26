@@ -68,25 +68,34 @@ def _identify_event(frame, finest, zone, reaction, toy_context):
     if positions[0]<=0 or positions[-1]>=len(part)-1 or any(b-a!=1 for a,b in zip(positions,positions[1:])):return None
     return _episode_hash(zone.kind,matching.index[0],matching.index[-1],extremum)
 
-def link_exact_events(zones,frames,finest,w_atr,as_of):
-    events={};unmapped=0;total=0
+def link_exact_events(zones,frames,finest,w_atr,as_of,*,full_reaction_ledgers=None):
+    events={};display_events={};ledger_lengths={};unmapped=0;total=0
+    if full_reaction_ledgers is not None and set(full_reaction_ledgers)!={z.zone_id for zs in zones.values() for z in zs}:
+        raise ValueError("FUSED_FULL_LEDGER_SCOPE_MISMATCH")
     contexts={t:_toy_episode_context(f,finest) for t,f in frames.items()}
     for t,zs in zones.items():
         for z in zs:
-            found={}
-            for r in z.reactions:
+            found={};display={}
+            ledger=z.reactions if full_reaction_ledgers is None else tuple(full_reaction_ledgers[z.zone_id])
+            if full_reaction_ledgers is not None:
+                from .reaction_ledger_transport import validate_member_full_ledger
+                validate_member_full_ledger(frames[t],z,ledger)
+            ledger_lengths[z.zone_id]=len(ledger)
+            for r in ledger:
                 total+=1
                 eid=_identify_event(frames[t],finest,z,r,contexts[t])
                 if eid is None:unmapped+=1
-                else:found[eid]=r
-            events[z.zone_id]=found
+                else:
+                    found[eid]=r
+                    if r in z.reactions:display[eid]=r
+            events[z.zone_id]=found;display_events[z.zone_id]=display
     result={t:list(zs) for t,zs in zones.items()}
     boosts={}
     for m in result["MN"]:
         for w in result["W1"]:
             if m.kind!=w.kind:continue
             # Missing identities cannot award a cross-period upgrade.
-            if not m.reactions or not w.reactions or len(events[m.zone_id])!=len(m.reactions) or len(events[w.zone_id])!=len(w.reactions):continue
+            if not m.reactions or not w.reactions or len(events[m.zone_id])!=ledger_lengths[m.zone_id] or len(events[w.zone_id])!=ledger_lengths[w.zone_id]:continue
             a,b=events[m.zone_id],events[w.zone_id]
             union=dict(a)
             for k,r in b.items():
@@ -98,12 +107,18 @@ def link_exact_events(zones,frames,finest,w_atr,as_of):
             for z in (m,w):boosts[z.zone_id]=max(boosts.get(z.zone_id,z.zone_stars),rating,z.zone_stars)
     for t in ("MN","W1"):
         result[t]=[replace(z,zone_stars=boosts.get(z.zone_id,z.zone_stars)) for z in result[t]]
-    parents=[z for t in ("MN","W1") for z in result[t] if z.associated_mn_w1 and z.reactions and len(events[z.zone_id])==len(z.reactions)]
+    parents=[z for t in ("MN","W1") for z in result[t] if z.associated_mn_w1 and z.reactions and len(events[z.zone_id])==ledger_lengths[z.zone_id]]
     for t in ("D1","H4"):
         for i,z in enumerate(result[t]):
-            if not z.reactions or len(events[z.zone_id])!=len(z.reactions):continue
+            if not z.reactions or len(events[z.zone_id])!=ledger_lengths[z.zone_id]:continue
             choices=[p for p in parents if p.kind==z.kind and _overlap(z,p)>0]
             if choices:
                 p=max(choices,key=lambda x:(x.zone_stars,_overlap(x,z),x.test_count,x.zone_id))
                 result[t][i]=replace(z,parent_zone_id=p.zone_id,parent_stars=p.zone_stars)
-    return {t:tuple(zs) for t,zs in result.items()},{"state":"EXACT_ANCHOR_MATCHES_ONLY","total_reactions":total,"unmapped_reactions":unmapped,"event_ids":{z:tuple(sorted(es)) for z,es in events.items()},"crossperiod_upgrades":len(boosts)}
+    receipt={"state":"EXACT_ANCHOR_MATCHES_ONLY","total_reactions":total,"unmapped_reactions":unmapped,
+             "event_ids":{z:tuple(sorted(es)) for z,es in display_events.items()},"crossperiod_upgrades":len(boosts)}
+    if full_reaction_ledgers is not None:
+        from .reaction_ledger_transport import VERSION,versioned_ledger_digest
+        receipt.update(reaction_ledger_version=VERSION,full_event_ids={z:tuple(sorted(es)) for z,es in events.items()},
+                       full_reaction_ledger_sha256=versioned_ledger_digest(full_reaction_ledgers))
+    return {t:tuple(zs) for t,zs in result.items()},receipt

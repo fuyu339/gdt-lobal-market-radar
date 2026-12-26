@@ -108,6 +108,14 @@ class QuoteEvidence:
     cost_source: str | None = None
     rr_gt8_reviewed: Truth = None
     cost_basis: object | None = None
+    # Optional validated source quote suffix, never a fill or new eligibility.
+    live_quote_path: object | None = None
+    live_reference_at: object | None = None
+    live_current_at: object | None = None
+    live_current_bid: float | None = None
+    live_current_ask: float | None = None
+    live_confirmation_known_at: object | None = None
+    live_cutoff: object | None = None
 
 
 @dataclass(frozen=True)
@@ -458,7 +466,7 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
         def done(status=None,idx=None,reason=""):
             if status:
                 event.transition(status,idx,reason)
-                if event.confirmation_idx is not None and idx==event.confirmation_idx+6 and validbars:
+                if event.confirmation_idx is not None and idx==event.confirmation_idx+6 and validbars and idx<=last:
                     # §30.4/31.6 frozen 20261224.1: historical-only freshness
                     # for a processed sixth closed bar, including terminal.
                     event.transitions[-1]["history_freshness"]=1
@@ -714,6 +722,35 @@ def replay_g(bars, zone: FrozenZone, obstacles=(), *, instrument, timeframe, tic
                 if event.adx_pass is None:event.flag("ADX_MISSING")
                 done("EXPIRED",final,"POST_CONFIRM_SIX_BAR_TRACKING_EXPIRED")
             continue
+        # Original §30.6: completion/protection in the still-open bar
+        # cannot be lost by a later recovered quote. Never revise a completed
+        # earlier terminal bar or invent a fill from two-sided geometry.
+        if quote.live_quote_path is not None and ref_verified:
+            from src.production.lifecycle.live_quote_path import review_live_quote_path,VerifiedLiveQuotePath,_ts
+            known=_ts(quote.live_confirmation_known_at);confirm_close=_ts(bars.index[confirm]);latest=_ts(bars.index[last])
+            tape=quote.live_quote_path
+            start=_ts(tape.known_from) if isinstance(tape,VerifiedLiveQuotePath) else None
+            actual_ref=_ts(quote.live_reference_at)
+            if (None in (known,confirm_close,latest,start,actual_ref) or not confirm_close<=known<actual_ref
+                    or start!=max(known,latest)
+                    or (actual_ref>start and (not tape.rows or _ts(tape.rows[0][0])!=actual_ref))
+                    or quote.current_price!=(quote.live_current_ask if d==1 else quote.live_current_bid)):
+                terminal=("PATH_UNKNOWN","LIVE_QUOTE_PATH_IDENTITY_OR_CUTOFF_UNVERIFIED",None)
+            else:
+                terminal=review_live_quote_path(tape,direction=direction,stop=event.stop,target=event.target,
+                    source=quote.quote_source,ref_source=quote.quote_source,ref_at=quote.live_reference_at,
+                    ref_price=quote.reference_price,current_at=quote.live_current_at,
+                    current_bid=quote.live_current_bid,current_ask=quote.live_current_ask,last_completed=bars.index[last],
+                    known_not_before=known,cutoff=quote.live_cutoff)
+            if terminal is not None:
+                state,reason,observed=terminal
+                if state=="PATH_UNKNOWN":event.flag("PATH_UNKNOWN");state="UNKNOWN"
+                done(state,last+1,reason)
+                event.transitions[-1].update(observed_at=str(observed) if observed is not None else None,
+                    quote_path_sha256=tape.evidence_sha256 if isinstance(tape,VerifiedLiveQuotePath) else None,
+                    interpretation="TECHNICAL_BOUNDARY_OBSERVATION_NOT_FILL")
+                continue
+            event.flag("LIVE_QUOTE_PATH_VERIFIED_NO_BOUNDARY")
         # A reference in the still-open bucket is later than every closed bar.
         if ref_verified and quote.reference_idx==last+1:
             if ref_target:
