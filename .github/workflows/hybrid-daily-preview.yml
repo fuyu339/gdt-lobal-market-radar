@@ -31,4 +31,10 @@ jobs:
           rc=$?
           set -e
           test "$rc" = 3
+          python3 -m unittest discover -s tests -p 'test_hybrid_schedule_audit.py'
+          set +e
+          python3 -m src.research_simplified.hybrid_schedule_audit status
+          timing_rc=$?
+          set -e
+          test "$timing_rc" = 3
           echo 'READINESS_CHECK_ONLY; actual daily market runtime and publication NOT_RUN'
