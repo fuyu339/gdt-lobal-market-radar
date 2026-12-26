@@ -53,6 +53,10 @@ def known_local_obstacle(*,rows,direction,entry,atr,excluded=None):
         'nearest_known_edge':nearest[0][1]if smallest>0 and len(nearest)==1 else None,'distance':smallest,
         'effective_target':None,'global_first_obstacle':None,'unreviewed_nearer_possible':True}
 
+def _seal(out):
+    """Seal even explicitly UNKNOWN plans; a digest is not proof of validity."""
+    return {**out,'plan_sha256':digest(out)}
+
 def build(detail):
     """Pure same-detail postprocessing; does not acquire or analyze bars."""
     out={'schema':'GDT_PRIVATE_CONDITIONAL_PLAN_V1','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED',
@@ -62,11 +66,11 @@ def build(detail):
         'known_local_obstacle':None,'effective_target':None,'reference_RR':None,'net_RR':None,
         'actual_entry':None,'actual_stop':None,'score_authority':False,'formal_trade_eligible':None,'actual_order':False,
         'reason':'SAME_EVENT_OWNERSHIP_OR_LAYOUT_UNPROVED'}
-    if detail.get('publication')!='BLOCKED_PRIVATE_ONLY' or detail.get('M5')!='LOCKED' or detail.get('actual_order')is not False:return out
+    if detail.get('publication')!='BLOCKED_PRIVATE_ONLY' or detail.get('M5')!='LOCKED' or detail.get('actual_order')is not False:return _seal(out)
     atoms=_owned(detail);strategy=detail.get('strategy');d=detail.get('direction')
-    if d not in ('long','short')or not _one(atoms,'position_geometry','POSITION_RAW_GEOMETRY') or not _one(atoms,'position_original_role','POSITION_ORIGINAL_ROLE'):return out
+    if d not in ('long','short')or not _one(atoms,'position_geometry','POSITION_RAW_GEOMETRY') or not _one(atoms,'position_original_role','POSITION_ORIGINAL_ROLE'):return _seal(out)
     bounds=detail.get('layout_geometry_bounds')
-    if not isinstance(bounds,(list,tuple))or len(bounds)!=2 or not all(_pos(v)for v in bounds)or bounds[0]>bounds[1]:return out
+    if not isinstance(bounds,(list,tuple))or len(bounds)!=2 or not all(_pos(v)for v in bounds)or bounds[0]>bounds[1]:return _seal(out)
     out['observation_zone']=list(bounds)
     ref=detail.get('conditional_reference')or{}
     # This diagnostic is known-only from current exact owner, not a full
@@ -77,14 +81,14 @@ def build(detail):
     stop=detail.get('conditional_model_protection')
     if strategy=='PA':
         p=_one(atoms,'pa_standard_shape','PA_STANDARD_PATTERN');prot=_one(atoms,'protection_valid','CONDITIONAL_PA_PROTECTION')
-        if not p:return out
+        if not p:return _seal(out)
         out.update(trigger_condition='WAIT_FOR_POST_SIGNAL_QUOTE_OR_FROZEN_PA_LIMIT_PATH; NO_FILL_ASSUMED',
                    invalidation_condition='ADVERSE_STRUCTURE_CLOSE_OR_CONDITIONAL_PROTECTION_TOUCH; PATH_LIFECYCLE_UNPROVED')
-        if not prot or prot.get('nominal_protection_valid')is not True or prot.get('conditional_model_protection')!=stop or not _pos(stop):return {**out,'reason':'PA_PATTERN_PROVED_PROTECTION_UNPROVED'}
+        if not prot or prot.get('nominal_protection_valid')is not True or prot.get('conditional_model_protection')!=stop or not _pos(stop):return _seal({**out,'reason':'PA_PATTERN_PROVED_PROTECTION_UNPROVED'})
         try:
             bars=p['bars'];hi=max(float.fromhex(x[2])for x in bars);lo=min(float.fromhex(x[3])for x in bars)
             if len(bars)not in (1,2)or _stamp(bars[-1][0])!=_stamp(detail['B_nominal_observation'])or not 0<lo<hi:raise ValueError()
-        except (ValueError,TypeError,IndexError,KeyError):return out
+        except (ValueError,TypeError,IndexError,KeyError):return _seal(out)
         out['conditional_model_protection']=stop;paths=[]
         # Distinct exact discrete PA paths, never an arbitrary fill interval.
         for name,ratio in (('E5',.382),('E6',.5),('E7',.618)):
@@ -94,7 +98,7 @@ def build(detail):
         out['reference_entry_paths']=paths;out['conditional_risk_distance_range']=_risk([x['reference_price']for x in paths],stop,d)
         out['reason']='PA_FROZEN_LIMIT_REFERENCE_PATHS_ONLY_GLOBAL_TARGET_COST_AND_FILL_UNPROVED'
     elif strategy in ('G1','G2'):
-        if not _one(atoms,'g12_approach','G12_APPROACH_GATE'):return out
+        if not _one(atoms,'g12_approach','G12_APPROACH_GATE'):return _seal(out)
         out.update(trigger_condition='WAIT_FOR_ORIGINAL_G12_P_S_AND_HALF_BODY_CONFIRMATION',
                    invalidation_condition='ADVERSE_CLOSE_BEYOND_ORIGINAL_ZONE_PROTECTION_SIDE; ACTUAL_SIGNAL_STOP_UNKNOWN')
         p=ref.get('prospective_layout')or{};v=p.get('provisional_buffered_boundary')
@@ -103,10 +107,10 @@ def build(detail):
         out['reason']='G12_WATCH_ZONE_ONLY_NO_FUTURE_TRIGGER_OR_FROZEN_STOP'
     elif strategy in ('G3','G4','G5','G6'):
         b=_one(atoms,'breakout_valid','G_BREAKOUT_B')
-        if not b:return out
+        if not b:return _seal(out)
         c=_one(atoms,'c_first_independent_retest','G_FIRST_RETEST_C')
         early=strategy in ('G5','G6')
-        if early and detail.get('C_nominal_observation')is not None or not early and not c:return out
+        if early and detail.get('C_nominal_observation')is not None or not early and not c:return _seal(out)
         out.update(trigger_condition='WAIT_FIRST_INDEPENDENT_STANDARD_RETEST_AND_CONFIRMATION'if early else 'FIRST_STANDARD_RETEST_OBSERVED; WAIT_LEGAL_POST_CONFIRMATION_QUOTE',
                    invalidation_condition='FROZEN_B_MODEL_PROTECTION_TOUCH_OR_REVERSE_CLOSE; NO_WIDENING')
         pr=_one(atoms,'protection_valid','CONDITIONAL_G_BREAKOUT_PROTECTION')
@@ -114,5 +118,4 @@ def build(detail):
             out['conditional_model_protection']=stop
             if early:out['conditional_risk_distance_range']=_risk(bounds,stop,d)
         out['reason']='G_EARLY_ZONE_SCENARIO_ONLY_NO_RETEST_OR_FILL'if early else'G_CONFIRMED_MODEL_PROTECTION_ONLY_NEXT_QUOTE_AND_GLOBAL_TARGET_UNKNOWN'
-    out['plan_sha256']=digest(out)
-    return out
+    return _seal(out)
