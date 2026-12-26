@@ -48,6 +48,26 @@ class HybridTwelveOwner(unittest.TestCase):
         self.assertIsNone(self.backend.read()[0]['active'])
         with self.assertRaisesRegex(ValueError,'ALREADY_ATTEMPTED'):self.run_mock(transport)
         self.assertEqual(len(self.backend.read()[0]['attempts']),1)
+    def test_capture_original_reservation_11s_bound(self):
+        for age,within in ((11,True),(11.000001,False)):
+            with self.subTest(age=age),tempfile.TemporaryDirectory()as d:
+                root=Path(d).resolve();ledger=root/'coord';dbroot=root/'db'
+                for p in (ledger,dbroot):p.mkdir(mode=0o700)
+                backend=coord.LocalCAS(ledger)
+                backend.compare_exchange(None,lambda _:coord.initialize(owner='mac',at=NOW.isoformat(),rolling_attempts=[],independently_verified_ledger_sha=HASH,public_head=None,independently_verified_public_head_sha=HASH))
+                now=[NOW]
+                def credential():
+                    now[0]+=timedelta(seconds=age);return KEY
+                transport=mock.Mock(return_value=(self.raw,NOW+timedelta(seconds=age)))
+                args=(self.p,backend,'mac',dbroot,PROOFS,transport,credential)
+                if within:
+                    receipt=owner._run_capture(*args,clock=lambda:now[0],synthetic=True)
+                    self.assertEqual(receipt['lane'],'SYNTHETIC_ONLY');transport.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(ValueError,'OWNER_CAPTURE_RESERVATION_STALE'):
+                        owner._run_capture(*args,clock=lambda:now[0],synthetic=True)
+                    transport.assert_not_called()
+                state,_=backend.read();self.assertIsNone(state['active']);self.assertEqual(len(state['attempts']),1)
     def test_failed_transport_consumes_reservation_no_price_write(self):
         def transport(*_): raise ValueError('TEST_NETWORK')
         with self.assertRaisesRegex(ValueError,'TEST_NETWORK'):self.run_mock(transport)

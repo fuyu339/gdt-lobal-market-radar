@@ -24,6 +24,8 @@ from src.production.publication.hybrid_release_order import check_order, _valida
 OWNERS = {"cloud", "mac"}
 MINUTE_LIMIT = 7
 ROLLING_LIMIT = 790
+# Dec 27 user-approved reservation-to-transport bound (inclusive).
+RESERVATION_MAX_AGE_SECONDS = 11
 HEX = re.compile(r"^[0-9a-f]{64}$")
 ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
 
@@ -38,6 +40,24 @@ def _time(value):
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     _require(dt.tzinfo is not None, "COORD_TIME")
     return dt.astimezone(timezone.utc)
+
+
+def reservation_fresh(state, *, actor, run_id, evaluated_at):
+    """Read the immutable last debit, not a clock refreshed by CAS readback.
+
+    This checks timing only; independent custody, owner, scope and budget
+    checks remain caller prerequisites. Future or stale clocks fail closed.
+    """
+    try:
+        if state['active']['owner']!=actor or state['active']['run_id']!=run_id:
+            return False
+        last=state['attempts'][-1]
+        if last['credits']!=1 or last['at']!=state['updated_at']:
+            return False
+        now=_time(evaluated_at)
+        return timedelta(0)<=now-_time(last['at'])<=timedelta(seconds=RESERVATION_MAX_AGE_SECONDS)
+    except (KeyError,IndexError,TypeError,ValueError,AttributeError):
+        return False
 
 
 def _utc(value):

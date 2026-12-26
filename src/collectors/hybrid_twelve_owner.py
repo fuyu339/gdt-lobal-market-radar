@@ -172,6 +172,8 @@ def _run_capture(p,backend,actor,root,proofs,transport,credential,*,clock,synthe
                 db.execute('UPDATE attempts SET reservation_sha=?,status=? WHERE scope_id=?',
                            (reservation_sha,'RESERVED',sid))
             key=credential()
+            _require(coord.reservation_fresh(st,actor=actor,run_id=run_id,evaluated_at=clock().isoformat()),
+                     'OWNER_CAPTURE_RESERVATION_STALE')
             raw,captured_at=transport(p,key)
             _require(type(raw) is bytes and key.encode() not in raw,'OWNER_RESPONSE_SECRET_STOP')
             receipt,rows,invalid=intake.validate_response(raw,p,captured_at)
