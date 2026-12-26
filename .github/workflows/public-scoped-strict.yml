@@ -56,6 +56,12 @@ jobs:
         run: |
           set -euo pipefail
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" PYTHONNOUSERSITE=1 .ci-env/bin/python -I -B scripts/hybrid_public_smoke.py
+      - name: Standalone current radar V1.2 synthetic report (no AI or market)
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" PYTHONNOUSERSITE=1 .ci-env/bin/python -B -m src.research_simplified.hybrid_cloud_candidate_smoke
       - name: Strict synthetic-only scope
         shell: bash
         working-directory: source
