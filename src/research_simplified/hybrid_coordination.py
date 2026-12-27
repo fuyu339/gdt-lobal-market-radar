@@ -25,7 +25,7 @@ OWNERS = {"cloud", "mac"}
 MINUTE_LIMIT = 7
 ROLLING_LIMIT = 790
 # Dec 27 user-approved reservation-to-transport bound (inclusive).
-RESERVATION_MAX_AGE_SECONDS = 11
+RESERVATION_MAX_AGE_SECONDS = 60
 HEX = re.compile(r"^[0-9a-f]{64}$")
 ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
 
@@ -45,17 +45,29 @@ def _time(value):
 def reservation_fresh(state, *, actor, run_id, evaluated_at):
     """Read the immutable last debit, not a clock refreshed by CAS readback.
 
-    This checks timing only; independent custody, owner, scope and budget
-    checks remain caller prerequisites. Future or stale clocks fail closed.
+    This checks original age and conservative dispatch budgets; independent
+    custody, authentication, source scope and provider rights remain prerequisites.
     """
     try:
-        if state['active']['owner']!=actor or state['active']['run_id']!=run_id:
+        if state['owner']!=actor or state['active']['owner']!=actor or state['active']['run_id']!=run_id:
             return False
         last=state['attempts'][-1]
         if last['credits']!=1 or last['at']!=state['updated_at']:
             return False
         now=_time(evaluated_at)
-        return timedelta(0)<=now-_time(last['at'])<=timedelta(seconds=RESERVATION_MAX_AGE_SECONDS)
+        if not timedelta(0)<=now-_time(last['at'])<=timedelta(seconds=RESERVATION_MAX_AGE_SECONDS):
+            return False
+        # Reservation is not proof of actual dispatch time. Any earlier
+        # debit may have dispatched up to 60s later, so guard the possible
+        # dispatch-minute union (120s of reservation history) conservatively.
+        # At most one minute's 7 credits can have aged out of the canonical
+        # rolling ledger while potentially remaining in its dispatch-day.
+        # Retain that margin; no timestamp refresh, no refund or re-reserve.
+        attempts=[(_time(x['at']),x['credits'])for x in state['attempts']]
+        if any(t>now or type(n)is not int or n<=0 for t,n in attempts):return False
+        possible_minute=sum(n for t,n in attempts if t>=now-timedelta(seconds=60+RESERVATION_MAX_AGE_SECONDS))
+        possible_day=sum(n for t,n in attempts if t>=now-timedelta(hours=24,seconds=RESERVATION_MAX_AGE_SECONDS))
+        return possible_minute<=MINUTE_LIMIT and possible_day+MINUTE_LIMIT<=ROLLING_LIMIT
     except (KeyError,IndexError,TypeError,ValueError,AttributeError):
         return False
 

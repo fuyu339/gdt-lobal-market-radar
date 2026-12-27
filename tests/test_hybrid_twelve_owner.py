@@ -48,8 +48,8 @@ class HybridTwelveOwner(unittest.TestCase):
         self.assertIsNone(self.backend.read()[0]['active'])
         with self.assertRaisesRegex(ValueError,'ALREADY_ATTEMPTED'):self.run_mock(transport)
         self.assertEqual(len(self.backend.read()[0]['attempts']),1)
-    def test_capture_original_reservation_11s_bound(self):
-        for age,within in ((11,True),(11.000001,False)):
+    def test_capture_original_reservation_60s_bound(self):
+        for age,within in ((60,True),(60.000001,False)):
             with self.subTest(age=age),tempfile.TemporaryDirectory()as d:
                 root=Path(d).resolve();ledger=root/'coord';dbroot=root/'db'
                 for p in (ledger,dbroot):p.mkdir(mode=0o700)
