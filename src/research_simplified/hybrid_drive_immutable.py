@@ -7,11 +7,14 @@ an externally pinned chain anchor. No Drive-wide listing or sharing methods.
 import json,re,hashlib,urllib.request,urllib.error,urllib.parse,uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from time import monotonic
+from time import monotonic,sleep
 
 ROOT='https://www.googleapis.com'
 MAX=2*1024*1024
 FIELDS='id,parents,trashed,mimeType,version,shared,ownedByMe,capabilities(canAddChildren)'
+# V2 exact content observation omits caller capabilities (not file identity)
+# and requests server checksums plus the version that covers all file changes.
+CHILD_FIELDS='id,name,parents,trashed,mimeType,version,shared,ownedByMe,size,md5Checksum,sha256Checksum,headRevisionId'
 
 def need(ok,msg):
     if not ok:raise PermissionError(msg)
@@ -59,11 +62,91 @@ class Drive:
         s,b=self._request('GET','/drive/v3/files/'+id+'?alt=media')
         need(s==200 and len(b)<=MAX,'DRIVE_MEDIA_UNKNOWN')
         need(self._metadata(id)==a,'DRIVE_MEDIA_METADATA_RACE');return b
+    def _observe_child(self,id,*,check,expected=None,attempts=3):
+        """Exact private V2 observation with bounded GET-only visibility retry.
+
+        A changed version or inconclusive GET discards the whole bracket. We
+        do not regard nonmatching bytes as a winner; neither a retry nor a
+        stable current bracket proves the historic commit/contest.
+        """
+        need(fid(id)!=self.folder_id,'DRIVE_CHILD_ID')
+        need(callable(check) and type(attempts)is int and 1<=attempts<=3,'DRIVE_OBSERVE_BOUND')
+        if expected is not None:
+            need(type(expected) is tuple and len(expected) in (1,2)
+                 and all(type(x)is bytes and 0<len(x)<=MAX for x in expected),'DRIVE_EXPECTED_BYTES')
+        target='/drive/v3/files/'+id
+        meta_path=target+'?fields='+urllib.parse.quote(CHILD_FIELDS,safe=',')
+        def get(path):
+            check()
+            status,raw=self._request('GET',path)
+            check()
+            return status,raw
+        def metadata():
+            status,raw=get(meta_path)
+            if status==404:return None
+            need(status==200 and len(raw)<=MAX,'DRIVE_METADATA_UNKNOWN')
+            m=json.loads(raw)
+            need(type(m)is dict and m.get('id')==id and m.get('name')=='GDT-immutable-'+id+'.json'
+                 and m.get('trashed')is False and m.get('shared')is False and m.get('ownedByMe')is True,
+                 'DRIVE_PRIVATE_LIVE')
+            need(m.get('parents')==[self.folder_id] and m.get('mimeType')=='application/json','DRIVE_DIRECT_CHILD')
+            version=m.get('version');need(type(version)is str and re.fullmatch(r'[1-9][0-9]{0,18}',version),'V2_OBJECT_VERSION_UNKNOWN')
+            size=m.get('size');md5=m.get('md5Checksum');digest=m.get('sha256Checksum')
+            need(type(size)is str and re.fullmatch(r'(0|[1-9][0-9]{0,15})',size) and 0<int(size)<=MAX,
+                 'DRIVE_CHILD_SIZE_METADATA')
+            need(type(md5)is str and re.fullmatch('[0-9a-f]{32}',md5),'DRIVE_CHILD_MD5_METADATA')
+            need(digest is None or (type(digest)is str and re.fullmatch('[0-9a-f]{64}',digest)),
+                 'DRIVE_CHILD_SHA256_METADATA')
+            revision=m.get('headRevisionId')
+            need(revision is None or (type(revision)is str and 0<len(revision)<=200),'DRIVE_CHILD_REVISION_METADATA')
+            # Exact requested immutable/security/content state; no response
+            # capability or unrelated transient response field is authority.
+            return (id,m['name'],tuple(m['parents']),m['mimeType'],m['trashed'],m['shared'],m['ownedByMe'],version,int(size),md5,digest,revision)
+        counts={'read_attempts':0,'visibility_retries':0,'metadata_race_retries':0}
+        last='V2_OBSERVATION_MISSING_NO_REPLAY'
+        for n in range(attempts):
+            counts['read_attempts']+=1
+            before=metadata()
+            if before is None:
+                last='V2_OBSERVATION_MISSING_NO_REPLAY';counts['visibility_retries']+=int(n+1<attempts)
+            else:
+                status,acl_raw=get(target+'/permissions?fields=nextPageToken,permissions(type,role,deleted)&pageSize=100')
+                if status==404:
+                    last='V2_OBSERVATION_MISSING_NO_REPLAY';counts['visibility_retries']+=int(n+1<attempts)
+                    if n+1<attempts:
+                        check();sleep((0.15,0.35)[n]);check();continue
+                    raise PermissionError(last)
+                need(status==200 and len(acl_raw)<=MAX,'DRIVE_CHILD_PERMISSIONS_UNKNOWN')
+                acl=json.loads(acl_raw);entries=acl.get('permissions')
+                need(not acl.get('nextPageToken') and type(entries)is list and len(entries)==1
+                     and type(entries[0])is dict and entries[0].get('role')=='owner' and entries[0].get('type')=='user'
+                     and entries[0].get('deleted')is not True,'DRIVE_CHILD_OWNER_ONLY')
+                status,raw=get(target+'?alt=media')
+                if status==404:
+                    last='V2_OBSERVATION_MISSING_NO_REPLAY';counts['visibility_retries']+=int(n+1<attempts)
+                else:
+                    need(status==200 and len(raw)<=MAX,'DRIVE_MEDIA_UNKNOWN')
+                    # Pinned byte mismatch is not a transient metadata error.
+                    # Fail closed immediately rather than hunt for a match.
+                    if expected is not None:need(raw in expected,'V2_PIN_READBACK_MISMATCH')
+                    after=metadata()
+                    if after!=before:
+                        last='DRIVE_MEDIA_METADATA_RACE';counts['metadata_race_retries']+=int(n+1<attempts)
+                    else:
+                        need(len(raw)==before[8] and hashlib.md5(raw,usedforsecurity=False).hexdigest()==before[9],
+                             'DRIVE_CHILD_MD5_SIZE_MISMATCH')
+                        need(before[10] is None or sha(raw)==before[10],'DRIVE_CHILD_SHA256_MISMATCH')
+                        check()
+                        return raw,before[7],dict(counts,provider_md5_verified=True,private_child_owner_only=True,
+                                                 provider_sha256_verified=before[10] is not None)
+            if n+1<attempts:
+                check();sleep((0.15,0.35)[n]);check()
+        raise PermissionError(last)
     def _generate(self):
         self.folder();s,b=self._request('GET','/drive/v3/files/generateIds?count=1&space=drive')
         need(s==200,'DRIVE_ID_GENERATION');ids=json.loads(b).get('ids')
         need(isinstance(ids,list) and len(ids)==1,'DRIVE_GENERATED_COUNT');return fid(ids[0])
-    def _create(self,id,record):
+    def _create(self,id,record,*,readback=None):
         self.folder();need(fid(id)!=self.folder_id,'DRIVE_CREATE_ID');raw=canonical(record);need(len(raw)<=MAX,'DRIVE_SIZE')
         metadata={'id':id,'name':'GDT-immutable-'+id+'.json','parents':[self.folder_id],'mimeType':'application/json'}
         boundary='gdt'+uuid.uuid4().hex;sep=b'--'+boundary.encode()
@@ -71,8 +154,12 @@ class Drive:
         s,_=self._request('POST','/upload/drive/v3/files?uploadType=multipart&fields=id',body,'multipart/related; boundary='+boundary)
         if s==409:return {'status':'CONFLICT_NO_AUTHORITY','sha256':None}
         need(s in (200,201),'DRIVE_CREATE_OUTCOME_UNKNOWN')
-        need(self._child(id)==raw,'DRIVE_CREATE_READBACK_UNKNOWN')
-        return {'status':'CREATED_READBACK_ONLY','sha256':sha(raw)}
+        if readback is None:
+            need(self._child(id)==raw,'DRIVE_CREATE_READBACK_UNKNOWN')
+            return {'status':'CREATED_READBACK_ONLY','sha256':sha(raw)}
+        observed,version,diagnostic=readback(id,raw)
+        need(observed==raw,'DRIVE_CREATE_READBACK_UNKNOWN')
+        return {'status':'CREATED_READBACK_ONLY','sha256':sha(raw),'object_version':version,'readback_diagnostic':diagnostic}
 
 def decode_record(raw,id,folder_id):
     d=json.loads(raw);need(canonical(d)==raw,'DRIVE_CHAIN_CANONICAL')
