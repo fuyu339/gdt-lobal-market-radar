@@ -1,0 +1,103 @@
+name: GDT authorized private Drive synthetic probe (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact reviewed public-ci commit SHA for this synthetic probe
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: gdt-drive-synthetic-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'fuyu339/gdt-lobal-market-radar' &&
+      github.ref == 'refs/heads/public-ci/v4.2-code' &&
+      github.actor == 'fuyu339' &&
+      github.triggering_actor == 'fuyu339' &&
+      inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: gdt-drive-synthetic-probe
+    steps:
+      - name: Fetch approved exact source anonymously
+        shell: bash
+        env:
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$REVIEWED_COMMIT" = "$GITHUB_SHA"
+          test "$GITHUB_REPOSITORY" = 'fuyu339/gdt-lobal-market-radar'
+          test "$GITHUB_REF" = 'refs/heads/public-ci/v4.2-code'
+          git init source
+          git -C source fetch https://github.com/fuyu339/gdt-lobal-market-radar.git "$REVIEWED_COMMIT"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$REVIEWED_COMMIT"
+          git -C source fsck --full --strict
+          test -f source/src/research_simplified/hybrid_drive_probe.py
+          python3 -I -B -c 'import sys;assert sys.version_info[:2]==(3,12)'
+      - name: Explicit synthetic-only private custody probe
+        shell: bash
+        working-directory: source
+        env:
+          GDT_DRIVE_OAUTH_JSON: ${{ secrets.GDT_DRIVE_OAUTH_JSON }}
+          GDT_DRIVE_EXPECTED_FOLDER_ID: ${{ secrets.GDT_DRIVE_EXPECTED_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import json,math,os,re,subprocess,sys,time
+          def finish(status,rc):
+              print(json.dumps({"status":status,"probe_only":True,"market_scan":"NOT_RUN",
+                  "publication":"NOT_RUN","M5":"LOCKED"}))
+              raise SystemExit(rc)
+          raw=os.environ.get("GDT_DRIVE_OAUTH_JSON")
+          pin=os.environ.get("GDT_DRIVE_EXPECTED_FOLDER_ID","")
+          try:
+              if not raw or len(raw)>16384:finish("SECRET_MISSING_OR_INVALID",3)
+              obj=json.loads(raw)
+              if (type(obj) is not dict or obj.get("schema")!="GDT_DRIVE_FOLDER_OAUTH_V1"
+                  or obj.get("scope")!="https://www.googleapis.com/auth/drive.file"
+                  or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}",pin)
+                  or obj.get("folder_id")!=pin
+                  or not all(isinstance(obj.get(k),str) and obj[k] for k in ("client_id","client_secret","refresh_token"))):
+                  finish("CREDENTIAL_SCHEMA_REJECTED",3)
+              child={"PATH":"/usr/bin:/bin","HOME":os.environ["RUNNER_TEMP"],"PYTHONNOUSERSITE":"1",
+                     "GDT_DRIVE_OAUTH_JSON":raw,"GDT_DRIVE_EXPECTED_FOLDER_ID":pin,
+                     "GITHUB_REPOSITORY":os.environ["GITHUB_REPOSITORY"],
+                     "GITHUB_EVENT_NAME":os.environ["GITHUB_EVENT_NAME"],
+                     "GITHUB_ACTOR":os.environ["GITHUB_ACTOR"]}
+              start=time.monotonic()
+              r=subprocess.run([sys.executable,"-B","-m","src.research_simplified.hybrid_drive_probe",
+                     "--ci","--authorize-synthetic-probe"],env=child,capture_output=True,timeout=120)
+              elapsed_ms=round(1000*(time.monotonic()-start))
+              # Never print raw CLI stdout/stderr, even on failure. Retain
+              # only explicitly validated, non-price synthetic proof fields.
+              if r.returncode!=0 or len(r.stdout)>16384:
+                  finish("DRIVE_SYNTHETIC_PROBE_BLOCKED_OR_UNKNOWN",3)
+              proof=json.loads(r.stdout)
+              elapsed=proof.get("elapsed_seconds")
+              if (type(proof) is not dict or proof.get("status")!="SYNTHETIC_CONFLICT_OBSERVED_ONLY"
+                  or type(proof.get("winner_count")) is not int or proof["winner_count"]!=1
+                  or type(proof.get("conflict_count")) is not int or proof["conflict_count"]!=1
+                  or not re.fullmatch(r"[0-9a-f]{64}",proof.get("winner_sha256",""))
+                  or type(elapsed) not in (int,float) or not math.isfinite(elapsed) or elapsed<0 or elapsed>120
+                  or type(proof.get("within_60s")) is not bool or proof["within_60s"]!=(elapsed<=60)
+                  or proof.get("API_authorization") is not False
+                  or type(proof.get("market_API_calls")) is not int or proof["market_API_calls"]!=0
+                  or proof.get("actual_market") is not False or proof.get("M5")!="LOCKED"
+                  or proof.get("formal_trade_eligible") is not False
+                  or proof.get("actual_owner_authenticated") is not False):
+                  finish("DRIVE_SYNTHETIC_PROBE_BLOCKED_OR_UNKNOWN",3)
+              keys=("status","winner_count","conflict_count","winner_sha256","elapsed_seconds","within_60s",
+                    "API_authorization","market_API_calls","actual_market","M5","formal_trade_eligible","actual_owner_authenticated")
+              print(json.dumps({k:proof[k] for k in keys}|{"probe_only":True,"workflow_elapsed_ms":elapsed_ms,
+                    "market_scan":"NOT_RUN","publication":"NOT_RUN"}))
+              raise SystemExit(0 if proof["within_60s"] else 3)
+          except SystemExit:raise
+          except Exception:finish("SYNTHETIC_PROBE_FAILED_CLOSED",3)
+          PY
