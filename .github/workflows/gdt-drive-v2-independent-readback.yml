@@ -1,0 +1,103 @@
+name: GDT authorized V2 private synthetic independent readback (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact reviewed public-ci commit SHA for this V2 synthetic readback
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: gdt-drive-synthetic-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'fuyu339/gdt-lobal-market-radar' &&
+      github.ref == 'refs/heads/public-ci/v4.2-code' &&
+      github.actor == 'fuyu339' &&
+      github.triggering_actor == 'fuyu339' &&
+      inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: gdt-drive-synthetic-probe
+    steps:
+      - name: Fetch approved exact source anonymously
+        shell: bash
+        env:
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$REVIEWED_COMMIT" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_REPOSITORY" = 'fuyu339/gdt-lobal-market-radar'
+          test "$GITHUB_REF" = 'refs/heads/public-ci/v4.2-code'
+          git init source
+          git -C source fetch https://github.com/fuyu339/gdt-lobal-market-radar.git "$REVIEWED_COMMIT"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$REVIEWED_COMMIT"
+          git -C source fsck --full --strict
+          test -f source/src/research_simplified/hybrid_drive_v2_cloud_readback.py
+          python3 -I -B -c 'import sys;assert sys.version_info[:2]==(3,12)'
+      - name: Independently verify pre-pinned V2 synthetic bytes and version
+        shell: bash
+        working-directory: source
+        env:
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+          GDT_DRIVE_OAUTH_JSON: ${{ secrets.GDT_DRIVE_OAUTH_JSON }}
+          GDT_DRIVE_EXPECTED_FOLDER_ID: ${{ secrets.GDT_DRIVE_EXPECTED_FOLDER_ID }}
+          GDT_DRIVE_V2_PIN_JSON: ${{ secrets.GDT_DRIVE_V2_PIN_JSON }}
+          GDT_DRIVE_V2_PIN_SHA256: ${{ secrets.GDT_DRIVE_V2_PIN_SHA256 }}
+          GDT_DRIVE_V2_OBSERVATION_JSON: ${{ secrets.GDT_DRIVE_V2_OBSERVATION_JSON }}
+          GDT_DRIVE_V2_OBSERVATION_SHA256: ${{ secrets.GDT_DRIVE_V2_OBSERVATION_SHA256 }}
+        run: |
+          set -euo pipefail
+          python3 -I -B -S - <<'PY'
+          import json,os,subprocess,sys
+          def finish(status,rc):
+              print(json.dumps({"status":status,"probe_only":True,"M5":"LOCKED",
+                "API_authorization":False,"market_API_calls":0,"drive_write_calls":0,
+                "market_scan":"NOT_RUN","publication":"NOT_RUN",
+                "original_contention":"UNKNOWN","original_60s":"UNKNOWN"}))
+              raise SystemExit(rc)
+          try:
+              keys=("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_EVENT_NAME","GITHUB_REPOSITORY","GITHUB_REF",
+                    "GITHUB_ACTOR","GITHUB_TRIGGERING_ACTOR","GITHUB_WORKFLOW_REF",
+                    "GITHUB_WORKFLOW_SHA","GITHUB_SHA","REVIEWED_COMMIT",
+                    "GDT_DRIVE_OAUTH_JSON","GDT_DRIVE_EXPECTED_FOLDER_ID",
+                    "GDT_DRIVE_V2_PIN_JSON","GDT_DRIVE_V2_PIN_SHA256",
+                    "GDT_DRIVE_V2_OBSERVATION_JSON","GDT_DRIVE_V2_OBSERVATION_SHA256")
+              env={k:os.environ.pop(k,"") for k in keys}
+              env.update(PATH="/usr/bin:/bin",HOME=os.environ["RUNNER_TEMP"])
+              cmd=[sys.executable,"-I","-B","-S","-c",
+                   "import sys;sys.path.insert(0,'.');from src.research_simplified.hybrid_drive_v2_cloud_readback import main;raise SystemExit(main())"]
+              run=subprocess.run(cmd,env=env,capture_output=True,timeout=65)
+              if run.returncode!=0 or len(run.stdout)>4096:
+                  finish("V2_HOSTED_READBACK_BLOCKED_OR_UNKNOWN",3)
+              r=json.loads(run.stdout)
+              if not (type(r) is dict and r.get("status")=="V2_HOSTED_INDEPENDENT_READBACK_OK"
+                      and all(r.get(k) is True for k in ("byte_exact","version_verified",
+                          "private_pin_and_observation_hash_verified","current_read_within_60s","probe_only"))
+                      and r.get("API_authorization") is False and r.get("formal_trade_eligible") is False
+                      and type(r.get("market_API_calls")) is int and r["market_API_calls"]==0
+                      and type(r.get("drive_write_calls")) is int and r["drive_write_calls"]==0
+                      and r.get("M5")=="LOCKED" and r.get("publication")=="NOT_RUN"
+                      and r.get("market_scan")=="NOT_RUN" and r.get("original_contention")=="UNKNOWN"
+                      and r.get("original_60s")=="UNKNOWN"
+                      and type(r.get("elapsed_seconds")) in (int,float) and 0<=r["elapsed_seconds"]<=60):
+                  finish("V2_HOSTED_READBACK_BLOCKED_OR_UNKNOWN",3)
+              # Only approved primitive fields, no arbitrary child output.
+              print(json.dumps({"status":"V2_HOSTED_INDEPENDENT_READBACK_OK","byte_exact":True,
+                "version_verified":True,"private_pin_and_observation_hash_verified":True,
+                "current_read_within_60s":True,"elapsed_seconds":r["elapsed_seconds"],
+                "probe_only":True,"M5":"LOCKED","API_authorization":False,
+                "market_API_calls":0,"drive_write_calls":0,"actual_market":False,
+                "formal_trade_eligible":False,"market_scan":"NOT_RUN","publication":"NOT_RUN",
+                "original_contention":"UNKNOWN","original_60s":"UNKNOWN"}))
+              raise SystemExit(0)
+          except SystemExit:raise
+          except Exception:finish("V2_HOSTED_READBACK_BLOCKED_OR_UNKNOWN",3)
+          PY
