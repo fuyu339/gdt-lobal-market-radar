@@ -17,11 +17,11 @@ REPO = "fuyu339/gdt-lobal-market-radar"
 REF = "refs/heads/public-ci/v4.2-code"
 OWNER = "fuyu339"
 SECRETS = (
-    "GDT_DRIVE_OAUTH_JSON", "GDT_DRIVE_EXPECTED_FOLDER_ID",
-    "GDT_DRIVE_V2_PIN_JSON", "GDT_DRIVE_V2_PIN_SHA256",
-    "GDT_DRIVE_V2_OBSERVATION_JSON", "GDT_DRIVE_V2_OBSERVATION_SHA256",
+    "GDT_V2RO_OAUTH_JSON", "GDT_V2RO_EXPECTED_FOLDER_ID",
+    "GDT_V2RO_PIN_JSON", "GDT_V2RO_PIN_SHA256",
+    "GDT_V2RO_OBSERVATION_JSON", "GDT_V2RO_OBSERVATION_SHA256",
 )
-ENVIRONMENT = "gdt-drive-synthetic-probe"
+ENVIRONMENT = "gdt-drive-v2-readonly"
 WORKFLOW = ".github/workflows/gdt-drive-v2-independent-readback.yml"
 
 
@@ -72,16 +72,16 @@ def _runner_guard(env):
 
 
 def _validated(env):
-    folder = env.get("GDT_DRIVE_EXPECTED_FOLDER_ID")
+    folder = env.get("GDT_V2RO_EXPECTED_FOLDER_ID")
     _need(_id(folder))
-    raw = env.get("GDT_DRIVE_OAUTH_JSON", "").encode()
+    raw = env.get("GDT_V2RO_OAUTH_JSON", "").encode()
     _need(0 < len(raw) <= 16384)
     c = p.credential_record(raw)
     _need(c["folder_id"] == folder and c["scope"] == p.SCOPE)
-    pin = _pinned(env, "GDT_DRIVE_V2_PIN_JSON", "GDT_DRIVE_V2_PIN_SHA256")
+    pin = _pinned(env, "GDT_V2RO_PIN_JSON", "GDT_V2RO_PIN_SHA256")
     v.verify_pin(pin, folder)
     _need(_id(pin["slot"]) and pin["slot"] != folder)
-    obs = _pinned(env, "GDT_DRIVE_V2_OBSERVATION_JSON", "GDT_DRIVE_V2_OBSERVATION_SHA256")
+    obs = _pinned(env, "GDT_V2RO_OBSERVATION_JSON", "GDT_V2RO_OBSERVATION_SHA256")
     fields = {"schema", "folder_id", "slot", "pin_sha256", "winner_sha256",
               "object_version", "byte_exact", "contention_proved", "within_60s",
               "API_authorization", "M5"}

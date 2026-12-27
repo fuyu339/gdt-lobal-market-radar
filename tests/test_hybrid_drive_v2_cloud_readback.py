@@ -33,8 +33,8 @@ class TestHostedV2(unittest.TestCase):
                         GITHUB_REPOSITORY=c.REPO, GITHUB_REF=c.REF, GITHUB_ACTOR=c.OWNER,
                         GITHUB_TRIGGERING_ACTOR=c.OWNER, GITHUB_WORKFLOW_REF=c.REPO+"/"+c.WORKFLOW+"@"+c.REF,
                         GITHUB_SHA=sha, GITHUB_WORKFLOW_SHA=sha, REVIEWED_COMMIT=sha,
-                        GDT_DRIVE_OAUTH_JSON=d.canonical(self.cred).decode(),
-                        GDT_DRIVE_EXPECTED_FOLDER_ID=self.folder)
+                        GDT_V2RO_OAUTH_JSON=d.canonical(self.cred).decode(),
+                        GDT_V2RO_EXPECTED_FOLDER_ID=self.folder)
         self.set_secret("PIN", self.pin)
         self.set_secret("OBSERVATION", self.obs)
         self.calls = []
@@ -43,8 +43,8 @@ class TestHostedV2(unittest.TestCase):
 
     def set_secret(self, name, obj):
         raw = d.canonical(obj)
-        self.env["GDT_DRIVE_V2_"+name+"_JSON"] = raw.decode()
-        self.env["GDT_DRIVE_V2_"+name+"_SHA256"] = d.sha(raw)
+        self.env["GDT_V2RO_"+name+"_JSON"] = raw.decode()
+        self.env["GDT_V2RO_"+name+"_SHA256"] = d.sha(raw)
 
     def token(self, body):
         self.refresh_calls += 1
@@ -103,8 +103,17 @@ class TestHostedV2(unittest.TestCase):
         self.assertEqual(self.refresh_calls,0)
         self.assertEqual(self.calls,[])
 
+    def test_original_names_do_not_authorize_v2_readback(self):
+        for n in c.SECRETS:
+            self.env.pop(n)
+        self.env["GDT_DRIVE_OAUTH_JSON"]=d.canonical(self.cred).decode()
+        self.env["GDT_DRIVE_EXPECTED_FOLDER_ID"]=self.folder
+        self.assertEqual(self.run_checked()[0],3)
+        self.assertEqual(self.refresh_calls,0)
+        self.assertFalse(self.calls)
+
     def test_tampered_hash_before_network(self):
-        self.env["GDT_DRIVE_V2_PIN_SHA256"]="0"*64
+        self.env["GDT_V2RO_PIN_SHA256"]="0"*64
         self.assertEqual(self.run_checked()[0],3)
         self.assertEqual(self.refresh_calls,0)
 
@@ -146,7 +155,7 @@ class TestHostedV2(unittest.TestCase):
         self.assertEqual(rc,3);self.assertEqual(r["drive_write_calls"],0);self.assertEqual(self.calls,[])
     def test_scope_mismatch(self):
         self.cred["scope"]="https://www.googleapis.com/auth/drive"
-        self.env["GDT_DRIVE_OAUTH_JSON"]=d.canonical(self.cred).decode()
+        self.env["GDT_V2RO_OAUTH_JSON"]=d.canonical(self.cred).decode()
         self.assertEqual(self.run_checked()[0],3)
         self.assertEqual(self.refresh_calls,0)
 
@@ -173,19 +182,34 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(self.text.count("secrets."),6)
         self.assertNotIn("upload-artifact",self.text)
 
+    def test_dedicated_environment_and_unique_names(self):
+        names=set(c.SECRETS)
+        self.assertEqual(len(names),6)
+        self.assertTrue(all(x.startswith("GDT_V2RO_") for x in names))
+        import re
+        self.assertEqual(set(re.findall(r"secrets\.([A-Z0-9_]+)",self.text)),names)
+        root=Path(__file__).resolve().parents[1]/".github/workflows"
+        if not root.exists():root=Path(__file__).resolve().parents[1]/"deploy/cloud/reviewed-synthetic-actions"
+        for path in root.glob("*.yml"):
+            if path.name==Path(c.WORKFLOW).name:continue
+            data=path.read_text()
+            self.assertNotIn("gdt-drive-v2-readonly",data)
+            self.assertFalse(any(n in data for n in names))
+        self.assertEqual(self.workflow["concurrency"]["group"],"gdt-drive-synthetic-probe")
+
     def test_wrapper_ignores_child_extra_and_stderr(self):
         data=c._proof("V2_HOSTED_INDEPENDENT_READBACK_OK",byte_exact=True,version_verified=True,
                       private_pin_and_observation_hash_verified=True,current_read_within_60s=True,
                       elapsed_seconds=5.0,extra="TEST_SECRET")
         output=io.StringIO()
-        with patch.dict(os.environ,{"RUNNER_TEMP":"/tmp","GDT_DRIVE_OAUTH_JSON":"TEST_SECRET"},clear=True),\
+        with patch.dict(os.environ,{"RUNNER_TEMP":"/tmp","GDT_V2RO_OAUTH_JSON":"TEST_SECRET"},clear=True),\
                 patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,json.dumps(data).encode(),b"TEST_SECRET")) as run,\
                 contextlib.redirect_stdout(output):
             with self.assertRaises(SystemExit) as e:
                 exec(compile(self.body,"wrapper","exec"),{"__name__":"__main__"})
             self.assertEqual(e.exception.code,0)
             self.assertNotIn("TEST_SECRET",repr(run.call_args.args[0]))
-            self.assertEqual(run.call_args.kwargs["env"]["GDT_DRIVE_OAUTH_JSON"],"TEST_SECRET")
+            self.assertEqual(run.call_args.kwargs["env"]["GDT_V2RO_OAUTH_JSON"],"TEST_SECRET")
         self.assertNotIn("TEST_SECRET",output.getvalue())
         self.assertEqual(json.loads(output.getvalue())["original_60s"],"UNKNOWN")
 

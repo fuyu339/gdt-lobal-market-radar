@@ -22,7 +22,7 @@ jobs:
       inputs.reviewed_commit == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: gdt-drive-synthetic-probe
+    environment: gdt-drive-v2-readonly
     steps:
       - name: Fetch approved exact source anonymously
         shell: bash
@@ -47,12 +47,12 @@ jobs:
         working-directory: source
         env:
           REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
-          GDT_DRIVE_OAUTH_JSON: ${{ secrets.GDT_DRIVE_OAUTH_JSON }}
-          GDT_DRIVE_EXPECTED_FOLDER_ID: ${{ secrets.GDT_DRIVE_EXPECTED_FOLDER_ID }}
-          GDT_DRIVE_V2_PIN_JSON: ${{ secrets.GDT_DRIVE_V2_PIN_JSON }}
-          GDT_DRIVE_V2_PIN_SHA256: ${{ secrets.GDT_DRIVE_V2_PIN_SHA256 }}
-          GDT_DRIVE_V2_OBSERVATION_JSON: ${{ secrets.GDT_DRIVE_V2_OBSERVATION_JSON }}
-          GDT_DRIVE_V2_OBSERVATION_SHA256: ${{ secrets.GDT_DRIVE_V2_OBSERVATION_SHA256 }}
+          GDT_V2RO_OAUTH_JSON: ${{ secrets.GDT_V2RO_OAUTH_JSON }}
+          GDT_V2RO_EXPECTED_FOLDER_ID: ${{ secrets.GDT_V2RO_EXPECTED_FOLDER_ID }}
+          GDT_V2RO_PIN_JSON: ${{ secrets.GDT_V2RO_PIN_JSON }}
+          GDT_V2RO_PIN_SHA256: ${{ secrets.GDT_V2RO_PIN_SHA256 }}
+          GDT_V2RO_OBSERVATION_JSON: ${{ secrets.GDT_V2RO_OBSERVATION_JSON }}
+          GDT_V2RO_OBSERVATION_SHA256: ${{ secrets.GDT_V2RO_OBSERVATION_SHA256 }}
         run: |
           set -euo pipefail
           python3 -I -B -S - <<'PY'
@@ -67,9 +67,9 @@ jobs:
               keys=("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_EVENT_NAME","GITHUB_REPOSITORY","GITHUB_REF",
                     "GITHUB_ACTOR","GITHUB_TRIGGERING_ACTOR","GITHUB_WORKFLOW_REF",
                     "GITHUB_WORKFLOW_SHA","GITHUB_SHA","REVIEWED_COMMIT",
-                    "GDT_DRIVE_OAUTH_JSON","GDT_DRIVE_EXPECTED_FOLDER_ID",
-                    "GDT_DRIVE_V2_PIN_JSON","GDT_DRIVE_V2_PIN_SHA256",
-                    "GDT_DRIVE_V2_OBSERVATION_JSON","GDT_DRIVE_V2_OBSERVATION_SHA256")
+                    "GDT_V2RO_OAUTH_JSON","GDT_V2RO_EXPECTED_FOLDER_ID",
+                    "GDT_V2RO_PIN_JSON","GDT_V2RO_PIN_SHA256",
+                    "GDT_V2RO_OBSERVATION_JSON","GDT_V2RO_OBSERVATION_SHA256")
               env={k:os.environ.pop(k,"") for k in keys}
               env.update(PATH="/usr/bin:/bin",HOME=os.environ["RUNNER_TEMP"])
               cmd=[sys.executable,"-I","-B","-S","-c",
