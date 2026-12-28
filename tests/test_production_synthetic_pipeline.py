@@ -38,18 +38,30 @@ class SyntheticPipelineTests(unittest.TestCase):
         self.assertEqual(set(r["board_counts"].values()),{0})
         self.assertEqual(r["market_data_rows"],0)
         self.assertGreater(r["synthetic_quote_rows"],0)
-        self.assertGreater(len(r["events"]),0)
-        for item in r["events"]:
-            self.assertTrue(item["candidate_only"])
-            self.assertEqual(item["lane"],LANE)
+        # §12.4 pending completion: the earlier preguard candidate-event
+        # expectation no longer applies. Regenerated raw fixture still
+        # supplies both diagnostic attention boards, but no G birth. Do not
+        # manufacture an event or a qualified opportunity to fill the report.
+        self.assertEqual(r["events"],[])
         for audit in r["candidate_structure_audit"].values():
             core=audit["candidate_core_diagnostics"]
             self.assertFalse(core["formal_qualified"])
             self.assertEqual(core["formal_adapter_status"],"NOT_RUN")
             self.assertEqual(len(core["pa_candidate_results"]),14)
-            self.assertGreater(len(core["g_path_results"]),0)
+            self.assertEqual(len(core["g_path_results"]),16)
             self.assertGreater(core["candidate_obstacle_count"],0)
-            self.assertTrue(all(g["status"]!="ELIGIBLE" for g in core["g_path_results"]))
+            self.assertEqual(core["events"],[])
+            paths=core["g_path_results"]
+            self.assertEqual(sum(g["status"]=="WATCH" for g in paths),8)
+            self.assertEqual(sum(g["status"]=="NOT_APPLICABLE" for g in paths),8)
+            self.assertTrue(all(g["event_id"] is None and g["signal_idx"] is None for g in paths))
+            self.assertTrue(all(g["status"]!="ELIGIBLE" for g in paths))
+            self.assertTrue(all("AWAIT_FIRST_TOUCH_OR_CLOSED_BREAKOUT" in g["notes"] for g in paths if g["status"]=="WATCH"))
+            self.assertTrue(all("ZONE_ROLE_NOT_APPLICABLE" in g["notes"] for g in paths if g["status"]=="NOT_APPLICABLE"))
+            methods=audit["structure"]["method_reviews"]
+            pending=[p["impulse_origin"] for p in methods.values() if p["impulse_origin"]["candidate_count"]>0]
+            self.assertTrue(pending)
+            self.assertTrue(all(p["status"]=="UNKNOWN" and "IMPULSE_COMPLETION_AND_POSITION_PROOF_UNVERIFIED" in p["reasons"] for p in pending))
         for key in ("global_attention","etf_attention"):
             row,=r["candidate_boards"][key]
             self.assertTrue(row["candidate_only"])

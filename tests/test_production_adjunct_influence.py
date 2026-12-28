@@ -43,7 +43,12 @@ class AdjunctInfluenceTests(unittest.TestCase):
         self.assertEqual(r['proof_sha256'],_hash({k:v for k,v in r.items() if k!='proof_sha256'}))
         self.assertEqual(r['actual_fusion_expected_sha256'],r['actual_fusion_actual_sha256'])
         self.assertTrue(r['rows']);self.assertFalse(r['formal_eligible'])
-        self.assertTrue(any(x['actual_candidate_membership'] is not None for x in r['rows']))
+        # Impulse raw candidates must stay in the influence universe even
+        # though their unapproved completion precludes actual fused membership.
+        impulse=[x for x in r['rows'] if x['candidate_key'][1]=='impulse_origin']
+        self.assertTrue(impulse)
+        self.assertTrue(all(x['actual_candidate_membership'] is None and x['disposition']=='UNKNOWN' and x['state']=='POTENTIAL_FUSION_INFLUENCE' for x in impulse))
+        self.assertTrue(any({g['role'] for g in x['possible_role_components']}=={'support','resistance'} for x in impulse))
         self.assertTrue(any(x['state']=='POTENTIAL_FUSION_INFLUENCE' for x in r['rows']))
         for x in r['rows']:
             if x['state']=='NONSTANDALONE_ISOLATED':self.assertEqual(x['candidate_key'][1],'fibonacci')
