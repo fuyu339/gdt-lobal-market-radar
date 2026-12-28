@@ -1,0 +1,41 @@
+# BUILD_ONLY candidate; deployment intentionally impossible in this revision.
+name: Review no-market public status artifact only
+on:
+  workflow_dispatch:
+    inputs:
+      initial_status_only:
+        required: true
+        type: choice
+        default: BUILD_ONLY
+        options: ['BUILD_ONLY']
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  artifact:
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.event_name == 'workflow_dispatch' && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == '1' && github.ref == 'refs/heads/main' && vars.GDT_ENABLE_STATUS_ARTIFACT == 'true' && vars.GDT_REVIEWED_STATUS_COMMIT == github.sha && inputs.initial_status_only == 'BUILD_ONLY'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and independently recheck isolated status-only artifact
+        run: |
+          python -B -m src.production.publication.pages_status_candidate build --output "$RUNNER_TEMP/gdt-public-status-only"
+          python -B -m src.production.publication.pages_status_candidate verify --output "$RUNNER_TEMP/gdt-public-status-only"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/gdt-public-status-only
+  deploy:
+    needs: artifact
+    if: ${{ false }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 3
