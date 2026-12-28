@@ -5,6 +5,7 @@ dependencies. No network, subprocesses or SQLite connections after startup.
 The smoke verifies import paths and frozen candidate definitions only.
 """
 from pathlib import Path
+from hashlib import sha256
 import importlib
 import importlib.metadata
 import json
@@ -13,7 +14,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 
+# Explicit closure for deferred imports used only during actual fusion or
+# conditional density traversal, so import smoke fails before full CI if a
+# projection omits any of these reviewed dependencies.
 MODULES = (
+    "src.production.structure.reaction_ledger_transport",
+    "src.production.structure.density_auxiliary_role",
+    "src.research_simplified.hybrid_density_roles",
+    "src.production.structure.fusion_audit",
+    "src.production.structure.full_fusion_audit",
+    "src.production.structure.decision_impact",
     "src.collectors.hybrid_twelve_owner",
     "src.research_simplified.hybrid_current_kernel",
     "src.research_simplified.hybrid_g3456_kernel",
@@ -57,6 +67,10 @@ def main():
         if not Path(module.__file__).resolve().is_relative_to(ROOT/"src"):
             raise RuntimeError("PUBLIC_SMOKE_EXTERNAL_CODE_PATH")
         mods[name]=module
+    density=mods["src.production.structure.density_auxiliary_role"]
+    if (not density.DEFINITION.resolve().is_relative_to(ROOT / "docs")
+            or sha256(density.DEFINITION.read_bytes()).hexdigest()!=density.DEFINITION_SHA256):
+        raise RuntimeError("PUBLIC_SMOKE_DENSITY_DEFINITION_PIN")
     mods["src.research_simplified.hybrid_math"].validate_definition()
     v12=mods["src.research_simplified.hybrid_stage_score_v12"]
     definition=v12.verify_definition()

@@ -29,6 +29,19 @@ def _overlap(a,b):
     width=min(a[1]-a[0],b[1]-b[0])
     return max(0.,min(a[1],b[1])-max(a[0],b[0]))/width if width>0 else 0.
 
+def independent_represented_span_within(lower,upper,atr):
+    """Independent exact cap oracle, no tolerance or shared producer code.
+    Resolve a rounded equality by cross-multiplying integer ratios.
+    """
+    try:lo,hi,a=map(float,(lower,upper,atr))
+    except (TypeError,ValueError,OverflowError):return False
+    if not all(math.isfinite(v) for v in (lo,hi,a)) or hi<lo or a<=0:return False
+    d=hi-lo
+    if d!=a:return d<a
+    hn,hd=hi.as_integer_ratio();ln,ld=lo.as_integer_ratio();an,ad=a.as_integer_ratio()
+    return (hn*ld-ln*hd)*ad<=an*hd*ld
+
+
 def independent_clusters(candidates,atr,cutoff):
     """Iterative scalar partition, independent of production cluster function.
 
@@ -41,7 +54,7 @@ def independent_clusters(candidates,atr,cutoff):
     grouped=defaultdict(list);rejected=[]
     for z in candidates:
         if _stamp(z.created_at)>cutoff or _stamp(z.confirmed_at)>cutoff:raise ValueError("future candidate")
-        if not all(math.isfinite(float(v)) for v in (z.zone_lower,z.zone_upper)) or z.zone_upper<z.zone_lower or z.zone_upper-z.zone_lower>atr:
+        if not independent_represented_span_within(z.zone_lower,z.zone_upper,atr):
             rejected.append(z.zone_id);continue
         grouped[(z.timeframe,z.kind)].append(z)
     clusters=[]
@@ -51,7 +64,7 @@ def independent_clusters(candidates,atr,cutoff):
         todo=[arr[a:b] for a,b in zip(cuts,cuts[1:])];complete=[]
         while todo:
             g=todo.pop(0);lo,hi=_range(g)
-            if hi-lo<=atr:complete.append(g);continue
+            if independent_represented_span_within(lo,hi,atr):complete.append(g);continue
             boundaries=[(_key(g[i+1])[0]-_key(g[i])[0],-i) for i in range(len(g)-1)]
             j=1-max(boundaries)[1]
             todo[0:0]=[g[:j],g[j:]]
@@ -62,7 +75,7 @@ def independent_clusters(candidates,atr,cutoff):
             for j,b in enumerate(clusters[i+1:],i+1):
                 if (a[0].timeframe,a[0].kind)!=(b[0].timeframe,b[0].kind):continue
                 x,y=_range(a),_range(b)
-                if _overlap(x,y)>=.5 and max(x[1],y[1])-min(x[0],y[0])<=atr:
+                if _overlap(x,y)>=.5 and independent_represented_span_within(min(x[0],y[0]),max(x[1],y[1]),atr):
                     pair=(i,j);break
             if pair:break
         if not pair:break
@@ -96,18 +109,68 @@ def _local_stars(tf,count):
     if tf=="W1":return 4. if count>=3 else 3.5 if count>=2 else 3.
     return 3. if count>=2 else 1.
 
-def independently_fuse_candidate_period(candidates,frame,tf,atr,cutoff):
+def independent_basis_recency_key(zone,frame,*,raw=None,arrays=None):
+    """Independent original-clock check, anchored to separately reviewed raw
+    candidates when supplied. This never verifies a current role or permits
+    the use of a nominal market clock as actual historical knowledge.
+    """
+    stamp=_stamp(zone.confirmed_at)
+    method=zone.evidence_types[0]
+    if method in ("trendline","channel","density") and "role_conversion" not in zone.evidence_types:
+        first=zone.first_recognized_at
+        if first is not None:
+            stamp=_stamp(first)
+            if stamp>_stamp(zone.created_at) or stamp>_stamp(zone.confirmed_at) or stamp not in frame.index:
+                raise ValueError("INDEPENDENT_BASIS_CLOCK_INVALID")
+        if raw is not None:
+            if (zone.zone_id,zone.timeframe,tuple(zone.anchor_dates))!=(raw.zone_id,raw.timeframe,tuple(raw.anchor_dates)):
+                raise ValueError("INDEPENDENT_BASIS_IDENTITY_MISMATCH")
+            if method=="density":
+                if arrays is None:
+                    from .reviewer import _tr_atr
+                    arrays=_tr_atr(frame)
+                closes,atrs=arrays[2],arrays[3]
+                anchors=tuple(frame.index.get_loc(t) for t in raw.anchor_dates)
+                expected=None
+                for end in range(max(19,anchors[-1]),len(frame)):
+                    if anchors[0]<end-19:break
+                    width=.25*atrs[end] if atrs[end] is not None else 0.
+                    if width<=0:continue
+                    start=end-19
+                    bins=[math.floor(float(closes[j])/width) for j in range(start,end+1)]
+                    for b in sorted(set(bins)):
+                        selected=tuple(j+start for j,v in enumerate(bins) if b<=v<=b+3)
+                        if selected!=anchors:continue
+                        occupied=sorted({bins[j-start] for j in selected})
+                        if len(selected)>=6 and occupied==list(range(occupied[0],occupied[-1]+1)):
+                            expected=_stamp(frame.index[end]);break
+                    if expected is not None:break
+            else:
+                expected=_stamp(raw.confirmed_at)
+            if first is None or stamp!=expected:
+                raise ValueError("INDEPENDENT_ORIGINAL_BASIS_CLOCK_MISMATCH")
+    return stamp,zone.zone_id
+
+
+def independently_fuse_candidate_period(candidates,frame,tf,atr,cutoff,*,full_member_ledgers=None,raw_bases=None):
     """Independent candidate geometry and recent-five evidence calculation."""
+    candidates=tuple(candidates)
     groups,rejected=independent_clusters(candidates,atr,cutoff)
     result={}
+    arrays=None
+    if raw_bases is not None and any(z.evidence_types[0]=="density" for z in candidates):
+        from .reviewer import _tr_atr
+        arrays=_tr_atr(frame)
+    keys={z.zone_id:independent_basis_recency_key(z,frame,raw=None if raw_bases is None else raw_bases[z.zone_id],arrays=arrays)
+          for z in candidates}
     for group in groups:
         main=[z for z in group if "fibonacci" not in z.evidence_types]
         if not main:continue
         members=[z for z in group if z in main or any(max(0.,q.zone_lower-z.zone_upper,z.zone_lower-q.zone_upper)<=.25*atr for q in main)]
-        selected=sorted(members,key=lambda z:(_stamp(z.confirmed_at),z.zone_id),reverse=True)[:5]
+        selected=sorted(members,key=lambda z:keys[z.zone_id],reverse=True)[:5]
         reactions={}
         for z in selected:
-            for r in z.reactions:
+            for r in z.reactions if full_member_ledgers is None else full_member_ledgers[z.zone_id]:
                 if (r.state!="CONFIRMED" or r.available_idx is None or r.available_idx>=len(frame) or
                     r.anchor_idx<0 or r.confirmed_idx<r.anchor_idx or r.available_idx<r.confirmed_idx or
                     _stamp(r.last_observed_at)>_stamp(cutoff) or _stamp(frame.index[r.anchor_idx])!=_stamp(r.anchor_at)):
@@ -126,6 +189,7 @@ def independently_fuse_candidate_period(candidates,frame,tf,atr,cutoff):
             "anchor_dates":tuple(_stamp(r.anchor_at) for r in keep),
             "stored_reactions":tuple(keep[-5:]),"test_count":len(keep),
             "reaction_atr":max((r.reaction_atr for r in keep),default=None),"local_stars":_local_stars(tf,len(keep))}
+        if full_member_ledgers is not None:result[zid]["full_reactions"]=tuple(keep)
     return result,rejected
 
 def _event_identity(frame,finest,kind,r):
@@ -133,19 +197,23 @@ def _event_identity(frame,finest,kind,r):
     from .reviewer import _independent_nested_event_id
     return _independent_nested_event_id(frame,finest,kind,r.anchor_idx,r.available_idx)
 
-def independent_parent_ratings(periods,frames,finest,w_atr,cutoff):
+def independent_parent_ratings(periods,frames,finest,w_atr,cutoff,*,full_ids_sink=None):
     """Calculate cross-period upgrades and overlap links without detector helper."""
     bytf={tf:list(v.values()) for tf,v in periods.items()}
-    events={}
+    events={};display_events={}
     for tf,records in bytf.items():
         for r in records:
-            mapped={}
-            for x in r["stored_reactions"]:
+            mapped={};display={}
+            for x in r.get("full_reactions",r["stored_reactions"]):
                 eid=_event_identity(frames[tf],finest,r["kind"],x)
-                if eid is not None:mapped[eid]=x
-            events[r["zone_id"]]=mapped
+                if eid is not None:
+                    mapped[eid]=x
+                    if x in r["stored_reactions"]:display[eid]=x
+            events[r["zone_id"]]=mapped;display_events[r["zone_id"]]=display
     ratings={r["zone_id"]:r["local_stars"] for records in bytf.values() for r in records}
-    def complete(r):return bool(r["stored_reactions"]) and len(events[r["zone_id"]])==len(r["stored_reactions"])
+    def complete(r):
+        count=len(r.get("full_reactions",r["stored_reactions"]))
+        return bool(count) and len(events[r["zone_id"]])==count
     upgrades=0
     for a in bytf["MN"]:
         for b in bytf["W1"]:
@@ -160,30 +228,49 @@ def independent_parent_ratings(periods,frames,finest,w_atr,cutoff):
     parents=[r for tf in ("MN","W1") for r in bytf[tf] if complete(r) and ratings[r["zone_id"]]>=3.5]
     links={}
     for tf in ("D1","H4"):
-        for r in bytf[tf]:
+        for r in bytf.get(tf,()):
             if not complete(r):continue
             choices=[p for p in parents if p["kind"]==r["kind"] and _overlap(p["bounds"],r["bounds"])>0]
             if choices:
                 p=max(choices,key=lambda x:(ratings[x["zone_id"]],_overlap(x["bounds"],r["bounds"]),x["test_count"],x["zone_id"]))
                 links[r["zone_id"]]=p["zone_id"]
-    return ratings,links,{k:tuple(sorted(v)) for k,v in events.items()}
+    if full_ids_sink is not None:full_ids_sink.update({k:tuple(sorted(v)) for k,v in events.items()})
+    return ratings,links,{k:tuple(sorted(v)) for k,v in display_events.items()}
 
-def audit_candidate_fusion(candidates,frames,finest,atrs,cutoff,detected,pre_parent):
+def audit_candidate_fusion(candidates,frames,finest,atrs,cutoff,detected,pre_parent,*,full_member_ledgers=None):
     """Compare all independently recalculated candidate geometry and parents.
 
     Inputs must be same-prefix usable candidates, not proof of role or market
     eligibility. Returned mismatch rejects promotion; successful match still
     does not certify complete obstacle universe.
     """
-    own={tf:independently_fuse_candidate_period(candidates[tf],frames[tf],tf,atrs[tf],cutoff)[0] for tf in frames}
-    stars,links,ids=independent_parent_ratings(own,frames,finest,atrs["W1"],cutoff)
+    from .reaction_ledger_transport import VERSION,verify_independent_member_ledgers,versioned_ledger_digest
+    version=detected["strategy_candidate_view"].get("reaction_ledger_version")
+    if version not in (None,VERSION) or (version==VERSION)!=(full_member_ledgers is not None):
+        raise ValueError("INDEPENDENT_REACTION_LEDGER_VERSION_MISMATCH")
+    if full_member_ledgers is not None:
+        for tf in frames:
+            raw={z.zone_id:z for zs in detected["raw_method_evidence"][tf].values() for z in zs}
+            verify_independent_member_ledgers(frames[tf],finest,tf,candidates[tf],raw,full_member_ledgers[tf])
+    own={tf:independently_fuse_candidate_period(candidates[tf],frames[tf],tf,atrs[tf],cutoff,
+                          full_member_ledgers=None if full_member_ledgers is None else full_member_ledgers[tf],
+                          raw_bases=None if detected.get("raw_method_evidence") is None else
+                          {z.zone_id:z for zs in detected["raw_method_evidence"][tf].values() for z in zs})[0] for tf in frames}
+    full_ids={} if full_member_ledgers is not None else None
+    stars,links,ids=independent_parent_ratings(own,frames,finest,atrs["W1"],cutoff,full_ids_sink=full_ids)
     expected={};actual={};reasons=[]
+    if full_ids is not None:
+        expected_full={zid:v["full_reactions"] for records in own.values() for zid,v in records.items()}
+        if (detected["reaction_identity"].get("reaction_ledger_version")!=VERSION or
+            detected["reaction_identity"].get("full_event_ids")!=full_ids or
+            detected["reaction_identity"].get("full_reaction_ledger_sha256")!=versioned_ledger_digest(expected_full)):
+            reasons.append("FULL_FUSED_LEDGER_OR_EVENT_IDENTITY_MISMATCH")
     for tf,records in own.items():
         pre_zones,member_ids=pre_parent[tf]
         pre_by_id={z.zone_id:z for z in pre_zones}
         if len(pre_by_id)!=len(pre_zones) or set(pre_by_id)!=set(member_ids):reasons.append("INVALID_PRE_PARENT_FUSION_SET:"+tf)
         for zid,v in records.items():
-            expected[zid]={**v,"stored_reactions":tuple((r.anchor_idx,r.reaction_atr,_stamp(r.last_observed_at)) for r in v["stored_reactions"]),
+            expected[zid]={**{k:x for k,x in v.items() if k!="full_reactions"},"stored_reactions":tuple((r.anchor_idx,r.reaction_atr,_stamp(r.last_observed_at)) for r in v["stored_reactions"]),
                 "stars":stars[zid],"parent":links.get(zid),"parent_stars":stars.get(links.get(zid)),"event_ids":ids[zid]}
         for z in detected["zones"][tf]:
             if z.zone_id in actual:reasons.append("DUPLICATE_FUSED_ZONE")
@@ -218,7 +305,8 @@ def recompute_candidate_fusion_audit(frames,finest,cutoff,detected,*,mechanical_
         cand[tf],method_receipts[tf]=_automatic_candidates(f,tf,i,production_pivots(f,tf),mechanical_gap_reviews or {})
         zones,mapping,_=_fuse_automatic(f,tf,atrs[tf],cand[tf]);pre[tf]=(zones,mapping)
     result=audit_candidate_fusion(cand,frames,finest,atrs,cut,detected,pre)
-    if method_receipts!=detected.get("method_reviews"):
+    from .period_scope import detector_scope_matches
+    if not detector_scope_matches(detected,tuple(frames),method_receipts):
         result["reasons"].append("DETECTOR_METHOD_RECEIPT_MISMATCH");result["status"]="MISMATCH"
     # The independent reviewer helper binds per-record source/publication too.
     # If source identity is absent this function cannot produce the scope hash.
@@ -338,7 +426,7 @@ def _candidate_influence_components(records,atr):
     byrole=defaultdict(list)
     for key,lo,hi,roles in records:
         if not all(math.isfinite(float(v)) for v in (lo,hi)) or hi<lo:raise ValueError("invalid candidate geometry")
-        if hi-lo>atr:continue
+        if not independent_represented_span_within(lo,hi,atr):continue
         for role in roles:byrole[role].append((key,lo,hi))
     result={}
     for role,rows in byrole.items():
@@ -352,7 +440,7 @@ def _candidate_influence_components(records,atr):
             for key,_,_ in g:result[(key,role)]=(members,bounds)
     return result
 
-def audit_adjunct_influence(frames,finest,cutoff,detected,review=None,*,instrument_id,synthetic_gap_scope=None,mechanical_gap_reviews=None):
+def audit_adjunct_influence(frames,finest,cutoff,detected,review=None,*,instrument_id,synthetic_gap_scope=None,mechanical_gap_reviews=None,availability_cutoff=None):
     """Exact raw adjunct membership and conservative possible influence proof.
 
     Re-run the independent review, bind every raw geometry/role receipt to
@@ -369,7 +457,7 @@ def audit_adjunct_influence(frames,finest,cutoff,detected,review=None,*,instrume
     from . import production_pivots
     from src.indicators import compute_indicators
     cut=_stamp(cutoff);frames={tf:x.loc[:cut] for tf,x in frames.items()};finest=finest.loc[:cut]
-    independent=review_automatic_structure(frames,cut,instrument_id=instrument_id,event_frame=finest,detected=detected,synthetic_gap_scope=synthetic_gap_scope)
+    independent=review_automatic_structure(frames,cut,instrument_id=instrument_id,event_frame=finest,detected=detected,synthetic_gap_scope=synthetic_gap_scope,availability_cutoff=availability_cutoff)
     if not independent.proof_bound() or not independent.raw_geometry_complete:raise ValueError("independent raw geometry incomplete")
     if review is not None and (not review.proof_bound() or review.proof_digest!=independent.proof_digest):raise ValueError("independent reviewer receipt mismatch")
     raw={(tf,m,z.zone_id):z for tf,methods in detected["raw_method_evidence"].items() for m,zs in methods.items() for z in zs}
@@ -391,20 +479,24 @@ def audit_adjunct_influence(frames,finest,cutoff,detected,review=None,*,instrume
                 if (tf,member) in actual:raise ValueError("duplicate actual constituent")
                 actual[(tf,member)]=(zid,v["kind"],v["bounds"])
     fusion=audit_candidate_fusion(cand,frames,finest,atrs,cut,detected,pre)
-    if fusion["status"]!="MATCH" or method_receipts!=detected.get("method_reviews"):raise ValueError("actual candidate fusion mismatch")
+    from .period_scope import detector_scope_matches
+    if fusion["status"]!="MATCH" or not detector_scope_matches(detected,tuple(frames),method_receipts):raise ValueError("actual candidate fusion mismatch")
+    from .full_fusion_audit import _impulse_independent_role_or_exclusion_verified
     result=[]
     for tf in frames:
         graph=[]
         for key,r in records.items():
-            if key[0]!=tf or r["disposition"]=="EXCLUDED_THIS_CUTOFF":continue
+            impulse_unproved=key[1]=="impulse_origin" and not _impulse_independent_role_or_exclusion_verified(r)
+            if key[0]!=tf or (r["disposition"]=="EXCLUDED_THIS_CUTOFF" and not impulse_unproved):continue
             lo,hi=r["geometry"]
             # Unknown conversion/role can affect either barrier side.
             role=r["current_role"]
-            roles=(role,) if r["disposition"] in ("VERIFIED_HORIZONTAL","VERIFIED_CONVERTED","VERIFIED_AUXILIARY") and role in ("support","resistance") else ("support","resistance")
+            roles=(role,) if not impulse_unproved and r["disposition"] in ("VERIFIED_HORIZONTAL","VERIFIED_CONVERTED","VERIFIED_AUXILIARY") and role in ("support","resistance") else ("support","resistance")
             graph.append((key,float(lo),float(hi),roles))
         components=_candidate_influence_components(graph,atrs[tf])
         for key,r in records.items():
             if key[0]!=tf or key[1] not in ("impulse_origin","fibonacci"):continue
+            impulse_unproved=key[1]=="impulse_origin" and not _impulse_independent_role_or_exclusion_verified(r)
             lo,hi=r["geometry"];components_for=[]
             for role in ("support","resistance"):
                 g=components.get((key,role))
@@ -429,11 +521,13 @@ def audit_adjunct_influence(frames,finest,cutoff,detected,review=None,*,instrume
                     if k[2] in group_ids and q["disposition"]=="VERIFIED_HORIZONTAL" and q["current_role"]==actual_role and (key[1]!="fibonacci" or distance<=.25*atrs[tf]):
                         related.append(k)
             adjunct_compatible=(bool(related) and actual_member is not None and
-                ((key[1]=="impulse_origin" and r["disposition"]=="VERIFIED_AUXILIARY" and r["current_role"]==actual_member[1])
+                ((key[1]=="impulse_origin" and not impulse_unproved and r["disposition"]=="VERIFIED_AUXILIARY" and r["current_role"]==actual_member[1])
                  or (key[1]=="fibonacci" and not competing and r["disposition"]=="UNKNOWN")))
-            if r["disposition"]=="EXCLUDED_THIS_CUTOFF":
+            if impulse_unproved:
+                state="POTENTIAL_FUSION_INFLUENCE";reason="IMPULSE_INDEPENDENT_ROLE_OR_EXCLUSION_UNPROVED"
+            elif r["disposition"]=="EXCLUDED_THIS_CUTOFF":
                 state="EXCLUDED_AT_CUTOFF";reason="INDEPENDENT_RAW_EXCLUSION"
-            elif hi-lo>atrs[tf]:
+            elif not independent_represented_span_within(lo,hi,atrs[tf]):
                 state="POTENTIAL_FUSION_INFLUENCE";reason="OVERWIDTH_RAW_GEOMETRY_NO_FORMAL_EXCLUSION"
             elif key[1]=="fibonacci" and components_for and not any(g["potential_primary_members"] for g in components_for):
                 # An all-Fibonacci component cannot supply independently
@@ -446,7 +540,7 @@ def audit_adjunct_influence(frames,finest,cutoff,detected,review=None,*,instrume
             # eligibility. It is recorded to identify detector influence.
             result.append({"candidate_key":key,"raw_digest":r["raw_digest"],"geometry":(lo,hi),
                 "disposition":r["disposition"],"state":state,"reason":reason,"actual_candidate_membership":actual_member,
-                "actual_membership_role_compatible":None if actual_member is None or r["disposition"]!="VERIFIED_AUXILIARY" or r["current_role"] not in ("support","resistance") else actual_member[1]==r["current_role"],
+                "actual_membership_role_compatible":None if impulse_unproved or actual_member is None or r["disposition"]!="VERIFIED_AUXILIARY" or r["current_role"] not in ("support","resistance") else actual_member[1]==r["current_role"],
                 "possible_role_components":tuple(components_for),
                 "verified_actual_horizontal_anchor_members":tuple(sorted(related)),
                 "unresolved_or_opposite_near_fibonacci_anchors":tuple(sorted(competing)),

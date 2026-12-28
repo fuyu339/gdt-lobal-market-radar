@@ -32,9 +32,24 @@ class TestKernel(unittest.TestCase):
         self.assertEqual(r['approach_counts']['PA|PINBAR|long|STANDARD_SHAPE'],1)
         self.assertEqual(r['strategy_results']['G1'],'NOT_RUN_REQUIRES_D1_ORIGIN')
         self.assertEqual(r['strategy_results']['G2'],'NOT_RUN_REQUIRES_D1_ORIGIN')
-        self.assertEqual(r['source_scope'],'H4_HORIZONTAL_ONLY')
+        # 55b30aa admitted proven native H4 nonhorizontal PA A+B,
+        # without changing the G1/G2 D1-only origin or granting authority.
+        self.assertEqual(r['source_scope'],'H4_HORIZONTAL_AND_CONDITIONAL_NONH_PA')
+        proved={k:v for k,v in r['approach_counts'].items()
+                if k.endswith('|NONHORIZONTAL_PA_AB_CURRENT_PROVED')}
+        self.assertEqual(proved,{
+            'trendline|NONHORIZONTAL_PA_AB_CURRENT_PROVED':6,
+            'channel|NONHORIZONTAL_PA_AB_CURRENT_PROVED':5,
+            'impulse_origin|NONHORIZONTAL_PA_AB_CURRENT_PROVED':6,
+        })
+        self.assertEqual(r['approach_counts']['NONHORIZONTAL_PA_ROLE_OR_PROJECTION_UNPROVED'],12)
         self.assertIsNone(r['historical_publication_at'])
-        self.assertIn('count',r['strategy_results']['PA'])
+        self.assertIsNone(r['actual_capture_at'])
+        self.assertIsNone(r['formal'])
+        self.assertEqual(r['M5'],'LOCKED')
+        self.assertFalse(r['whole_market_scan'])
+        self.assertEqual(r['strategy_results']['PA']['count'],24)
+        self.assertEqual(r['strategy_results']['PA']['at_least70'],0)
 
     def test_no_real_registration(self):
         with self.assertRaises(PermissionError):
