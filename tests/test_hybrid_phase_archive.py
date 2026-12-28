@@ -1,5 +1,6 @@
 """Private index receipts and uniqueness; fixed synthetic report, no data source."""
 from copy import deepcopy
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 import tempfile,sqlite3,unittest
@@ -43,7 +44,7 @@ class TestPhaseArchive(unittest.TestCase):
         self.assertEqual(a.status(self.data,synthetic=True)['event_count'],2)
         db=self.data/a.DB
         self.assertEqual(db.stat().st_mode&0o777,0o600)
-        with sqlite3.connect(db) as c:
+        with closing(sqlite3.connect(db)) as c:
             serialized=''.join(c.iterdump())
             self.assertNotIn('101.234567',serialized)
             self.assertNotIn('layout_geometry_bounds',serialized)
