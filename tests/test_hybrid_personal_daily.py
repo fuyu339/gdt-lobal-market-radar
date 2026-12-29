@@ -50,6 +50,15 @@ class PersonalDaily(unittest.TestCase):
         self.assertTrue(d.schedule_eligible(winter,'30 22 * * *'))
         self.assertFalse(d.schedule_eligible(winter,'30 21 * * *'))
 
+    def test_expanded_private_entry_uses_batch_and_all_approved_assets(self):
+        from src.collectors import hybrid_personal_collector as c
+        with patch.object(d,'run',return_value={'status':'PRIVATE_DAILY_COMPLETE'}) as runner:
+            d.run_expanded(self.root/'first',self.store,lambda:None,allow_new=True)
+        self.assertEqual(runner.call_args.kwargs['assets'],c.ALLOWED)
+        self.assertEqual(len(runner.call_args.kwargs['assets']),12)
+        self.assertIs(runner.call_args.kwargs['capture'],c.collect_batches)
+        self.assertTrue(runner.call_args.kwargs['allow_new'])
+
     def test_public_cli_stdout_excludes_private_aggregate(self):
         value={'status':'PRIVATE_DAILY_COMPLETE','capture':{'actual_requests':5},'report':{'total_candidates':148,'displayed_assets_by_model':{'new':{'global':1}}},'backup':{'manifest':'private-opaque'}}
         out=io.StringIO()
@@ -67,3 +76,15 @@ class PersonalDaily(unittest.TestCase):
         with patch.object(d,'schedule_eligible',return_value=False),patch.object(d.backup,'DriveStore') as store,redirect_stdout(out):
             self.assertEqual(d.main(args[:-1]),0);store.assert_not_called()
         self.assertEqual(json.loads(out.getvalue()),{'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'})
+
+    def test_expanded_cli_and_hosted_workflow_select_private_only_lane(self):
+        out=io.StringIO()
+        args=['--state',str(self.root/'first'),'--credentials',str(self.root/'credentials'),'--manual','--expanded-private']
+        with patch.object(d.backup,'DriveStore',return_value=None),patch.object(d,'run_expanded',return_value={'status':'PRIVATE_DAILY_COMPLETE','report':{'errors':{'G20':'PRIVATE_ERROR'}}}) as runner,patch.object(d,'run') as default_runner,redirect_stdout(out):
+            self.assertEqual(d.main(args),0)
+        runner.assert_called_once();default_runner.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue()),{'status':'PRIVATE_DAILY_COMPLETE','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'})
+        workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/gdt-personal-daily.yml').read_text()
+        self.assertIn('args=(--expanded-private)', workflow)
+        self.assertIn("vars.GDT_ENABLE_PERSONAL_DAILY == 'true'",workflow)
+        self.assertNotIn('upload-artifact',workflow)

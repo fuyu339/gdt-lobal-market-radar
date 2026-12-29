@@ -100,7 +100,8 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             result['status']='ALREADY_COMPLETE_CLOUD_BACKUP';return result
         # Do not mark complete before existing persisted data has been recovered.
         outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock')
-        result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity')}
+        result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity','deferred_pages')}
+        result['capture']['scope_statuses']=[{k:page.get(k) for k in ('asset','period','status')} for page in outcome.get('pages',())]
         if not (data/DATA).exists() or not (data/EXTRA[0]).exists():
             raise ValueError('CAPTURE_STATE_MISSING')
         # Status DB is also backed up. A report failure must not discard completed capture/debits.
@@ -108,7 +109,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         report_files=[]
         try:
             d=scan(data,assets,output)
-            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256')}
+            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors')}
             ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
             if ready:report_files=archive_report(output,d)
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
@@ -127,16 +128,20 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         result['status']='PRIVATE_DAILY_COMPLETE' if ready else 'PRIVATE_DATA_SAVED_REPORT_NOT_RUN'
         return result
 
+def run_expanded(state,store,credential_getter,**kwargs):
+    """Private twelve-asset extension; no remote workflow activation here."""
+    return run(state,store,credential_getter,assets=collector.ALLOWED,capture=collector.collect_batches,**kwargs)
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
-    p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true')
+    p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true')
     a=p.parse_args(argv)
     try:
         if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
             print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 0
         store=backup.DriveStore(a.credentials)
-        r=run(a.state,store,_cloud_secret,allow_new=a.allow_new)
+        r=(run_expanded if a.expanded_private else run)(a.state,store,_cloud_secret,allow_new=a.allow_new)
         # Hosted public repository logs reveal only generic execution status.
         # The detailed aggregate/report stays in the private Drive manifest.
         print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP') else 3

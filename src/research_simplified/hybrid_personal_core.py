@@ -12,6 +12,7 @@ import json,re,sqlite3
 import pandas as pd
 from src.collectors import hybrid_twelve_current as intake,hybrid_twelve_owner as owner
 from src.indicators import compute_indicators
+from src.collectors.hybrid_personal_retained_seed import admitted_seed
 from .hybrid_current_kernel import _frame_digest,_calculate_bound
 from .hybrid_g3456_kernel import PrefixCache,Scope,_compute
 from .hybrid_nonhorizontal_roles import inventory_handoff
@@ -38,7 +39,7 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None):
         if trusted_receipt_pins is not None:
             require(pin in trusted_receipt_pins,'RETAINED_RECEIPT_PIN')
         else:
-            require(r.get('personal_scope')=='GDT_USER_20261230_PRIVATE_PERSONAL' and r.get('actual_network_verified') is True and r.get('source_owner_registered') is False,'PERSONAL_CAPTURE_MARKER')
+            require((r.get('personal_scope')=='GDT_USER_20261230_PRIVATE_PERSONAL' and r.get('actual_network_verified') is True and r.get('source_owner_registered') is False) or admitted_seed(c,asset,period,sid,r),'PERSONAL_CAPTURE_MARKER')
         require((r['scope_id'],r['asset'],r['period'],r['request_start'],r['request_end'],r['plan_sha256'])==(sid,asset,period,lo,hi,ps),'CAPTURE_RECEIPT_IDENTITY')
         cap=datetime.fromisoformat(r['captured_at_utc']);require(cap<=datetime.now(timezone.utc),'CAPTURE_FUTURE')
         v,rows,bad=intake.validate_response(raw,r['request_plan'],cap)

@@ -67,7 +67,7 @@ jobs:
           INITIAL: ${{ inputs.initial_seed }}
         run: |
           set -eu
-          args=()
+          args=(--expanded-private)
           if [ "$EVENT" = workflow_dispatch ]; then
             args+=(--manual)
             if [ "$INITIAL" = true ]; then args+=(--allow-new); fi

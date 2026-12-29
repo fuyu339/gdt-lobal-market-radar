@@ -2,14 +2,16 @@
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from hashlib import sha256
-import contextlib,fcntl,json,os,sqlite3,ssl,urllib.request,urllib.error,urllib.parse
+import contextlib,fcntl,json,os,sqlite3,ssl,time,urllib.request,urllib.error,urllib.parse
 from . import hybrid_twelve_current as intake
 from . import hybrid_twelve_owner as owner
 from .windows_twelve_metadata_probe import usage
 
 UTC=timezone.utc
 PRIOR_UNKNOWN=110 # retain prior conservative debit; never infer recovered old ledger
-ALLOWED=('G18','G19')
+DEFAULT_ASSETS=('G18','G19')
+# Same reviewed native non-M5 roster; newly imported custody proofs allow incremental only.
+ALLOWED=tuple(f'G{i}' for i in range(18,30))
 def now(): return datetime.now(UTC)
 def _send(path,params,key):
     if path not in ('/api_usage','/time_series') or os.getenv('SSLKEYLOGFILE'):
@@ -33,7 +35,11 @@ def plans(assets,stamp,latest=None):
                 hi=(stamp.date()-timedelta(days=1)).isoformat()
                 lo=max(intake.MINIMUM[period],(stamp.date()-timedelta(days=430)).isoformat())
             else:
-                hi=(stamp-timedelta(hours=6)).replace(minute=0,second=0,microsecond=0).strftime(intake.H4_FMT)
+                upper=(stamp-timedelta(hours=6)).replace(minute=0,second=0,microsecond=0)
+                # Only propose an observed source-label phase, so a hydrated
+                # current cache never requests an empty inter-bar window.
+                while upper.astimezone(intake.SYDNEY).hour%4!=3:upper-=timedelta(hours=1)
+                hi=upper.strftime(intake.H4_FMT)
                 lo=max(intake.MINIMUM[period],(stamp-timedelta(days=116)).strftime(intake.H4_FMT))
             prior=latest.get((asset,period))
             if prior:
@@ -53,7 +59,7 @@ def locked(path):
         yield
     finally:os.close(fd)
 
-def collect(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None):
+def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240):
     """Only ordinary private current product, no scientific holdout or publication.
     Call inside single cloud owner. All requests counted before send; no retry
     on any unknown outcome. Existing exact snapshots aren't downloaded again.
@@ -61,8 +67,9 @@ def collect(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=
     root=owner._private_dir(root)
     if not assets or any(a not in ALLOWED for a in assets) or len(assets)!=len(set(assets)):
         raise ValueError('PERSONAL_NON_M5_SCOPE_STOP')
-    if type(max_price_requests) is not int or not 0<=max_price_requests<=4:raise ValueError('PERSONAL_REQUEST_CAP')
-    result={'schema':'GDT_PERSONAL_COLLECTION_SAFE_V1','status':'NOT_RUN','M5':'LOCKED','prior_unknown_debit_retained':PRIOR_UNKNOWN,'actual_requests':0,'confirmed_http_200':0,'pages':[]}
+    if type(max_price_requests) is not int or not 0<=max_price_requests<=(24 if _batch else 4):raise ValueError('PERSONAL_REQUEST_CAP')
+    if _batch and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
+    result={'schema':'GDT_PERSONAL_COLLECTION_SAFE_V1','status':'NOT_RUN','M5':'LOCKED','prior_unknown_debit_retained':PRIOR_UNKNOWN,'actual_requests':0,'confirmed_http_200':0,'pages':[],'batch_groups':[],'quota_wait_seconds':0,'deferred_pages':0}
     started=now()
     with contextlib.ExitStack() as stack:
         lock_path=root/'production.lock' if lock_path is None else Path(lock_path)
@@ -80,12 +87,29 @@ def collect(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=
         db=stack.enter_context(contextlib.closing(owner._open_database(root,False)))
         previous=list(old_attempts)
         provider_usage=None
+        provider_seen_at=None
+        def gate():
+            # One finite wait budget per whole batch. Both local rolling minute
+            # and provider observed usage are conservatively applied.
+            while True:
+                t=now()
+                stamps=previous+[datetime.fromisoformat(r[0]) for r in q.execute('SELECT start_utc FROM debits')]
+                counts=intake.quota_decision(stamps,now=t)
+                if counts['rolling_24h_reserved']+PRIOR_UNKNOWN>=790:raise ValueError('PERSONAL_LOCAL_QUOTA_STOP')
+                if provider_usage and provider_usage['daily_usage']+result['actual_requests']+PRIOR_UNKNOWN>=790:raise ValueError('PERSONAL_PROVIDER_QUOTA_STOP')
+                remaining=0.0
+                if counts['minute_reserved']>=7:
+                    recent=sorted(x for x in stamps if x>t-timedelta(seconds=60))
+                    remaining=max(remaining,(recent[-7]+timedelta(seconds=60.1)-t).total_seconds())
+                if provider_usage and t < provider_seen_at+timedelta(seconds=60.1) and provider_usage['current_usage']+result['actual_requests']>=7:
+                    remaining=max(remaining,(provider_seen_at+timedelta(seconds=60.1)-t).total_seconds())
+                if remaining<=0:return t
+                if not _batch or result['quota_wait_seconds']+remaining>max_wait_seconds:
+                    raise ValueError('PERSONAL_MINUTE_QUOTA_DEFER' if _batch else 'PERSONAL_LOCAL_QUOTA_STOP')
+                result['quota_wait_seconds']+=remaining
+                time.sleep(remaining)
         def request(path,params,key):
-            t=now()
-            stamps=previous+[datetime.fromisoformat(r[0]) for r in q.execute('SELECT start_utc FROM debits')]
-            counts=intake.quota_decision(stamps,now=t)
-            if counts['minute_reserved']>=7 or counts['rolling_24h_reserved']+PRIOR_UNKNOWN>=790:raise ValueError('PERSONAL_LOCAL_QUOTA_STOP')
-            if provider_usage and (provider_usage['current_usage']+result['actual_requests']>=7 or provider_usage['daily_usage']+result['actual_requests']+PRIOR_UNKNOWN>=790):raise ValueError('PERSONAL_PROVIDER_QUOTA_STOP')
+            t=gate()
             cur=q.execute('INSERT INTO debits(start_utc,kind,outcome) VALUES(?,?,?)',(t.isoformat(),path,'ATTEMPTED'));q.commit()
             result['actual_requests']+=1
             raw,received=_send(path,params,key)
@@ -93,20 +117,62 @@ def collect(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=
             result['confirmed_http_200']+=1
             return raw,received
         try:
+            latest={(a,p):label for a,p,label in db.execute("SELECT a.asset,a.period,max(r.source_label) FROM attempts a JOIN rows r USING(scope_id) WHERE a.status='CAPTURED' GROUP BY a.asset,a.period")}
+            # Disjoint pairs and exact unattempted new ranges only. Skip prior
+            # captures/uncertain attempts before consuming any price allowance.
+            groups=[tuple(assets[i:i+2]) for i in range(0,len(assets),2)] if _batch else [tuple(assets)]
+            pending=[]
+            stamp=now()
+            for group in groups:
+                selected=[]
+                for p in plans(group,stamp,latest):
+                    if db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(owner._scope(p),)).fetchone():
+                        result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXISTING_SCOPE_NO_REPLAY'});continue
+                    # A provider may return a valid page whose last available
+                    # label is earlier than the requested end. Do not repeatedly
+                    # request a narrower subset of that same completed window.
+                    # Disclose the gap and allow the next higher upper label.
+                    if _batch and db.execute(
+                        'SELECT 1 FROM attempts WHERE asset=? AND period=? AND lower_label<=? AND upper_label>=?',
+                        (p['asset'],p['period'],p['request']['start_date'],p['request']['end_date'])
+                    ).fetchone():
+                        result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING'});continue
+                    selected.append(p)
+                if selected:result['batch_groups'].append({'assets':list(group),'planned_pages':len(selected)})
+                pending.extend(selected)
+            result['deferred_pages']=max(0,len(pending)-max_price_requests)
+            pending=pending[:max_price_requests]
+            if not pending:
+                result['status']='PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'
+                return result
             key=credential_getter()
             raw,t=request('/api_usage',{},key)
             provider_usage=usage(json.loads(raw),t)
+            provider_seen_at=now()
             result['usage']=provider_usage
-            latest={(a,p):label for a,p,label in db.execute("SELECT a.asset,a.period,max(r.source_label) FROM attempts a JOIN rows r USING(scope_id) WHERE a.status='CAPTURED' GROUP BY a.asset,a.period")}
-            for p in list(plans(assets,now(),latest))[:max_price_requests]:
+            for idx,p in enumerate(pending):
                 sid=owner._scope(p);req=p['request']
-                if db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(sid,)).fetchone():
-                    result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXISTING_SCOPE_NO_REPLAY'});continue
+                # Do not mark a never-sent scope on a known quota defer.
+                gate()
                 with db:
                     db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)',(sid,p['asset'],p['period'],req['start_date'],req['end_date'],p['plan_sha256'],now().isoformat(),sha256(sid.encode()).hexdigest(),'ATTEMPTED'))
                 raw,t=request('/time_series',req,key)
-                receipt,rows,bad=intake.validate_response(raw,p,t)
-                if not rows:raise ValueError('PERSONAL_NO_VALID_ROWS')
+                try:
+                    receipt,rows,bad=intake.validate_response(raw,p,t)
+                    if not rows:raise ValueError('PERSONAL_NO_VALID_ROWS')
+                except ValueError as exc:
+                    # Only a valid provider JSON success bound to the requested
+                    # instrument/interval may be isolated. Auth/quota/status,
+                    # bad metadata, malformed JSON and network errors stop run.
+                    payload=json.loads(raw)
+                    meta=payload.get('meta') if isinstance(payload,dict) else None
+                    local_codes={'EMPTY_OR_TRUNCATED_PAGE_STOP','ROW_SHAPE_STOP','LABEL_SCOPE_STOP','LABEL_TYPE','DAILY_LABEL_FORMAT','H4_LABEL_FORMAT','FUTURE_DAILY_LABEL_STOP','UNFINISHED_H4_STOP','H4_SOURCE_PHASE_UNPROVED','LABEL_DUPLICATE_OR_ORDER_STOP','PERSONAL_NO_VALID_ROWS'}
+                    code=str(exc)
+                    if not _batch or code not in local_codes or payload.get('status')!='ok' or not isinstance(meta,dict) or meta.get('symbol')!=req['symbol'] or meta.get('interval')!=req['interval']:
+                        raise
+                    with db:db.execute('UPDATE attempts SET status=? WHERE scope_id=?',('REJECTED_PROVIDER_DATA',sid))
+                    result['pages'].append({'asset':p['asset'],'period':p['period'],'status':code})
+                    continue
                 receipt.update(schema='GDT_PERSONAL_CAPTURE_V1',lane='PRIVATE_CURRENT_PRODUCT',scope_id=sid,request_plan=p,
                     accepted_rows_sha256=owner._digest(rows),invalid_labels_sha256=owner._digest(bad),
                     historical_scientific_use='FORBIDDEN',personal_scope='GDT_USER_20261230_PRIVATE_PERSONAL',
@@ -117,11 +183,24 @@ def collect(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=
                     db.executemany('INSERT INTO invalid_labels VALUES(?,?)',[(sid,v) for v in bad])
                     db.execute('UPDATE attempts SET status=? WHERE scope_id=?',('CAPTURED',sid))
                 result['pages'].append({k:receipt[k] for k in ('asset','period','valid_rows','invalid_rows','source_rows','captured_at_utc','body_sha256')})
-            result['status']='PERSONAL_CAPTURE_COMPLETE'
+            result['status']='PERSONAL_CAPTURE_PARTIAL' if any(x.get('status') not in (None,'EXISTING_SCOPE_NO_REPLAY') for x in result['pages']) or (_batch and result['deferred_pages']) else 'PERSONAL_CAPTURE_COMPLETE'
         except Exception as e:
+            if _batch and 'pending' in locals():
+                result['deferred_pages']+=sum(not db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(owner._scope(p),)).fetchone() for p in pending)
             code=str(e) if isinstance(e,ValueError) else ''
-            result['status']=code if code in {'PERSONAL_LOCAL_QUOTA_STOP','PERSONAL_PROVIDER_QUOTA_STOP','PERSONAL_NETWORK_SCOPE_STOP','PERSONAL_HTTP_STOP','PERSONAL_RESPONSE_STOP','PERSONAL_NETWORK_OR_HTTP_STOP','PROBE_PLAN_OR_QUOTA_UNVERIFIED','RESPONSE_STATUS_STOP','RESPONSE_ASSET_OR_INTERVAL_STOP','OUTPUT_TIMEZONE_CONFLICT','H4_SOURCE_PHASE_UNPROVED'} else 'PERSONAL_CAPTURE_STOP'
+            result['status']=code if code in {'PERSONAL_MINUTE_QUOTA_DEFER','PERSONAL_LOCAL_QUOTA_STOP','PERSONAL_PROVIDER_QUOTA_STOP','PERSONAL_NETWORK_SCOPE_STOP','PERSONAL_HTTP_STOP','PERSONAL_RESPONSE_STOP','PERSONAL_NETWORK_OR_HTTP_STOP','PROBE_PLAN_OR_QUOTA_UNVERIFIED','RESPONSE_STATUS_STOP','RESPONSE_ASSET_OR_INTERVAL_STOP','OUTPUT_TIMEZONE_CONFLICT','H4_SOURCE_PHASE_UNPROVED'} else 'PERSONAL_CAPTURE_STOP'
         finally:
             result['started_at_utc']=started.isoformat();result['finished_at_utc']=now().isoformat()
             result['db_integrity']=db.execute('PRAGMA quick_check').fetchone()[0]
     return result
+
+
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240):
+    """Candidate daily collector for the twelve approved non-M5 assets.
+    One writer, one usage probe if work exists, disjoint groups of up to two
+    assets/four pages, at most 24 price requests. Wait at most four minutes
+    across all groups, defer instead of retrying any failed/unknown request.
+    """
+    return collect(root,assets=assets,credential_getter=credential_getter,
+        old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
+        max_price_requests=2*len(assets),_batch=True,max_wait_seconds=max_wait_seconds)

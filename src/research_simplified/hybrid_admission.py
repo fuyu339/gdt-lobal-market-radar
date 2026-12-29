@@ -1,13 +1,15 @@
 """Shared metadata-only admission for current private product collection.
 
 No price reader, executable research authority, or actual entitlement asserted.
-The currently proven product registry is G18/G19 only. Unknown or M5 assets
-cannot be made eligible by passing an arbitrary asset/period.
+The bounded non-M5 native metadata roster is G18–G29. Metadata shape does
+not establish entitlement, source custody or formal eligibility.
 """
 from datetime import datetime, timezone
 import re
 
-ASSETS = {'G18': 'EUR/JPY', 'G19': 'EUR/CHF'}
+ASSETS = {'G18':'EUR/JPY','G19':'EUR/CHF','G20':'GBP/JPY','G21':'AUD/JPY',
+          'G22':'NZD/JPY','G23':'CAD/JPY','G24':'CHF/JPY','G25':'AUD/NZD',
+          'G26':'EUR/AUD','G27':'EUR/NZD','G28':'GBP/AUD','G29':'GBP/NZD'}
 PERIODS = {'D1': 'PROVIDER_NOMINAL_DAILY', 'H4': 'PROVIDER_UTC_START_SYDNEY_WALL_PHASE3'}
 PROVIDER = 'TWELVE_DATA_BASIC_COMPOSITE_PRIVATE'
 OLD_WINDOW_END = datetime.fromisoformat('2026-12-26T10:40:07+00:00')
