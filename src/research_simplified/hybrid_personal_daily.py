@@ -113,6 +113,10 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             if ready:report_files=archive_report(output,d)
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
             ready=False
+        # Detailed diagnostic is private backup content, never public Actions stdout.
+        summary=reports/(output.name+'.run-summary.json')
+        backup.write(summary,backup.canonical({**result,'status':'PRIVATE_REPORT_READY' if ready else 'PRIVATE_DATA_ONLY'}))
+        report_files.append(summary)
         with backup.locked(state):
             _set(data,day,'READY_WITH_REPORT' if ready else 'PARTIAL_DATA_ONLY')
             try:
@@ -130,11 +134,12 @@ def main(argv=None):
     a=p.parse_args(argv)
     try:
         if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
-            print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED'}));return 0
+            print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 0
         store=backup.DriveStore(a.credentials)
         r=run(a.state,store,_cloud_secret,allow_new=a.allow_new)
-        print(json.dumps(r,sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP') else 3
+        # Hosted public repository logs reveal only generic execution status.
+        # The detailed aggregate/report stays in the private Drive manifest.
+        print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP') else 3
     except Exception as e:
-        code=e.args[0] if type(e)is ValueError and len(e.args)==1 and isinstance(e.args[0],str) and e.args[0].replace('_','').isalnum() else 'PRIVATE_DAILY_BLOCKED'
-        print(json.dumps({'status':'BLOCKED','reason':code,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 3
+        print(json.dumps({'status':'BLOCKED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 3
 if __name__=='__main__':raise SystemExit(main())

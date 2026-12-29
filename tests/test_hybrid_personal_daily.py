@@ -2,7 +2,8 @@ from datetime import datetime,timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from contextlib import closing
-import os,sqlite3,unittest
+import os,sqlite3,unittest,io,json
+from contextlib import redirect_stdout
 from unittest.mock import patch
 from src.research_simplified import hybrid_personal_daily as d
 from src.research_simplified import hybrid_simple_backup as b
@@ -48,3 +49,21 @@ class PersonalDaily(unittest.TestCase):
         self.assertFalse(d.schedule_eligible(summer,'30 22 * * *'))
         self.assertTrue(d.schedule_eligible(winter,'30 22 * * *'))
         self.assertFalse(d.schedule_eligible(winter,'30 21 * * *'))
+
+    def test_public_cli_stdout_excludes_private_aggregate(self):
+        value={'status':'PRIVATE_DAILY_COMPLETE','capture':{'actual_requests':5},'report':{'total_candidates':148,'displayed_assets_by_model':{'new':{'global':1}}},'backup':{'manifest':'private-opaque'}}
+        out=io.StringIO()
+        with patch.object(d.backup,'DriveStore',return_value=None),patch.object(d,'run',return_value=value),redirect_stdout(out):
+            rc=d.main(['--state',str(self.root/'first'),'--credentials',str(self.root/'secret'),'--manual'])
+        self.assertEqual(rc,0);self.assertEqual(json.loads(out.getvalue()),{'status':'PRIVATE_DAILY_COMPLETE','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'})
+
+    def test_public_cli_failure_excludes_private_error_and_skip_excludes_context(self):
+        args=['--state',str(self.root/'first'),'--credentials',str(self.root/'secret'),'--manual']
+        out=io.StringIO()
+        with patch.object(d.backup,'DriveStore',side_effect=ValueError('PRIVATE_ID_123')),redirect_stdout(out):
+            self.assertEqual(d.main(args),3)
+        self.assertEqual(json.loads(out.getvalue()),{'status':'BLOCKED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'})
+        out=io.StringIO()
+        with patch.object(d,'schedule_eligible',return_value=False),patch.object(d.backup,'DriveStore') as store,redirect_stdout(out):
+            self.assertEqual(d.main(args[:-1]),0);store.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue()),{'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'})
