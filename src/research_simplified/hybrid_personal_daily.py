@@ -96,7 +96,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         h=backup.hydrate(state,store,DATA,extra_databases=EXTRA)
         result['hydrate']=h['status']
         if h['status']=='NO_BACKUP_NEW_DATABASE' and not allow_new:raise ValueError('INITIAL_STATE_REQUIRES_EXPLICIT_SEED')
-        if h['status']=='CLOUD_HYDRATE_OK' and _get(data,day)=='READY_WITH_REPORT':
+        if h['status']=='CLOUD_HYDRATE_OK' and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
             result['status']='ALREADY_COMPLETE_CLOUD_BACKUP';return result
         # Do not mark complete before existing persisted data has been recovered.
         outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock')
@@ -135,13 +135,18 @@ def run_expanded(state,store,credential_getter,**kwargs):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
-    p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true')
+    p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true')
     a=p.parse_args(argv)
     try:
         if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
             print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 0
+        if a.recover_private and (not a.manual or a.allow_new):raise ValueError('RECOVERY_NOT_INITIAL_SEED')
         store=backup.DriveStore(a.credentials)
-        r=(run_expanded if a.expanded_private else run)(a.state,store,_cloud_secret,allow_new=a.allow_new)
+        if a.recover_private:
+            from .hybrid_simple_mac_recovery import cloud_receive_and_run
+            r=cloud_receive_and_run(a.state,store,_cloud_secret,run_daily=run_expanded if a.expanded_private else run)
+        else:
+            r=(run_expanded if a.expanded_private else run)(a.state,store,_cloud_secret,allow_new=a.allow_new)
         # Hosted public repository logs reveal only generic execution status.
         # The detailed aggregate/report stays in the private Drive manifest.
         print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP') else 3

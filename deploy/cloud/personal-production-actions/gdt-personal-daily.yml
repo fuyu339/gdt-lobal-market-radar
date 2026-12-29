@@ -10,6 +10,10 @@ on:
         description: 'Allow first empty private state only (owner-approved)'
         type: boolean
         default: false
+      recover_private:
+        description: 'Resolve staged recovery inside private Drive (no public proposal ID)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -65,12 +69,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           NOMINAL: ${{ github.event.schedule }}
           INITIAL: ${{ inputs.initial_seed }}
+          RECOVER: ${{ inputs.recover_private }}
         run: |
           set -eu
-          args=()
+          args=(--expanded-private)
           if [ "$EVENT" = workflow_dispatch ]; then
             args+=(--manual)
+            if [ "$INITIAL" = true ] && [ "$RECOVER" = true ]; then exit 3; fi
             if [ "$INITIAL" = true ]; then args+=(--allow-new); fi
+            if [ "$RECOVER" = true ]; then args+=(--recover-private); fi
           else
             args+=(--schedule "$NOMINAL")
           fi

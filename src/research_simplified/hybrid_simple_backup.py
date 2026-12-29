@@ -211,11 +211,13 @@ def latest(store,database):
     return None
 def reconstruct(store,m,key,p):
     spec=m['files'][key];h=sha256();n=0
+    chunk_prefix=spec.get('chunk_prefix',PREFIX+'chunk-')
+    need(chunk_prefix in (PREFIX+'chunk-',PREFIX+'recovery-chunk-'),'MANIFEST_CHUNK_PREFIX')
     fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'wb') as f:
         for k,size in spec['segments']:
             need(HEX.fullmatch(k) and type(size)is int and 0<size<=CHUNK,'MANIFEST_SEGMENT')
-            b=store.get(PREFIX+'chunk-'+k)
+            b=store.get(chunk_prefix+k)
             need(len(b)==size and sha(b)==k,'BACKUP_CHUNK_CORRUPT')
             n+=len(b);h.update(b);f.write(b)
         f.flush();os.fsync(f.fileno())
@@ -272,7 +274,7 @@ def hydrate_locked(state,store,database,extra_databases=()):
         for db in m['databases']:
             p=root/db;os.link(p,data/db);p.unlink()
         fsync_dir(data)
-    return {'status':'CLOUD_HYDRATE_OK','manifest':name}
+    return {'status':'CLOUD_HYDRATE_OK','manifest':name,'recovered_without_report':bool(m.get('recovered_from'))}
 def hydrate(state,store,database,extra_databases=()):
     with locked(state):return hydrate_locked(state,store,database,extra_databases)
 def recover(state,store,database):
