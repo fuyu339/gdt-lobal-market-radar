@@ -1,0 +1,267 @@
+{
+  "version": "v4.2-production-original",
+  "source_sha256": "0b1cfb9d68c00602c98ec2570db44fb0e2972531733a8e9dd36c0cb849de9aaa",
+  "rule_status": "VERBATIM_DEFAULTS_UNVALIDATED",
+  "parameters": [
+    {
+      "parameter_spec": "MN结构权重",
+      "default_literal": "40%"
+    },
+    {
+      "parameter_spec": "W1结构权重",
+      "default_literal": "35%"
+    },
+    {
+      "parameter_spec": "D1结构权重",
+      "default_literal": "25%"
+    },
+    {
+      "parameter_spec": "H4结构权重",
+      "default_literal": "0%"
+    },
+    {
+      "parameter_spec": "MN摆动点左右确认",
+      "default_literal": "1根"
+    },
+    {
+      "parameter_spec": "W1/D1/H4摆动点左右确认",
+      "default_literal": "2根"
+    },
+    {
+      "parameter_spec": "独立测试间隔",
+      "default_literal": "5根"
+    },
+    {
+      "parameter_spec": "同类摆动点合并间隔",
+      "default_literal": "3根"
+    },
+    {
+      "parameter_spec": "区域聚类距离",
+      "default_literal": "0.5ATR"
+    },
+    {
+      "parameter_spec": "区域最大宽度",
+      "default_literal": "1ATR"
+    },
+    {
+      "parameter_spec": "临时单锚点半宽",
+      "default_literal": "0.1ATR"
+    },
+    {
+      "parameter_spec": "有效反应最低幅度",
+      "default_literal": "0.5ATR"
+    },
+    {
+      "parameter_spec": "有效反应检查期限",
+      "default_literal": "5根"
+    },
+    {
+      "parameter_spec": "密集区窗口",
+      "default_literal": "20根"
+    },
+    {
+      "parameter_spec": "密集区分箱",
+      "default_literal": "0.25ATR"
+    },
+    {
+      "parameter_spec": "密集区最低收盘数",
+      "default_literal": "6"
+    },
+    {
+      "parameter_spec": "推动段最小位移",
+      "default_literal": "1.5ATR"
+    },
+    {
+      "parameter_spec": "趋势线测试容差",
+      "default_literal": "0.25ATR"
+    },
+    {
+      "parameter_spec": "有效缺口",
+      "default_literal": "0.5ATR"
+    },
+    {
+      "parameter_spec": "正式关键区星级",
+      "default_literal": "≥3.5"
+    },
+    {
+      "parameter_spec": "结构扫描距离",
+      "default_literal": "5%或3ATR"
+    },
+    {
+      "parameter_spec": "ATR短周期",
+      "default_literal": "14"
+    },
+    {
+      "parameter_spec": "ATR长周期",
+      "default_literal": "20"
+    },
+    {
+      "parameter_spec": "Pinbar主影比例",
+      "default_literal": ">2/3"
+    },
+    {
+      "parameter_spec": "Pinbar副影比例",
+      "default_literal": "≤20%"
+    },
+    {
+      "parameter_spec": "PA抵达趋势",
+      "default_literal": "前3根严格单调收盘"
+    },
+    {
+      "parameter_spec": "PA位置容差",
+      "default_literal": "0.25ATR"
+    },
+    {
+      "parameter_spec": "PA最低信号星数",
+      "default_literal": "2"
+    },
+    {
+      "parameter_spec": "PA显眼幅度",
+      "default_literal": "≥1ATR且≥1.5倍前20根中位数"
+    },
+    {
+      "parameter_spec": "PA假突破幅度",
+      "default_literal": "0.3ATR"
+    },
+    {
+      "parameter_spec": "PA标准空间门槛",
+      "default_literal": "1.5"
+    },
+    {
+      "parameter_spec": "PA回调比例",
+      "default_literal": "38.2%、50%、61.8%"
+    },
+    {
+      "parameter_spec": "PA等待期限",
+      "default_literal": "3根"
+    },
+    {
+      "parameter_spec": "PA+确认期限",
+      "default_literal": "3根"
+    },
+    {
+      "parameter_spec": "PA+最低净RR",
+      "default_literal": "2.0"
+    },
+    {
+      "parameter_spec": "G首次触区期限",
+      "default_literal": "12根"
+    },
+    {
+      "parameter_spec": "G-R确认期限",
+      "default_literal": "3根"
+    },
+    {
+      "parameter_spec": "G-B回测期限",
+      "default_literal": "6根"
+    },
+    {
+      "parameter_spec": "G前柱实体窗口",
+      "default_literal": "10根"
+    },
+    {
+      "parameter_spec": "G半柱定义",
+      "default_literal": "P实体中点"
+    },
+    {
+      "parameter_spec": "ADX周期",
+      "default_literal": "14"
+    },
+    {
+      "parameter_spec": "ADX强趋势门槛",
+      "default_literal": "25"
+    },
+    {
+      "parameter_spec": "ADX上升要求",
+      "default_literal": "最近一步上升"
+    },
+    {
+      "parameter_spec": "通用突破缓冲",
+      "default_literal": "0.10ATR，至少1步"
+    },
+    {
+      "parameter_spec": "通用保护缓冲",
+      "default_literal": "0.10ATR，至少1步"
+    },
+    {
+      "parameter_spec": "目标缓冲",
+      "default_literal": "0.05ATR，至少1步"
+    },
+    {
+      "parameter_spec": "首目标搜索范围",
+      "default_literal": "4ATR"
+    },
+    {
+      "parameter_spec": "正式净RR",
+      "default_literal": "≥1.5"
+    },
+    {
+      "parameter_spec": "异常RR复核",
+      "default_literal": ">8"
+    },
+    {
+      "parameter_spec": "确认后跟踪期限",
+      "default_literal": "6根"
+    },
+    {
+      "parameter_spec": "正式机会评分门槛",
+      "default_literal": "70"
+    },
+    {
+      "parameter_spec": "关注榜最低关注度",
+      "default_literal": "50"
+    },
+    {
+      "parameter_spec": "ETF平均成交额门槛",
+      "default_literal": "5000万元"
+    },
+    {
+      "parameter_spec": "ETF最低保护距离",
+      "default_literal": "1.5ATR"
+    },
+    {
+      "parameter_spec": "ETF溢价提示",
+      "default_literal": ">5%"
+    },
+    {
+      "parameter_spec": "ETF正式机会排除",
+      "default_literal": "≥10%"
+    },
+    {
+      "parameter_spec": "ETF主要榜单排除",
+      "default_literal": "≥15%"
+    },
+    {
+      "parameter_spec": "多源核验窗口",
+      "default_literal": "20个共同交易日"
+    },
+    {
+      "parameter_spec": "每日重叠更新",
+      "default_literal": "10个交易日"
+    },
+    {
+      "parameter_spec": "每周历史检查",
+      "default_literal": "120个交易日"
+    },
+    {
+      "parameter_spec": "请求超时",
+      "default_literal": "15秒"
+    },
+    {
+      "parameter_spec": "最大重试",
+      "default_literal": "2次"
+    }
+  ],
+  "timezone": "Australia/Adelaide",
+  "scheduled_local_time": "08:30",
+  "weights": {
+    "MN": 0.4,
+    "W1": 0.35,
+    "D1": 0.25,
+    "H4": 0.0
+  },
+  "qualification_formula": "Common_Pass AND (PA_Pass OR G_Pass)",
+  "research_separate": true,
+  "live_trading": false,
+  "auto_revise_production_rules": false
+}

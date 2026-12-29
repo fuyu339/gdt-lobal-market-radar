@@ -1,0 +1,49 @@
+{
+  "version": "SIMPLIFIED-CANDIDATE-EVIDENCE-METADATA-0.2A-20261225",
+  "display_policy_sha256": "9f1303583287bc44923e1bdfd2e1b41f6b53d0358575fc9ff85da78a18a305d9",
+  "scope": "report-only evidence metadata; current threshold70 and comparisons80/90; original85 schema unchanged",
+  "evidence_exact_weight": "sum of allocated weights for atoms labelled KNOWN, KNOWN_TRUE, or KNOWN_FALSE; including known negative findings; exclude UNKNOWN and non-degenerate CONDITIONAL_INTERVAL",
+  "atom_weights": {
+    "position": [
+      15,
+      10,
+      5
+    ],
+    "signal_per_K": [
+      20,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "signal_exact_PA_K13_transport": [
+      20,
+      6,
+      2,
+      2
+    ],
+    "confluence": [
+      5,
+      5,
+      5
+    ],
+    "space": [
+      10
+    ],
+    "attention": [
+      10
+    ],
+    "freshness": [
+      5
+    ]
+  },
+  "attention": "an exact independently bound interval where lower=upper is labelled KNOWN; a conditional interval with unequal bounds is not exact",
+  "evidence_range_width": "reliable score upper minus lower, rounded to ten decimal places; not a quality score or probability",
+  "constraints": "no score, labels, blocked-reason, rank or display-eligibility changes; report metadata describes evidence completeness/uncertainty only, not source authenticity or opportunity quality; old current-policy artifacts without metadata remain verifiable without retroactive rewriting; full metadata required if any metadata field supplied",
+  "formal_unchanged": {
+    "M5": "LOCKED",
+    "original_17_14": "NOT_RUN",
+    "formal_RR_min": 1.5
+  }
+}

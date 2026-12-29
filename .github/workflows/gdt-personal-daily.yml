@@ -1,0 +1,78 @@
+# Deployment candidate: normal job requires explicit owner enable variable; no push trigger.
+name: GDT personal private daily
+on:
+  schedule:
+    - cron: '30 21 * * *'
+    - cron: '30 22 * * *'
+  workflow_dispatch:
+    inputs:
+      initial_seed:
+        description: 'Allow first empty private state only (owner-approved)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: gdt-personal-production
+  cancel-in-progress: false
+jobs:
+  private:
+    if: github.ref == 'refs/heads/main' && vars.GDT_ENABLE_PERSONAL_DAILY == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: gdt-personal-production
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Choose Adelaide nominal daily slot
+        id: slot
+        env:
+          EVENT: ${{ github.event_name }}
+          NOMINAL: ${{ github.event.schedule }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from datetime import datetime,timezone
+          from zoneinfo import ZoneInfo
+          t=datetime.now(ZoneInfo('Australia/Adelaide')).replace(hour=8,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+          enabled=os.environ['EVENT']=='workflow_dispatch' or os.environ['NOMINAL']==f'{t.minute} {t.hour} * * *'
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('run='+str(enabled).lower()+'\n')
+          PYTHON
+      - name: Prepare existing private Drive credential and pinned runtime
+        if: steps.slot.outputs.run == 'true'
+        env:
+          GDT_DRIVE_OAUTH_JSON: ${{ secrets.GDT_PERSONAL_DRIVE_OAUTH_JSON }}
+          GDT_RUNTIME_FILE_ID: ${{ secrets.GDT_PERSONAL_RUNTIME_FILE_ID }}
+        run: |
+          set -eu
+          umask 077
+          mkdir -m700 "$RUNNER_TEMP/gdt-personal-credentials" "$RUNNER_TEMP/gdt-reviewed-runtime-input" "$RUNNER_TEMP/gdt-personal-state"
+          python3 -B - <<'PYTHON'
+          import os,pathlib
+          from src.research_simplified.hybrid_simple_backup import DriveStore
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          credentials=p/'gdt-personal-credentials'
+          with (credentials/'gdt-drive-oauth.json').open('x') as f:
+              f.write(os.environ.pop('GDT_DRIVE_OAUTH_JSON'))
+          DriveStore(credentials).runtime_fetch(os.environ['GDT_RUNTIME_FILE_ID'],p/'gdt-reviewed-runtime-input'/'GDT-offline-Python3.12.16-linux-x86_64.zip','04e987c7c764a00ee27ceb2fc9fa553d249da16a955c1687083cf9e2f23e8db5',121090547)
+          PYTHON
+          bash deploy/cloud/reviewed-production-actions/gdt_reviewed_runtime_bootstrap.sh
+      - name: Run private daily scan and backup
+        if: steps.slot.outputs.run == 'true'
+        env:
+          GDT_TWELVE_API_KEY: ${{ secrets.GDT_PERSONAL_TWELVE_API_KEY }}
+          EVENT: ${{ github.event_name }}
+          NOMINAL: ${{ github.event.schedule }}
+          INITIAL: ${{ inputs.initial_seed }}
+        run: |
+          set -eu
+          args=()
+          if [ "$EVENT" = workflow_dispatch ]; then
+            args+=(--manual)
+            if [ "$INITIAL" = true ]; then args+=(--allow-new); fi
+          else
+            args+=(--schedule "$NOMINAL")
+          fi
+          "$GDT_REVIEWED_PYTHON" -B -m src.research_simplified.hybrid_personal_daily --state "$RUNNER_TEMP/gdt-personal-state" --credentials "$RUNNER_TEMP/gdt-personal-credentials" "${args[@]}"
+      # No report artifacts, Pages, public outputs, secrets logs, repository changes, or V2/V3.

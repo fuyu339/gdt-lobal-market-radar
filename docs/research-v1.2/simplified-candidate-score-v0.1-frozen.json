@@ -1,0 +1,79 @@
+{
+  "version": "SIMPLIFIED-CANDIDATE-0.1-20261225",
+  "scope": "independent private opportunity discovery candidate only",
+  "owner_instruction_sha256": "PUBLIC_PROVENANCE_REDACTED",
+  "status": "PREDECLARED_EXPLORATORY_NOT_FORMAL",
+  "weights": {
+    "position": 30,
+    "signal": 30,
+    "confluence": 15,
+    "space": 10,
+    "attention": 10,
+    "freshness": 5
+  },
+  "rubric": {
+    "position": {
+      "local_geometry": 15,
+      "independent_anchor": 10,
+      "current_role": 5,
+      "note": "local independently evidenced facts; no formal parent/star precondition"
+    },
+    "signal": {
+      "technical_stage": {
+        "CONFIRMED_LOCAL": 20,
+        "GEOMETRY_OBSERVED": 14,
+        "APPROACH_OBSERVED": 6,
+        "NO_LOCAL_SIGNAL": 0
+      },
+      "five_method_quality_checks": 2,
+      "note": "PA K1–K5 or G zone/trigger/confirm/body/distance; independent method record; no requirement both methods, no combined score"
+    },
+    "confluence": {
+      "periods": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "match": 5,
+      "range": 2.5,
+      "opposite": 0,
+      "note": "no renormalization for missing period"
+    },
+    "space": {
+      "score": "10*clip(reference_RR/2,0,1)",
+      "unknown_if": "no same-event currently valid reference target, protection or calculation",
+      "note": "no RR hard gate even below 1 or unknown; do not construct substitute targets"
+    },
+    "attention": {
+      "score": "0.1*same_event_research_attention",
+      "note": "interval allowed only for independently bound same-event conditional value; nearest-snapshot-not-signal => UNKNOWN"
+    },
+    "freshness": {
+      "0-1": 5,
+      "2-3": 4,
+      "4-5": 2,
+      "6_or_more": 0,
+      "note": "terminal/known-invalid lifecycle excluded; unknown lifecycle is not no opportunity"
+    }
+  },
+  "unknown_policy": "lower bound zero for missing atomic evidence, upper bound remaining allocated points; no imputation, no renormalization, preserve known-false vs unknown; use proven candidate lower bound for display; score is not win probability",
+  "basic_admission": "legal authorized source and basic usable data for engineering or conditional actual; explicit observation identity and PA or G; known invalid/expired/missed/completed/none excluded, unknown retained as diagnostic not formal; no unlicensed or corrupt source",
+  "display": {
+    "threshold": 85,
+    "labels": {
+      "95": "极高质量·优先关注",
+      "90": "高质量·重点关注",
+      "85": "较高质量·值得关注"
+    },
+    "max_per_pool": 10,
+    "dedup": "one instrument per pool, best lower-bound score, stable identity tie-break; report known opposite directions as conflict, do not fabricate unified direction; no stacking PA/G",
+    "no_fill": true
+  },
+  "formal_unchanged": {
+    "RR_min": 1.5,
+    "original_17_14": "NOT_RUN",
+    "M5": "LOCKED",
+    "existing_pages": "unchanged"
+  },
+  "candidate_only": "no live quotes or trades, no formal production or public report; synthetic separate from actual, private receipt scope enforced before feeding scorer"
+}

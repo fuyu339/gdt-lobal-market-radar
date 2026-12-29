@@ -1,0 +1,23 @@
+{
+  "version": "v4.2-V-1.0-research",
+  "status": "PROVISIONAL_SPECIFICATION_DEFAULTS",
+  "notes": "Fixed pre-specified baseline. Not selected on results. AND matching, full ablation, sensitivity, random benchmark and portfolio simulations remain NOT_RUN unless separately implemented and validated.",
+  "timeframe": "D1",
+  "warmup_bars": 250,
+  "minimum_years": 5,
+  "minimum_coverage": 0.995,
+  "split_proportions": [0.60, 0.20, 0.20],
+  "min_rr": 1.5,
+  "cost_multipliers": {"C0": 0.0, "C1": 1.0, "C2": 1.5, "C3": 2.0, "C4": 3.0},
+  "models": {
+    "B01": ["PA0"],
+    "B02": ["GR0"],
+    "B03": ["GB0"],
+    "B04": ["GR0", "GB0"],
+    "B05": ["PA0", "GR0", "GB0"]
+  },
+  "or_order_selection": ["PA0", "GR0", "GB0"],
+  "or_order_selection_note": "Fixed provisional tie-break when same bar has multiple same-direction qualified signals. Opposite directions on same confirmation bar are skipped. Single outstanding order or position per asset/model. No outcome-based selection.",
+  "oos_note": "Only training and validation automatically run. Independent OOS is LOCKED (NOT_RUN) unless an explicit frozen configuration hash acknowledgement supplied before first access; no parameter tuning after opening holdout.",
+  "untested_groups": {"B06": "AND confirmation matching rule not implemented", "Z01-Z06": "position controls NOT_RUN", "P01-P10": "PA ablation NOT_RUN", "G01-G08": "GR/GB ablation NOT_RUN", "E01-E05": "alternative entries NOT_RUN", "X01-X05":"alternative exits NOT_RUN", "F01-F06": "full models NOT_RUN", "RANDOM": "matched random benchmark NOT_RUN", "ROLLING": "rolling temporal validation NOT_RUN", "SENSITIVITY": "single-parameter sensitivity NOT_RUN", "PORTFOLIO": "cross-currency/mark-to-market portfolio NOT_RUN"}
+}

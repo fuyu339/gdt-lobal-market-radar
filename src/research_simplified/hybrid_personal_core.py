@@ -1,0 +1,123 @@
+"""Private lawful same-process personal current report, no data acquisition.
+Native capture formats are revalidated against original responses. No formal
+execution authority or historical publication-time claim is inferred.
+"""
+from contextlib import closing
+from collections import Counter
+from datetime import datetime,timezone
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+import json,re,sqlite3
+import pandas as pd
+from src.collectors import hybrid_twelve_current as intake,hybrid_twelve_owner as owner
+from src.indicators import compute_indicators
+from .hybrid_current_kernel import _frame_digest,_calculate_bound
+from .hybrid_g3456_kernel import PrefixCache,Scope,_compute
+from .hybrid_nonhorizontal_roles import inventory_handoff
+from .hybrid_seven_obstacle_inventory import compile_inventory,diagnose
+from .hybrid_known_seven_path_reference import calculate as seven_paths,compact_reference_inventory
+from .hybrid_daily_candidate_context import evaluate_daily_candidates
+from .hybrid_higher_obstacles import evaluate as higher_obstacles
+from . import hybrid_private_report as report,hybrid_phase_paired_report as paired,hybrid_stage_score_v12 as model
+
+def require(v,code):
+    if not v:raise ValueError(code)
+
+def load_source(c,asset,period,*,trusted_receipt_pins=None):
+    # For retained legacy sources, caller supplies exact independently pinned
+    # receipt hashes; for new personal DB use independently persisted marker.
+    receipts=[];values={};invalid=set();caps=[]
+    attempts=c.execute("SELECT scope_id,lower_label,upper_label,plan_sha,status FROM attempts WHERE asset=? AND period=? ORDER BY lower_label",(asset,period)).fetchall()
+    require(bool(attempts),'NO_CAPTURE_ATTEMPTS')
+    for sid,lo,hi,ps,status in attempts:
+        if status!='CAPTURED':continue
+        item=c.execute("SELECT receipt_json,original_response FROM captures WHERE scope_id=?",(sid,)).fetchone()
+        require(item is not None,'CAPTURE_MISSING')
+        r=json.loads(item[0],object_pairs_hook=intake._unique);raw=item[1];pin=owner._digest(r)
+        if trusted_receipt_pins is not None:
+            require(pin in trusted_receipt_pins,'RETAINED_RECEIPT_PIN')
+        else:
+            require(r.get('personal_scope')=='GDT_USER_20261230_PRIVATE_PERSONAL' and r.get('actual_network_verified') is True and r.get('source_owner_registered') is False,'PERSONAL_CAPTURE_MARKER')
+        require((r['scope_id'],r['asset'],r['period'],r['request_start'],r['request_end'],r['plan_sha256'])==(sid,asset,period,lo,hi,ps),'CAPTURE_RECEIPT_IDENTITY')
+        cap=datetime.fromisoformat(r['captured_at_utc']);require(cap<=datetime.now(timezone.utc),'CAPTURE_FUTURE')
+        v,rows,bad=intake.validate_response(raw,r['request_plan'],cap)
+        exclude={'schema','rights_receipt_sha256','account_lease_receipt_sha256','actual_network_verified','source_owner_registered'}
+        require(all(v[k]==r.get(k) for k in v if k not in exclude),'RAW_RECEIPT_PARITY')
+        q=c.execute("SELECT source_label,o,h,l,c FROM rows WHERE scope_id=? ORDER BY source_label",(sid,)).fetchall()
+        iq=[x[0] for x in c.execute("SELECT source_label FROM invalid_labels WHERE scope_id=? ORDER BY source_label",(sid,))]
+        require(rows==q and bad==iq and owner._digest(rows)==r['accepted_rows_sha256'] and owner._digest(bad)==r['invalid_labels_sha256'],'RAW_NORMALIZED_PARITY')
+        for x in rows:
+            require(x[0] not in invalid and (x[0] not in values or values[x[0]]==x[1:]),'CAPTURE_OVERLAP_CONFLICT')
+            values[x[0]]=x[1:]
+        for x in bad:require(x not in values,'CAPTURE_INVALID_OVERLAP');invalid.add(x)
+        receipts.append(pin);caps.append((cap,lo,hi))
+    require(bool(receipts) and len(values)>=250,'INSUFFICIENT_SOURCE')
+    if trusted_receipt_pins is not None:require(set(receipts)==set(trusted_receipt_pins),'RETAINED_PIN_SET')
+    labels=sorted(values);idx=pd.DatetimeIndex([intake._label(period,x)for x in labels])
+    wall=idx.tz_convert('Australia/Sydney').tz_localize(None) if period=='H4' else idx
+    delta=pd.Timedelta(hours=4) if period=='H4' else pd.Timedelta(days=1)
+    require(all(wall[i]-wall[i-1]==delta for i in range(len(wall)-249,len(wall))) and not any(labels[-250]<=x<=labels[-1]for x in invalid),'NONCONTIGUOUS_TRAILING_WINDOW')
+    f=pd.DataFrame([tuple(map(float,values[l]))+(True,)for l in labels],index=idx,columns=['open','high','low','close','is_closed'])
+    return {'asset':asset,'period':period,'frame':f,'frame_sha256':_frame_digest(f)[1],
+            'captured_at':max(x[0]for x in caps).isoformat(),'scope_start':min(x[1]for x in caps),
+            'scope_upper':max(x[2]for x in caps),'invalid_labels':sorted(invalid),'receipt_sha256s':receipts,
+            'cutoff_diagnostic':{'latest_market_verified':False},
+            'price_texts':[v for l in labels[-250:]for v in values[l]]}
+
+def scan_scope(source,daily):
+    a=source['asset'];period=source['period'];symbol=intake.ASSETS[a].replace('/','')
+    f=source['frame'].iloc[-250:].copy();h=_frame_digest(f)[1];cap=source['captured_at'];tick=None
+    texts=source['price_texts']
+    if all(re.fullmatch(r'[0-9]+\.[0-9]{1,12}',x)and Decimal(x)>0 for x in texts):
+        q=float(Decimal(10)**(-max(len(x.split('.')[1])for x in texts)));atr=compute_indicators(f).atr20_prev.iloc[-30:]
+        if all(pd.notna(v)and .05*float(v)>=q for v in atr):tick=q
+    cache=PrefixCache(f,Scope(symbol,intake.PROVIDER,period,cap,h));branches={};errors={};details=[]
+    for n,fn in [('PA_G12',lambda:_calculate_bound(f,symbol,symbol,intake.PROVIDER,cap,h,synthetic=False,period=period,return_private_details=True,prefix_cache=cache,tick_size=tick,tick_basis='EXPLICIT_CONDITIONAL_TICK'if tick is not None else None)),('G3456',lambda:_compute(cache,tick,synthetic=False,return_private_details=True))]:
+        try:branches[n],e=fn();details+=e
+        except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[n]=type(e).__name__
+    ri,roles=inventory_handoff(cache,synthetic=False,return_private_details=True);si=compile_inventory(cache,roles,synthetic=False)
+    for e in details:
+        e['roster_asset_id']=a;e['seven_obstacle_diagnostic']=diagnose(e,si);e['known_seven_path_reference']=seven_paths(e,si)
+    ctx={};hr=None
+    if daily is not None:
+        # Preserve completed-bar cutoff and distinguish conditional context.
+        try:
+            k,crows=evaluate_daily_candidates(daily,asset=a,instrument=symbol,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,execution_period=period)
+            for e in details:e['candidate_higher_context']=crows[e['candidate_id']]
+            ctx['context_counts']=k['counts']
+        except (ValueError,TypeError,KeyError,ArithmeticError):ctx['context_counts']='UNKNOWN'
+        try:
+            hs,hrows=higher_obstacles(daily,asset=a,instrument=symbol,source=intake.PROVIDER,execution_period=period,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,retain_inventory=True)
+            hr=hs.pop('private_path_inventory_receipt',None)
+            for e in details:e['higher_obstacle_diagnostic']=hrows[e['candidate_id']]
+            ctx['higher_counts']=hs['counts']
+        except (ValueError,TypeError,KeyError,ArithmeticError):ctx['higher_counts']='UNKNOWN'
+    require(all(e['formal_trade_eligible'] is None and e['actual_order'] is False and e['target'] is None and e['reference_RR'] is None for e in details),'FORMAL_UNPROVEN')
+    hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
+    if hr is not None:hand['known_higher_path_inventory_receipt']=hr
+    result={'schema':'GDT_HYBRID_OWNER_CURRENT_SCAN_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','actual_market':True,'roster_asset_id':a,'period':period,'current_market_label':f.index[-1].isoformat(),'actual_capture_at':cap,'branches':branches,'branch_errors':errors,'candidate_details':hand,'role_inventory':ri,'cutoff_diagnostic':{'status':'AS_OF_LAST_OBSERVED_NOT_LATEST','latest_market_verified':False}}
+    scope=report._scope_from_owner(result,synthetic=False)
+    scope['scope_reason']='私人已观察行情；不证明当前最新或历史可知时间；正式净RR未知'
+    summary={'asset':a,'period':period,'rows':len(source['frame']),'execution_rows':len(f),'strategy_status':scope['strategy_status'],'strategy_counts':dict(Counter(e['strategy']for e in details)),'candidate_count':len(details),'receipt_sha256s':source['receipt_sha256s'],'raw_normalized_parity':True,'source_frame_sha256':h,'known_local_reference_paths':sum(sum(p.get('gross_scenario_RR') is not None for p in e['known_seven_path_reference']['paths']) for e in details),'formal_net_RR':'UNKNOWN',**ctx}
+    return scope,summary
+
+def run(root, assets, output, *, retained_pins=None):
+    root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
+    model.verify_definition();scopes=[];summaries=[];errors={}
+    with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True))as c:
+        c.execute('PRAGMA trusted_schema=OFF');c.execute('PRAGMA query_only=ON');c.execute('BEGIN')
+        require(c.execute('PRAGMA quick_check').fetchone()==('ok',),'DB_INTEGRITY')
+        require(dict(c.execute('SELECT k,v FROM identity'))=={'schema':'GDT_HYBRID_PRIVATE_CUSTODY_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},'DB_IDENTITY')
+        for a in assets:
+            ps={}
+            for p in ('D1','H4'):
+                try:ps[p]=load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)])
+                except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
+            for p,v in ps.items():
+                try:
+                    s,info=scan_scope(v,ps.get('D1'));scopes.append(s);summaries.append(info)
+                except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
+    require(bool(scopes),'NO_ADMITTED_SCOPE')
+    saved=paired._write(paired._build(scopes,synthetic=False,model_definition_sha=model.DEFINITION_SHA256),Path(output));safe=saved['safe_summary']
+    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'formal_net_RR':'UNKNOWN','actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}

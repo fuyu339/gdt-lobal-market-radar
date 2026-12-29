@@ -1,0 +1,79 @@
+{
+  "M5": "LOCKED",
+  "files": {
+    "src/research_simplified/hybrid_corridor_graph_projection.py": {
+      "projection": "exact function extraction; relative import qualified; no source signer",
+      "sha256": "b8a7f41982aa137a13f764aad41d71716cbe1caa1262297624d4fb595506beb9"
+    },
+    "src/research_simplified/hybrid_obstacle_corridor.py": {
+      "projection": "exact generic code/synthetic fixture except isolated graph import",
+      "sha256": "b94981cacce66387931419893ffbf3700111884e902e6904d6709c3c679d50e4"
+    },
+    "src/research_simplified/hybrid_phase_daily_aggregate.py": {
+      "projection": "pure selected-scope transform with synthetic fixture lane; no private source reading/registration",
+      "sha256": "d742b2f5c8a1cec72c65a97ddec0c6a30995167add681c921ca44ee2cc92505a"
+    },
+    "src/research_simplified/hybrid_seven_obstacle_inventory.py": {
+      "projection": "exact generic code/synthetic fixture except isolated graph import",
+      "sha256": "cdeea80750bac17731038585cf064e56989e0c98f5a7b5384b79c7f7cba19484"
+    },
+    "tests/test_hybrid_obstacle_corridor.py": {
+      "projection": "exact generic code/synthetic fixture except isolated graph import",
+      "sha256": "5eb5436eba551080437f7f128ac9a049b8ecfd5def91792349b4e1039f6906b3"
+    },
+    "tests/test_hybrid_phase_daily_aggregate.py": {
+      "projection": "explicit synthetic scope clocks and arbitrary fixture scores",
+      "sha256": "0ddaeaef214e4052d79d5e2bdc1a0fb74be178b4cedb1ece2d8334342fbfb63f"
+    }
+  },
+  "formal_production_modules_unchanged": true,
+  "graph_function_ast_equivalence": [
+    {
+      "ast_reversal_verified": true,
+      "ast_sha256": "4a5d895e7b5c71d61809e93728d16aa664b9543d2cd747360182e94a41d46561",
+      "function": "independent_represented_span_within",
+      "source_module": "src/production/structure/fusion_audit.py"
+    },
+    {
+      "ast_reversal_verified": true,
+      "ast_sha256": "21a4f4e1c52faff1c940c29cc474239b9f8968fb7a40ccc764435831778d221b",
+      "function": "_candidate_influence_components",
+      "source_module": "src/production/structure/fusion_audit.py"
+    },
+    {
+      "ast_reversal_verified": true,
+      "ast_sha256": "c0b9402ad6eda52b3680a15542bb51556920af2664acae9603950813becb7492",
+      "function": "_impulse_independent_role_or_exclusion_verified",
+      "source_module": "src/production/structure/full_fusion_audit.py"
+    },
+    {
+      "ast_reversal_verified": true,
+      "ast_sha256": "a9b039ca2bb53fc3f372715902b3587a7e48ec559991aa7e70439a6cfc53d2c6",
+      "function": "build_full_influence_graph",
+      "source_module": "src/production/structure/full_fusion_audit.py"
+    },
+    {
+      "ast_reversal_verified": true,
+      "ast_sha256": "4ae017fb271194fad2c46c579b9519f582f0a56423e229606dbe3864d609ee13",
+      "function": "_gap",
+      "source_module": "src/production/structure/decision_impact.py"
+    },
+    {
+      "ast_reversal_verified": true,
+      "ast_sha256": "466d7d7e60c77980da4b383ad194c5925536139a827e3b57a738ad673599e0b8",
+      "function": "build_decision_influence_graph",
+      "source_module": "src/production/structure/decision_impact.py"
+    }
+  ],
+  "private_chinese_renderer_included": false,
+  "private_report_entry_included": false,
+  "publication": "NOT_DEPLOYED",
+  "real_validation": "NOT_RUN",
+  "schema": "GDT_PUBLIC_CORRIDOR_SCOPE_SELECTION_PROJECTION_V7",
+  "scope": "PURE_CODE_ONLY_SYNTHETIC_FIXTURES_NO_SOURCE_REGISTRY",
+  "validation": {
+    "actual_market": "NOT_RUN",
+    "network": "BLOCKED",
+    "synthetic_tests_passed": 8
+  }
+}

@@ -1,0 +1,170 @@
+{
+  "M5": "LOCKED",
+  "approval": "PUBLIC_CODE_PROJECTION_PROVENANCE_REDACTED",
+  "evidence_rules": [
+    "Atoms by phase fixed at 100 total; no score uplift from absent evidence or possible upper.",
+    "A original structural role is distinct from current new role; G3456 current role unknown remains unknown.",
+    "PA measured shape quality mean K1/K3; K2 actual position behavior separate; K4/K5 not imported.",
+    "G12 approach gate and normalized distance quality share one approach category; same event not credited again in Attention. Prior reaction quality only independently retained original role ledger.",
+    "G3456 actual B proof separately measured B quality only when independent of B threshold. G34 C validated first independent retest/role conversion only, no second reaction or future D. G56 future C not credited.",
+    "Layout geometry and protection/target independent; same A geometry cannot be counted again as layout without separately proved plan. G56 prospective layout means current proven plan, never future touch. Target/RR requires independently valid reference target/protection and verified/conditional estimate; use min(max(RR/2,0),1) as existing scale, no formal RR gate.",
+    "Background and incremental Attention use disjoint independently proven source facts, never entire old composite Attention: no cyclic A/B/position/approach/reaction or duplicate direction scoring.",
+    "Explicit repeated evidence_id in different scoring atoms fails closed (except an existing one-group gate+quality with different facts/IDs).",
+    "Old blocked reasons retained, source authority external; original old score kept exactly. No public data, actual order, formal use. No actual price used in this definition.",
+    "Position quality is not binary role qualification: fixed origin period subscore MN=1/W1=.85/D1=.65/H4=.4 applies only verified original period+role; distinct structural quality proof required for remaining points; do not reuse original anchor/role or G12 historical reaction proof.",
+    "Freshness is stage-specific actual evidence only; same-event bounded stage_freshness receipt required, generic age uncredited. Normal closure does not fabricate elapsed bars. Missing label/unknown source delay is UNKNOWN, not automatic expiry."
+  ],
+  "formal_net_RR_minimum": 1.5,
+  "groups": {
+    "G12": {
+      "groups": {
+        "approach": {
+          "g12_approach": 15,
+          "g12_proximity_quality": 10
+        },
+        "background_attention": {
+          "attention_incremental": 5,
+          "background_context": 5
+        },
+        "freshness": {
+          "freshness": 5
+        },
+        "historical_reaction": {
+          "g12_historical_reaction_quality": 10
+        },
+        "layout": {
+          "layout_geometry": 5,
+          "protection_valid": 5,
+          "target_rr_quality": 5
+        },
+        "position": {
+          "position_geometry": 10,
+          "position_independent_anchor": 10,
+          "position_original_role": 5,
+          "position_structural_quality": 5,
+          "position_timeframe_quality": 5
+        }
+      },
+      "threshold": 70
+    },
+    "G34": {
+      "groups": {
+        "background_attention": {
+          "attention_incremental": 5,
+          "background_context": 5
+        },
+        "breakout": {
+          "breakout_quality": 5,
+          "breakout_valid": 15
+        },
+        "first_retest_conversion": {
+          "c_first_independent_retest": 25
+        },
+        "freshness": {
+          "freshness": 5
+        },
+        "layout": {
+          "layout_geometry": 5,
+          "protection_valid": 5,
+          "target_rr_quality": 5
+        },
+        "position": {
+          "position_geometry": 8,
+          "position_independent_anchor": 7,
+          "position_original_role": 5,
+          "position_structural_quality": 2,
+          "position_timeframe_quality": 3
+        }
+      },
+      "threshold": 70
+    },
+    "G56": {
+      "groups": {
+        "background_attention": {
+          "attention_incremental": 5,
+          "background_context": 5
+        },
+        "breakout": {
+          "breakout_quality": 10,
+          "breakout_valid": 20
+        },
+        "freshness": {
+          "freshness": 5
+        },
+        "position": {
+          "position_geometry": 10,
+          "position_independent_anchor": 8,
+          "position_original_role": 5,
+          "position_structural_quality": 3,
+          "position_timeframe_quality": 4
+        },
+        "prospective_first_retest_layout": {
+          "future_layout_accessibility": 5,
+          "future_layout_geometry": 10
+        },
+        "protection_target_RR": {
+          "protection_valid": 4,
+          "target_rr_quality": 3,
+          "target_valid": 3
+        }
+      },
+      "threshold": 60
+    },
+    "PA": {
+      "groups": {
+        "actual_pattern": {
+          "pa_shape_quality": 10,
+          "pa_standard_shape": 20
+        },
+        "background_attention": {
+          "attention_incremental": 5,
+          "background_context": 5
+        },
+        "freshness": {
+          "freshness": 5
+        },
+        "layout": {
+          "layout_geometry": 5,
+          "protection_valid": 5,
+          "target_rr_quality": 5
+        },
+        "position": {
+          "position_geometry": 10,
+          "position_independent_anchor": 8,
+          "position_original_role": 5,
+          "position_structural_quality": 3,
+          "position_timeframe_quality": 4
+        },
+        "position_behavior": {
+          "pa_position_behavior": 10
+        }
+      },
+      "threshold": 70
+    }
+  },
+  "original_v4_2_and_all_frozen_tests": "UNCHANGED",
+  "rank": "reliable_lower_only",
+  "scope": "PRIVATE_BASIC_CANDIDATE_EXPLORATORY_PAIRED_ONLY",
+  "stage_freshness": {
+    "G12": "complete expected source bars since actual latest verified current approach B against still verified current role; current feed freshness, not future reversal or its age",
+    "G34": "complete bars after actual known first C confirmation, not second D layout",
+    "G56": "complete bars after actual known B qualifying breakthrough, not future C",
+    "PA": "complete bars after actual known B standard pattern",
+    "prerequisites": "independent actual source capture and phase-specific proof, expected latest completed native source label verified; session-calendar normal closures do not create bars; missing expected label/provider delay/unknown actual formation or current role freshness remains UNKNOWN. No generic nominal or actual_age transport. Invalid or terminal events cannot revive. Original formal sixth-bar expiration independent unchanged.",
+    "scale": {
+      "0_or_1": 1,
+      "2_or_3": 0.8,
+      "4_or_5": 0.4,
+      "6_or_more": 0
+    }
+  },
+  "states": {
+    "FALSE": "fixed zero, actual failure",
+    "FUTURE": "unobserved future event never credited; zero now; prospective geometry may be separately known",
+    "MEASURED": "explicit normalized independently measured [lo,hi] or point, multiplied by weight",
+    "NA": "stage-inapplicable criterion never introduced in another stage; zero contribution, no deduction/redistribution/no normalization",
+    "TRUE": "fixed full atom points only on proved evidence",
+    "UNKNOWN": "interval 0..weight, never award lower"
+  },
+  "version": "STAGE-AWARE-CANDIDATE-1.0-20261226.1"
+}

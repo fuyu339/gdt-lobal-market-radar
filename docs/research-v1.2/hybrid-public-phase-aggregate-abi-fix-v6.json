@@ -1,0 +1,11 @@
+{
+  "M5": "LOCKED",
+  "files": {
+    "src/research_simplified/hybrid_phase_daily_aggregate.py": "14ff8da239266ee8f742b2e3662c1c6155edbe8c0c6460b16a8da25601c98f13",
+    "tests/test_hybrid_phase_daily_aggregate.py": "bee3e7650a0d3d8ad1d213719723d8a39742364a4eb8bf8ba92d9c8477be83e3"
+  },
+  "publication": "NOT_DEPLOYED",
+  "real_validation": "NOT_RUN",
+  "schema": "GDT_PUBLIC_PHASE_AGGREGATE_ABI_FIX_V6",
+  "scope": "CODE_ONLY_SYNTHETIC_FIXTURE"
+}

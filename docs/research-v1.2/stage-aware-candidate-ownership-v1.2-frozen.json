@@ -1,0 +1,113 @@
+{
+  "M5": "LOCKED",
+  "allowed_kinds_by_fact": {
+    "attention_incremental": [
+      "DISTINCT_ATTENTION_INCREMENTAL"
+    ],
+    "background_D1": [
+      "PERIOD_DIRECTION"
+    ],
+    "background_MN": [
+      "PERIOD_DIRECTION"
+    ],
+    "background_W1": [
+      "PERIOD_DIRECTION"
+    ],
+    "background_context": [],
+    "breakout_quality": [
+      "DISTINCT_BREAKOUT_QUALITY"
+    ],
+    "breakout_valid": [
+      "G_BREAKOUT_B"
+    ],
+    "c_first_independent_retest": [
+      "G_FIRST_RETEST_C"
+    ],
+    "freshness": [
+      "ACTUAL_PHASE_FRESHNESS"
+    ],
+    "future_layout_accessibility": [
+      "DISTINCT_LAYOUT_ACCESSIBILITY"
+    ],
+    "future_layout_geometry": [
+      "CURRENT_PROJECTED_LAYOUT"
+    ],
+    "g12_approach": [
+      "G12_APPROACH_GATE"
+    ],
+    "g12_historical_reaction_quality": [
+      "EXTRA_INDEPENDENT_REACTION"
+    ],
+    "g12_proximity_quality": [
+      "G12_CLOSE_DISTANCE"
+    ],
+    "layout_geometry": [
+      "DISTINCT_LAYOUT_PLAN"
+    ],
+    "pa_position_behavior": [
+      "PA_K2_ZONE_RESPONSE"
+    ],
+    "pa_shape_quality": [
+      "PA_K1_SHAPE",
+      "PA_K3_SHAPE"
+    ],
+    "pa_standard_shape": [
+      "PA_STANDARD_PATTERN"
+    ],
+    "position_geometry": [
+      "POSITION_RAW_GEOMETRY"
+    ],
+    "position_independent_anchor": [
+      "POSITION_ANCHOR_SET"
+    ],
+    "position_original_role": [
+      "POSITION_ORIGINAL_ROLE",
+      "ORIGINAL_ROLE_REACTION"
+    ],
+    "position_structural_quality": [
+      "DISTINCT_POSITION_QUALITY"
+    ],
+    "position_timeframe_quality": [
+      "POSITION_ORIGIN_TIMEFRAME"
+    ],
+    "protection_valid": [
+      "CONDITIONAL_PA_PROTECTION",
+      "CONDITIONAL_G_BREAKOUT_PROTECTION"
+    ],
+    "target_rr_quality": [
+      "DISTINCT_REFERENCE_RR"
+    ],
+    "target_valid": [
+      "DISTINCT_TARGET_PROOF"
+    ]
+  },
+  "approval": "PUBLIC_CODE_PROJECTION_PROVENANCE_REDACTED",
+  "base_v1_0_sha256": "9ed3158f3bd15a38269118a46bf4770964d272c437eacffe7c88f4b82e23dccd",
+  "base_v1_1_sha256": "70713e0af56bb700e7bf9b1d105fa499749799c17feeae0914caa554a6445648",
+  "collision_families": {
+    "EXTRA_INDEPENDENT_REACTION": "REACTION",
+    "G_FIRST_RETEST_C": "REACTION",
+    "ORIGINAL_ROLE_REACTION": "REACTION",
+    "PERIOD_DIRECTION": "DIRECTION"
+  },
+  "formal": "UNCHANGED",
+  "ownership_rules": [
+    "Positive lower requires source-side canonical proof bound to candidate+snapshot receipt; pure gate does not independently authenticate outside owner. Missing positive proof becomes UNKNOWN interval 0..weight, not failure.",
+    "Every token subject and observation SHA are recomputed from concrete private material, never arbitrary identifier strings. Same kind or family+canonical subject or exact observation material reused across positive atoms invalidates both atoms, no choosing favorable owner. Distinct facts from same bar allowed only in explicitly disjoint kinds with actual distinct evidence material and source-bound owner. Role reactions and extra independent reactions share collision family REACTION.",
+    "Original position geometry, anchor identity, role validity, origin timeframe distinct factual dimensions; not merely repeated score label. G12 historical reaction requires original role reaction resource inventory and distinct extra post-origin reaction. G12 approach gate and measured distance contextual quality are defined separate within one allocated group, never reused in Attention.",
+    "PA actual K1/K3 shape facts separate from K2 zone response. G34 B breakthrough and independent first C response independent identities. G56 future C not awarded. No positive composite Attention from position/role/proximity/direction/reaction aliases. Higher period direction generated only from already verified V1.1 candidate context, independent period identity; no duplicate direction credit.",
+    "No score on unproven source, missing proof, malformed token, shared resource, or unverifiable mixed overlap. Existing true-negative/known FALSE/NA/FUTURE retained, no penalty or weight redistribution. Reliable lower only ranks. No prior real-sample reread or score rewrite."
+  ],
+  "proof_schema": "GDT_STAGE_PROOF_OWNERSHIP_V1",
+  "required_atom_fields": [
+    "kind",
+    "subject",
+    "observation",
+    "subject_material",
+    "observation_material"
+  ],
+  "rounding": "same per atom/total as V1.1, no new score arithmetic besides validated retained components",
+  "scope": "NEW_PRIVATE_CURRENT_SCOPES_ONLY; PRIOR_REAL_SAMPLES_NOT_RERUN",
+  "version": "STAGE-AWARE-CANDIDATE-1.2-OWNERSHIP-20261227.1",
+  "weights": "SAME_AS_V1_1; ATTENTION5; fixed native70/60 thresholds; no rescale or renormalize"
+}

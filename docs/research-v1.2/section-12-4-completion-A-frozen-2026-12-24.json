@@ -1,0 +1,30 @@
+{
+  "version": "V1.2-SECTION-12.4-COMPLETION-A-FROZEN-20261224.1",
+  "status": "APPROVED_FROZEN_RESEARCH_CALCULATION_DEFINITION_NOT_STATISTICAL_OR_FORMAL_ACCEPTANCE",
+  "approval_adelaide": "PUBLIC_PROVENANCE_REDACTED",
+  "approval_message": "PUBLIC_PROVENANCE_REDACTED",
+  "original_spec_sha256": "0b1cfb9d68c00602c98ec2570db44fb0e2972531733a8e9dd36c0cb849de9aaa",
+  "prior_pending_definition_sha256": "PUBLIC_PROVENANCE_REDACTED",
+  "proposal_sha256": "PUBLIC_PROVENANCE_REDACTED",
+  "source_baseline_commit": "PUBLIC_PROVENANCE_REDACTED",
+  "count_and_displacement": {
+    "i": "last closed bar immediately preceding the run; its price interval [Low_i, High_i] is immutable candidate geometry",
+    "j": "successive expected complete bars in the same verified configured timeframe after i",
+    "strict_advance": "s*(C_j-C_(j-1))>0 with s=+1 up or -1 down",
+    "count": "j-i strict advances, each advancement is one of the complete bars i+1..j; three advances require the three successive advancing bars plus the immediately preceding baseline close C_i (four closes total). Do not count baseline as an advance or count candle body signs.",
+    "net_displacement": "s*(C_j-C_i), close-to-close measured from preceding baseline close to current advancing close; not High/Low span or sum of bodies",
+    "atr": "Simple ATR20 of 20 true ranges ending at i, before first advancing bar i+1. Use existing §11.1/11.2 previous-close TR and existing causal warmup; if missing/zero/nonfinite UNKNOWN. Fixed throughout this run; no later ATR substitution.",
+    "threshold": "first j with j-i>=3 and net_displacement>=1.5*ATR20_i; equality qualifies; threshold only, not completion."
+  },
+  "equality_precision": "Use the identical source-approved canonical numeric close representation on both sides, in the same quote/adjustment/unit; compare exact represented numerical ordering without an epsilon, added rounding, tick-distance requirement or minimum reversal amplitude. Equal canonical closes are flat and complete. If precision/rounding identity or source compatibility is unverified, no formal proof; do not convert near-equal values to flat. For adjusted research prices use the already authorized canonical adjustment definition consistently. Preserve existing threshold numeric arithmetic, independently recompute and audit near-boundary discrepancies rather than rounding away failure.",
+  "completion": {
+    "k": "first subsequent expected fully closed bar where s*(C_k-C_(k-1))<=0. Completion of original advancing sequence ending k-1 can only be known at close of k.",
+    "market": "bar_end(k), not k-1 or threshold",
+    "knowledge": "not before maximum of authenticated source publication/revision/retrieval times through k and actual independent audit/registry evidence availability; market time and decision/known time stored separately, no retroactive use.",
+    "if_no_k": "RIGHT_CENSORED_UNKNOWN; do not use threshold geometry as eligible directional structure.",
+    "gap": "verified closed-session interval may bridge expected bar sequence without counting absent calendar bars; unexplained missing/duplicate/conflicting data, unresolved source identity, late revision, unclosed bar or unknown availability block proof. Do not impute or skip trading intervals; do not count non-close intrabar events. End candle price path prior to its close cannot establish post-confirmation touch; actual quote evidence for later event and pre-touch registration mandatory."
+  },
+  "role_and_fusion": "Completion receipt grants only admission to independent position qualification audit. Keep raw threshold candidate identity/geometry and actual completion proof separately. Independent lifecycle/role, source rights/calendar, reactions, fusion/parent/star, complete Attention, first obstacle influence, frozen prior event, PA/G OR, RR/cost, A/B qualification all remain separate. No old event retroactive promotion, no automatic role or score grant. Unresolved candidate potential impact remains UNKNOWN. Impulse origin not standalone §29.1 target type.",
+  "research": "Historical development may rebuild simulated immutable versions only as of known causal data and label simulation; no historical actual publication claim. Synthetic QA never real scientific validation. No strategy result or final holdout used to select A, no existing frozen rule threshold edits.",
+  "acceptance": "multi/short, flat, 3 exact and threshold equality, continued advance, verified holiday vs missing, interrupted/revision, right censor, timestamp/source substitution, prefix invariance, role/lifecycle separation, independent fusion and nearest obstacle inclusion/uncertainty, no M5. Original 17, RR>=1.5, V1.2/OQ/R01/H4b/D01/D02 frozen; Safety unchanged."
+}

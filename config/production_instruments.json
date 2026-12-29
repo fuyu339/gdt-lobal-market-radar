@@ -1,0 +1,3117 @@
+{
+  "version": "v4.2-production",
+  "groups": {
+    "global": 37,
+    "etf": 24,
+    "reserve": 8
+  },
+  "instruments": [
+    {
+      "instrument_id": "G01",
+      "symbol": "DXY",
+      "name": "美元指数",
+      "pool": "global",
+      "ordinal": 1,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "index_points",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "yahoo_chart",
+        "index_provider"
+      ],
+      "asset_class": "INDEX",
+      "category": "macro",
+      "required_execution": [],
+      "provider_symbols": {
+        "yahoo": "DX-Y.NYB"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "G02",
+      "symbol": "US2Y",
+      "name": "美国2年期国债收益率",
+      "pool": "global",
+      "ordinal": 2,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "percent_yield",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "same_definition_yield_ohlc",
+        "treasury_daily_reference",
+        "fred_daily_reference"
+      ],
+      "asset_class": "YIELD",
+      "category": "macro",
+      "required_execution": [],
+      "provider_symbols": {
+        "treasury": "2 Yr"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "G03",
+      "symbol": "US10Y",
+      "name": "美国10年期国债收益率",
+      "pool": "global",
+      "ordinal": 3,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "percent_yield",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "same_definition_yield_ohlc",
+        "treasury_daily_reference",
+        "fred_daily_reference"
+      ],
+      "asset_class": "YIELD",
+      "category": "macro",
+      "required_execution": [],
+      "provider_symbols": {
+        "treasury": "10 Yr"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "G04",
+      "symbol": "EUR/USD",
+      "name": "欧元兑美元",
+      "pool": "global",
+      "ordinal": 4,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "USD",
+      "provider_symbols": {
+        "dukascopy": "EURUSD",
+        "histdata": "EURUSD",
+        "yahoo": "EURUSD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G05",
+      "symbol": "GBP/USD",
+      "name": "英镑兑美元",
+      "pool": "global",
+      "ordinal": 5,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/GBP",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "GBP",
+      "quote": "USD",
+      "provider_symbols": {
+        "dukascopy": "GBPUSD",
+        "histdata": "GBPUSD",
+        "yahoo": "GBPUSD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G06",
+      "symbol": "AUD/USD",
+      "name": "澳元兑美元",
+      "pool": "global",
+      "ordinal": 6,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/AUD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "AUD",
+      "quote": "USD",
+      "provider_symbols": {
+        "dukascopy": "AUDUSD",
+        "histdata": "AUDUSD",
+        "yahoo": "AUDUSD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G07",
+      "symbol": "NZD/USD",
+      "name": "纽元兑美元",
+      "pool": "global",
+      "ordinal": 7,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/NZD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "NZD",
+      "quote": "USD",
+      "provider_symbols": {
+        "dukascopy": "NZDUSD",
+        "histdata": "NZDUSD",
+        "yahoo": "NZDUSD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G08",
+      "symbol": "USD/JPY",
+      "name": "美元兑日元",
+      "pool": "global",
+      "ordinal": 8,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/USD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "USD",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "USDJPY",
+        "histdata": "USDJPY",
+        "yahoo": "JPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G09",
+      "symbol": "USD/CHF",
+      "name": "美元兑瑞郎",
+      "pool": "global",
+      "ordinal": 9,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CHF",
+      "price_unit": "CHF/USD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "USD",
+      "quote": "CHF",
+      "provider_symbols": {
+        "dukascopy": "USDCHF",
+        "histdata": "USDCHF",
+        "yahoo": "CHF=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G10",
+      "symbol": "USD/CAD",
+      "name": "美元兑加元",
+      "pool": "global",
+      "ordinal": 10,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CAD",
+      "price_unit": "CAD/USD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_direct",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "USD",
+      "quote": "CAD",
+      "provider_symbols": {
+        "dukascopy": "USDCAD",
+        "histdata": "USDCAD",
+        "yahoo": "CAD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G11",
+      "symbol": "XAU/USD",
+      "name": "现货黄金",
+      "pool": "global",
+      "ordinal": 11,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/troy_oz",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "dukascopy_bid",
+        "sina_spot",
+        "histdata_m1"
+      ],
+      "asset_class": "METAL_SPOT",
+      "category": "commodity",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "provider_symbols": {
+        "dukascopy": "XAUUSD",
+        "histdata": "XAUUSD"
+      },
+      "special_fields": [
+        "spot_not_futures",
+        "price_unit",
+        "bid_ask_type",
+        "cutoff"
+      ]
+    },
+    {
+      "instrument_id": "G12",
+      "symbol": "XAG/USD",
+      "name": "现货白银",
+      "pool": "global",
+      "ordinal": 12,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/troy_oz",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "dukascopy_bid",
+        "sina_spot",
+        "histdata_m1"
+      ],
+      "asset_class": "METAL_SPOT",
+      "category": "commodity",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "provider_symbols": {
+        "dukascopy": "XAGUSD",
+        "histdata": "XAGUSD"
+      },
+      "special_fields": [
+        "spot_not_futures",
+        "price_unit",
+        "bid_ask_type",
+        "cutoff"
+      ]
+    },
+    {
+      "instrument_id": "G13",
+      "symbol": "LME Copper",
+      "name": "伦敦金属交易所三个月期铜",
+      "pool": "global",
+      "ordinal": 13,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/metric_ton",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "lme_3_month",
+        "same_contract_provider"
+      ],
+      "asset_class": "FUTURE",
+      "category": "commodity",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "exchange": "LME",
+      "special_fields": [
+        "exchange",
+        "contract_month",
+        "quote_unit",
+        "multiplier",
+        "roll_date",
+        "settlement_or_close",
+        "continuous_adjustment",
+        "actual_contract_mapping"
+      ]
+    },
+    {
+      "instrument_id": "G14",
+      "symbol": "WTI",
+      "name": "WTI原油",
+      "pool": "global",
+      "ordinal": 14,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/barrel",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "cme_cl",
+        "same_contract_provider"
+      ],
+      "asset_class": "FUTURE",
+      "category": "commodity",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "exchange": "NYMEX",
+      "special_fields": [
+        "exchange",
+        "contract_month",
+        "quote_unit",
+        "multiplier",
+        "roll_date",
+        "settlement_or_close",
+        "continuous_adjustment",
+        "actual_contract_mapping"
+      ]
+    },
+    {
+      "instrument_id": "G15",
+      "symbol": "BTC/USDT",
+      "name": "比特币",
+      "pool": "global",
+      "ordinal": 15,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USDT",
+      "price_unit": "USDT/base_unit",
+      "timezone": "UTC",
+      "tick_size": null,
+      "allowed_direction": "LONG_ONLY_SPOT",
+      "execution_tools": [],
+      "source_candidates": [
+        "binance_spot_rest",
+        "binance_spot_archive"
+      ],
+      "asset_class": "CRYPTO_SPOT",
+      "category": "crypto",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "exchange": "Binance",
+      "provider_symbols": {
+        "binance": "BTCUSDT"
+      },
+      "special_fields": [
+        "spot_identity",
+        "same_exchange",
+        "quote_volume",
+        "direction_spot_long_only"
+      ]
+    },
+    {
+      "instrument_id": "G16",
+      "symbol": "ETH/USDT",
+      "name": "以太坊",
+      "pool": "global",
+      "ordinal": 16,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USDT",
+      "price_unit": "USDT/base_unit",
+      "timezone": "UTC",
+      "tick_size": null,
+      "allowed_direction": "LONG_ONLY_SPOT",
+      "execution_tools": [],
+      "source_candidates": [
+        "binance_spot_rest",
+        "binance_spot_archive"
+      ],
+      "asset_class": "CRYPTO_SPOT",
+      "category": "crypto",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "exchange": "Binance",
+      "provider_symbols": {
+        "binance": "ETHUSDT"
+      },
+      "special_fields": [
+        "spot_identity",
+        "same_exchange",
+        "quote_volume",
+        "direction_spot_long_only"
+      ]
+    },
+    {
+      "instrument_id": "G17",
+      "symbol": "EUR/GBP",
+      "name": "欧元兑英镑",
+      "pool": "global",
+      "ordinal": 17,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "GBP",
+      "price_unit": "GBP/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "GBP",
+      "provider_symbols": {
+        "dukascopy": "EURGBP",
+        "histdata": "EURGBP",
+        "yahoo": "EURGBP=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G18",
+      "symbol": "EUR/JPY",
+      "name": "欧元兑日元",
+      "pool": "global",
+      "ordinal": 18,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "EURJPY",
+        "histdata": "EURJPY",
+        "yahoo": "EURJPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G19",
+      "symbol": "EUR/CHF",
+      "name": "欧元兑瑞郎",
+      "pool": "global",
+      "ordinal": 19,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CHF",
+      "price_unit": "CHF/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "CHF",
+      "provider_symbols": {
+        "dukascopy": "EURCHF",
+        "histdata": "EURCHF",
+        "yahoo": "EURCHF=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G20",
+      "symbol": "GBP/JPY",
+      "name": "英镑兑日元",
+      "pool": "global",
+      "ordinal": 20,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/GBP",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "GBP",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "GBPJPY",
+        "histdata": "GBPJPY",
+        "yahoo": "GBPJPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G21",
+      "symbol": "AUD/JPY",
+      "name": "澳元兑日元",
+      "pool": "global",
+      "ordinal": 21,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/AUD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "AUD",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "AUDJPY",
+        "histdata": "AUDJPY",
+        "yahoo": "AUDJPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G22",
+      "symbol": "NZD/JPY",
+      "name": "纽元兑日元",
+      "pool": "global",
+      "ordinal": 22,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/NZD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "NZD",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "NZDJPY",
+        "histdata": "NZDJPY",
+        "yahoo": "NZDJPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G23",
+      "symbol": "CAD/JPY",
+      "name": "加元兑日元",
+      "pool": "global",
+      "ordinal": 23,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/CAD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "CAD",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "CADJPY",
+        "histdata": "CADJPY",
+        "yahoo": "CADJPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G24",
+      "symbol": "CHF/JPY",
+      "name": "瑞郎兑日元",
+      "pool": "global",
+      "ordinal": 24,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "JPY",
+      "price_unit": "JPY/CHF",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "CHF",
+      "quote": "JPY",
+      "provider_symbols": {
+        "dukascopy": "CHFJPY",
+        "histdata": "CHFJPY",
+        "yahoo": "CHFJPY=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G25",
+      "symbol": "AUD/NZD",
+      "name": "澳元兑纽元",
+      "pool": "global",
+      "ordinal": 25,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "NZD",
+      "price_unit": "NZD/AUD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "AUD",
+      "quote": "NZD",
+      "provider_symbols": {
+        "dukascopy": "AUDNZD",
+        "histdata": "AUDNZD",
+        "yahoo": "AUDNZD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G26",
+      "symbol": "EUR/AUD",
+      "name": "欧元兑澳元",
+      "pool": "global",
+      "ordinal": 26,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "AUD",
+      "price_unit": "AUD/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "AUD",
+      "provider_symbols": {
+        "dukascopy": "EURAUD",
+        "histdata": "EURAUD",
+        "yahoo": "EURAUD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G27",
+      "symbol": "EUR/NZD",
+      "name": "欧元兑纽元",
+      "pool": "global",
+      "ordinal": 27,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "NZD",
+      "price_unit": "NZD/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "NZD",
+      "provider_symbols": {
+        "dukascopy": "EURNZD",
+        "histdata": "EURNZD",
+        "yahoo": "EURNZD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G28",
+      "symbol": "GBP/AUD",
+      "name": "英镑兑澳元",
+      "pool": "global",
+      "ordinal": 28,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "AUD",
+      "price_unit": "AUD/GBP",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "GBP",
+      "quote": "AUD",
+      "provider_symbols": {
+        "dukascopy": "GBPAUD",
+        "histdata": "GBPAUD",
+        "yahoo": "GBPAUD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G29",
+      "symbol": "GBP/NZD",
+      "name": "英镑兑纽元",
+      "pool": "global",
+      "ordinal": 29,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "NZD",
+      "price_unit": "NZD/GBP",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "GBP",
+      "quote": "NZD",
+      "provider_symbols": {
+        "dukascopy": "GBPNZD",
+        "histdata": "GBPNZD",
+        "yahoo": "GBPNZD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G30",
+      "symbol": "EUR/CAD",
+      "name": "欧元兑加元",
+      "pool": "global",
+      "ordinal": 30,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CAD",
+      "price_unit": "CAD/EUR",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "EUR",
+      "quote": "CAD",
+      "provider_symbols": {
+        "dukascopy": "EURCAD",
+        "histdata": "EURCAD",
+        "yahoo": "EURCAD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G31",
+      "symbol": "GBP/CAD",
+      "name": "英镑兑加元",
+      "pool": "global",
+      "ordinal": 31,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CAD",
+      "price_unit": "CAD/GBP",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "GBP",
+      "quote": "CAD",
+      "provider_symbols": {
+        "dukascopy": "GBPCAD",
+        "histdata": "GBPCAD",
+        "yahoo": "GBPCAD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G32",
+      "symbol": "GBP/CHF",
+      "name": "英镑兑瑞郎",
+      "pool": "global",
+      "ordinal": 32,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CHF",
+      "price_unit": "CHF/GBP",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "GBP",
+      "quote": "CHF",
+      "provider_symbols": {
+        "dukascopy": "GBPCHF",
+        "histdata": "GBPCHF",
+        "yahoo": "GBPCHF=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G33",
+      "symbol": "CAD/CHF",
+      "name": "加元兑瑞郎",
+      "pool": "global",
+      "ordinal": 33,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CHF",
+      "price_unit": "CHF/CAD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "CAD",
+      "quote": "CHF",
+      "provider_symbols": {
+        "dukascopy": "CADCHF",
+        "histdata": "CADCHF",
+        "yahoo": "CADCHF=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G34",
+      "symbol": "AUD/CAD",
+      "name": "澳元兑加元",
+      "pool": "global",
+      "ordinal": 34,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CAD",
+      "price_unit": "CAD/AUD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "AUD",
+      "quote": "CAD",
+      "provider_symbols": {
+        "dukascopy": "AUDCAD",
+        "histdata": "AUDCAD",
+        "yahoo": "AUDCAD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G35",
+      "symbol": "NZD/CAD",
+      "name": "纽元兑加元",
+      "pool": "global",
+      "ordinal": 35,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CAD",
+      "price_unit": "CAD/NZD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "NZD",
+      "quote": "CAD",
+      "provider_symbols": {
+        "dukascopy": "NZDCAD",
+        "histdata": "NZDCAD",
+        "yahoo": "NZDCAD=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G36",
+      "symbol": "AUD/CHF",
+      "name": "澳元兑瑞郎",
+      "pool": "global",
+      "ordinal": 36,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CHF",
+      "price_unit": "CHF/AUD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "AUD",
+      "quote": "CHF",
+      "provider_symbols": {
+        "dukascopy": "AUDCHF",
+        "histdata": "AUDCHF",
+        "yahoo": "AUDCHF=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "G37",
+      "symbol": "NZD/CHF",
+      "name": "纽元兑瑞郎",
+      "pool": "global",
+      "ordinal": 37,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CHF",
+      "price_unit": "CHF/NZD",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_fx",
+        "dukascopy_bid",
+        "histdata_m1",
+        "yahoo_chart"
+      ],
+      "asset_class": "FX",
+      "category": "fx_cross",
+      "required_execution": [
+        "D1",
+        "H4"
+      ],
+      "base": "NZD",
+      "quote": "CHF",
+      "provider_symbols": {
+        "dukascopy": "NZDCHF",
+        "histdata": "NZDCHF",
+        "yahoo": "NZDCHF=X"
+      },
+      "special_fields": [
+        "currency_direction",
+        "cutoff",
+        "quote_side"
+      ]
+    },
+    {
+      "instrument_id": "A01",
+      "symbol": "510300",
+      "name": "沪深300ETF",
+      "pool": "etf",
+      "ordinal": 1,
+      "identity_status": "LISTING_EVIDENCE_PRIOR_REVERIFY_STATUS",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": 0.001,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "broad",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.510300",
+        "yahoo": "510300.SS"
+      },
+      "formal_name": "华泰柏瑞沪深300交易型开放式指数证券投资基金",
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ],
+      "identity_source": "https://english.sse.com.cn/access/via/eligible/",
+      "listing_date": "2012-05-28"
+    },
+    {
+      "instrument_id": "A02",
+      "symbol": "510500",
+      "name": "中证500ETF",
+      "pool": "etf",
+      "ordinal": 2,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "broad",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.510500",
+        "yahoo": "510500.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A03",
+      "symbol": "510050",
+      "name": "上证50ETF",
+      "pool": "etf",
+      "ordinal": 3,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "broad",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.510050",
+        "yahoo": "510050.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A04",
+      "symbol": "159915",
+      "name": "创业板ETF",
+      "pool": "etf",
+      "ordinal": 4,
+      "identity_status": "LISTING_EVIDENCE_PRIOR_REVERIFY_STATUS",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": 0.001,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "broad",
+      "exchange": "SZSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "0.159915",
+        "yahoo": "159915.SZ"
+      },
+      "formal_name": "易方达创业板交易型开放式指数证券投资基金",
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ],
+      "identity_source": "https://www.szse.cn/disclosure/notice/fund/t20111207_516231.html",
+      "listing_date": "2011-12-09"
+    },
+    {
+      "instrument_id": "A05",
+      "symbol": "588000",
+      "name": "科创50ETF",
+      "pool": "etf",
+      "ordinal": 5,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "broad",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.588000",
+        "yahoo": "588000.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A06",
+      "symbol": "512100",
+      "name": "中证1000ETF",
+      "pool": "etf",
+      "ordinal": 6,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "broad",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512100",
+        "yahoo": "512100.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A07",
+      "symbol": "510880",
+      "name": "红利ETF",
+      "pool": "etf",
+      "ordinal": 7,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "style",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.510880",
+        "yahoo": "510880.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A08",
+      "symbol": "512890",
+      "name": "红利低波ETF",
+      "pool": "etf",
+      "ordinal": 8,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "style",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512890",
+        "yahoo": "512890.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A09",
+      "symbol": "159949",
+      "name": "创业板50ETF",
+      "pool": "etf",
+      "ordinal": 9,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "style",
+      "exchange": "SZSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "0.159949",
+        "yahoo": "159949.SZ"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A10",
+      "symbol": "512480",
+      "name": "半导体ETF",
+      "pool": "etf",
+      "ordinal": 10,
+      "identity_status": "LISTING_EVIDENCE_PRIOR_REVERIFY_STATUS",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": 0.001,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512480",
+        "yahoo": "512480.SS"
+      },
+      "formal_name": "国联安中证全指半导体产品与设备交易型开放式指数证券投资基金",
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ],
+      "identity_source": "https://www.sse.com.cn/disclosure/fund/announcement/c/2019-06-06/512480_20190606_1.pdf",
+      "listing_date": "2019-06-12"
+    },
+    {
+      "instrument_id": "A11",
+      "symbol": "512720",
+      "name": "计算机ETF",
+      "pool": "etf",
+      "ordinal": 11,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512720",
+        "yahoo": "512720.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A12",
+      "symbol": "512690",
+      "name": "酒ETF",
+      "pool": "etf",
+      "ordinal": 12,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512690",
+        "yahoo": "512690.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A13",
+      "symbol": "512010",
+      "name": "医药ETF",
+      "pool": "etf",
+      "ordinal": 13,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512010",
+        "yahoo": "512010.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A14",
+      "symbol": "512170",
+      "name": "医疗ETF",
+      "pool": "etf",
+      "ordinal": 14,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512170",
+        "yahoo": "512170.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A15",
+      "symbol": "515030",
+      "name": "新能源车ETF",
+      "pool": "etf",
+      "ordinal": 15,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.515030",
+        "yahoo": "515030.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A16",
+      "symbol": "515790",
+      "name": "光伏ETF",
+      "pool": "etf",
+      "ordinal": 16,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.515790",
+        "yahoo": "515790.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A17",
+      "symbol": "512660",
+      "name": "军工ETF",
+      "pool": "etf",
+      "ordinal": 17,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "sector",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512660",
+        "yahoo": "512660.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A18",
+      "symbol": "512800",
+      "name": "银行ETF",
+      "pool": "etf",
+      "ordinal": 18,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "financial_cycle",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512800",
+        "yahoo": "512800.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A19",
+      "symbol": "512200",
+      "name": "房地产ETF",
+      "pool": "etf",
+      "ordinal": 19,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "financial_cycle",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.512200",
+        "yahoo": "512200.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A20",
+      "symbol": "515220",
+      "name": "煤炭ETF",
+      "pool": "etf",
+      "ordinal": 20,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "financial_cycle",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.515220",
+        "yahoo": "515220.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction"
+      ]
+    },
+    {
+      "instrument_id": "A21",
+      "symbol": "513100",
+      "name": "纳指ETF",
+      "pool": "etf",
+      "ordinal": 21,
+      "identity_status": "LISTING_EVIDENCE_PRIOR_REVERIFY_STATUS",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": 0.001,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "cross_border",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.513100",
+        "yahoo": "513100.SS"
+      },
+      "formal_name": "国泰纳斯达克100交易型开放式指数证券投资基金",
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction",
+        "same_time_nav",
+        "estimated_premium",
+        "foreign_calendar",
+        "fx_conversion",
+        "subscription_redemption",
+        "abnormal_premium_notice"
+      ],
+      "identity_source": "https://www.sse.com.cn/aboutus/publication/yearly/documents/c/10061079/files/88330f0d1d5649549d058e800d4e18fa.pdf",
+      "listing_date": "2013-05-15"
+    },
+    {
+      "instrument_id": "A22",
+      "symbol": "513500",
+      "name": "标普500ETF",
+      "pool": "etf",
+      "ordinal": 22,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "cross_border",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.513500",
+        "yahoo": "513500.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction",
+        "same_time_nav",
+        "estimated_premium",
+        "foreign_calendar",
+        "fx_conversion",
+        "subscription_redemption",
+        "abnormal_premium_notice"
+      ]
+    },
+    {
+      "instrument_id": "A23",
+      "symbol": "513520",
+      "name": "日经ETF",
+      "pool": "etf",
+      "ordinal": 23,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "cross_border",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.513520",
+        "yahoo": "513520.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction",
+        "same_time_nav",
+        "estimated_premium",
+        "foreign_calendar",
+        "fx_conversion",
+        "subscription_redemption",
+        "abnormal_premium_notice"
+      ]
+    },
+    {
+      "instrument_id": "A24",
+      "symbol": "513030",
+      "name": "德国ETF",
+      "pool": "etf",
+      "ordinal": 24,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "CNY",
+      "price_unit": "CNY/unit",
+      "timezone": "Asia/Shanghai",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "eastmoney_d1",
+        "tencent_d1",
+        "sina_d1"
+      ],
+      "asset_class": "ETF",
+      "category": "cross_border",
+      "exchange": "SSE",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "eastmoney": "1.513030",
+        "yahoo": "513030.SS"
+      },
+      "formal_name": null,
+      "listed_status": "UNKNOWN",
+      "tracking_index": "UNKNOWN",
+      "trade_rule": "UNKNOWN",
+      "price_limit": "UNKNOWN",
+      "lot": null,
+      "special_fields": [
+        "front_adjusted_structure",
+        "unadjusted_execution",
+        "point_in_time_adjustment_factor",
+        "20d_turnover_cny",
+        "settlement",
+        "price_limit",
+        "suspension_state",
+        "tick_size",
+        "lot",
+        "direction",
+        "same_time_nav",
+        "estimated_premium",
+        "foreign_calendar",
+        "fx_conversion",
+        "subscription_redemption",
+        "abnormal_premium_notice"
+      ]
+    },
+    {
+      "instrument_id": "R01",
+      "symbol": "DAX",
+      "name": "德国DAX指数",
+      "pool": "reserve",
+      "ordinal": 1,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "index_points",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "index_provider",
+        "yahoo_chart"
+      ],
+      "asset_class": "INDEX",
+      "category": "reserve_index",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "yahoo": "^GDAXI"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "R02",
+      "symbol": "FTSE100",
+      "name": "英国富时100指数",
+      "pool": "reserve",
+      "ordinal": 2,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "index_points",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "index_provider",
+        "yahoo_chart"
+      ],
+      "asset_class": "INDEX",
+      "category": "reserve_index",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "yahoo": "^FTSE"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "R03",
+      "symbol": "CAC40",
+      "name": "法国CAC40指数",
+      "pool": "reserve",
+      "ordinal": 3,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "index_points",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "index_provider",
+        "yahoo_chart"
+      ],
+      "asset_class": "INDEX",
+      "category": "reserve_index",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "yahoo": "^FCHI"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "R04",
+      "symbol": "Nikkei225",
+      "name": "日经225指数",
+      "pool": "reserve",
+      "ordinal": 4,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "index_points",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "index_provider",
+        "yahoo_chart"
+      ],
+      "asset_class": "INDEX",
+      "category": "reserve_index",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "yahoo": "^N225"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "R05",
+      "symbol": "HSI",
+      "name": "恒生指数",
+      "pool": "reserve",
+      "ordinal": 5,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": null,
+      "price_unit": "index_points",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "STRUCTURE_ONLY",
+      "execution_tools": [],
+      "source_candidates": [
+        "index_provider",
+        "yahoo_chart"
+      ],
+      "asset_class": "INDEX",
+      "category": "reserve_index",
+      "required_execution": [
+        "D1"
+      ],
+      "provider_symbols": {
+        "yahoo": "^HSI"
+      },
+      "special_fields": [
+        "actual_tradable_tool_required"
+      ]
+    },
+    {
+      "instrument_id": "R06",
+      "symbol": "Brent",
+      "name": "布伦特原油",
+      "pool": "reserve",
+      "ordinal": 6,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/barrel",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "ice_brent",
+        "same_contract_provider"
+      ],
+      "asset_class": "FUTURE",
+      "category": "reserve_commodity",
+      "required_execution": [
+        "D1"
+      ],
+      "exchange": "ICE",
+      "special_fields": [
+        "exchange",
+        "contract_month",
+        "quote_unit",
+        "multiplier",
+        "roll_date",
+        "settlement_or_close",
+        "continuous_adjustment",
+        "actual_contract_mapping"
+      ]
+    },
+    {
+      "instrument_id": "R07",
+      "symbol": "COMEX Copper",
+      "name": "COMEX铜",
+      "pool": "reserve",
+      "ordinal": 7,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/lb",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "cme_contract",
+        "same_contract_provider"
+      ],
+      "asset_class": "FUTURE",
+      "category": "reserve_commodity",
+      "required_execution": [
+        "D1"
+      ],
+      "exchange": "COMEX",
+      "special_fields": [
+        "exchange",
+        "contract_month",
+        "quote_unit",
+        "multiplier",
+        "roll_date",
+        "settlement_or_close",
+        "continuous_adjustment",
+        "actual_contract_mapping"
+      ]
+    },
+    {
+      "instrument_id": "R08",
+      "symbol": "Natural Gas",
+      "name": "美国天然气",
+      "pool": "reserve",
+      "ordinal": 8,
+      "identity_status": "CONFIGURED_NOT_PROVIDER_VERIFIED",
+      "required_structure": [
+        "MN",
+        "W1",
+        "D1"
+      ],
+      "currency": "USD",
+      "price_unit": "USD/MMBtu",
+      "timezone": "UNKNOWN",
+      "tick_size": null,
+      "allowed_direction": "UNKNOWN",
+      "execution_tools": [],
+      "source_candidates": [
+        "cme_contract",
+        "same_contract_provider"
+      ],
+      "asset_class": "FUTURE",
+      "category": "reserve_commodity",
+      "required_execution": [
+        "D1"
+      ],
+      "exchange": "NYMEX",
+      "special_fields": [
+        "exchange",
+        "contract_month",
+        "quote_unit",
+        "multiplier",
+        "roll_date",
+        "settlement_or_close",
+        "continuous_adjustment",
+        "actual_contract_mapping"
+      ]
+    }
+  ]
+}

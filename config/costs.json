@@ -1,0 +1,18 @@
+{
+  "version": "v4.2-V-research-costs-1",
+  "status": "RESEARCH_ASSUMPTION_NOT_MEASURED",
+  "description": "Round-trip price-unit costs per unit, or fraction of entry price; excludes unverified financing, actual bid/ask, minimum commissions and market-impact costs. See specification chapter 14.",
+  "scenarios": {"C0": 0.0, "C1": 1.0, "C2": 1.5, "C3": 2.0, "C4": 3.0},
+  "instruments": {
+    "EUR/USD": {"mode": "absolute", "value": 0.0002, "asset_class": "fx"},
+    "GBP/USD": {"mode": "absolute", "value": 0.0002, "asset_class": "fx"},
+    "USD/JPY": {"mode": "absolute", "value": 0.02, "asset_class": "fx"},
+    "AUD/USD": {"mode": "absolute", "value": 0.0002, "asset_class": "fx"},
+    "EUR/GBP": {"mode": "absolute", "value": 0.0004, "asset_class": "fx"},
+    "XAU/USD": {"mode": "percentage", "value": 0.0005, "asset_class": "spot_gold"},
+    "510300": {"mode": "percentage", "value": 0.001, "asset_class": "etf"},
+    "159915": {"mode": "percentage", "value": 0.001, "asset_class": "etf"},
+    "512480": {"mode": "percentage", "value": 0.001, "asset_class": "etf"},
+    "513100": {"mode": "percentage", "value": 0.001, "asset_class": "etf"}
+  }
+}

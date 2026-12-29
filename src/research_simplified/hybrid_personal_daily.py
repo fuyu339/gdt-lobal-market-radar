@@ -1,0 +1,140 @@
+"""Ordinary private daily candidate. No remote activation or public publication."""
+from contextlib import contextmanager,closing
+from datetime import datetime,timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+import argparse,fcntl,json,os,sqlite3,stat,uuid
+from . import hybrid_simple_backup as backup
+from . import hybrid_personal_core as core
+from . import hybrid_phase_segmented_archive_v2 as segments
+from src.collectors import hybrid_personal_collector as collector
+from src.collectors.hybrid_twelve_current import _cloud_secret
+UTC=timezone.utc
+ADELAIDE=ZoneInfo('Australia/Adelaide')
+DATA='current-product.sqlite'
+EXTRA=('personal-quota.sqlite','daily-runs.sqlite')
+ASSETS=('G18','G19')
+
+def schedule_eligible(now,schedule):
+    """Select exactly one of the summer/winter UTC schedules; delayed runs allowed."""
+    if now.tzinfo is None:raise ValueError('CLOCK_REQUIRED')
+    local=now.astimezone(ADELAIDE)
+    start=local.replace(hour=8,minute=0,second=0,microsecond=0).astimezone(UTC)
+    return schedule==f'{start.minute} {start.hour} * * *'
+# Adelaide offsets have a half-hour component. Nominal 08:00 local is 21:30/22:30 UTC.
+def _stamp(now):return now.astimezone(ADELAIDE).date().isoformat()
+
+@contextmanager
+def daily_lock(state):
+    fd=os.open(state/'daily.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        s=os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o600 or s.st_nlink!=1:
+            raise ValueError('DAILY_LOCK_MODE')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:os.close(fd)
+
+def _day_db(data):
+    p=data/EXTRA[-1]
+    if not p.exists():os.close(os.open(p,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600))
+    backup.source(p)
+    db=sqlite3.connect(p,timeout=5)
+    db.execute('PRAGMA synchronous=FULL')
+    db.execute('CREATE TABLE IF NOT EXISTS runs(day TEXT PRIMARY KEY,status TEXT NOT NULL)')
+    db.commit()
+    return db
+
+def _set(data,day,status):
+    with closing(_day_db(data)) as db:
+        with db:db.execute('INSERT INTO runs VALUES(?,?) ON CONFLICT(day) DO UPDATE SET status=excluded.status',(day,status))
+
+def _get(data,day):
+    with closing(_day_db(data)) as db:
+        row=db.execute('SELECT status FROM runs WHERE day=?',(day,)).fetchone()
+        return None if row is None else row[0]
+
+def archive_for_backup(output,report):
+    """Preserve original receipt and exact V2 logical file reconstruction in backup."""
+    destination=output.with_name(output.name+'-v2')
+    pin=report['private_report_receipt_sha256']
+    result=segments.archive(output,destination,source_receipt_sha256=pin,synthetic=False)
+    verified=segments.verified_files(destination,manifest_sha256=result['manifest_sha256'],source_receipt_sha256=pin,synthetic=False)
+    files=[x['path'] for x in verified]
+    external=output.with_name(output.name+'-v2-pin.json')
+    backup.write(external,backup.canonical({'schema':'GDT_PERSONAL_DAILY_V2_BACKUP_PIN','manifest_sha256':result['manifest_sha256'],'source_receipt_sha256':pin,'segment_count':result['segment_count']}))
+    return files+[external]
+
+def restore_v2_from_snapshot(snapshot,destination):
+    """After Mac/host local backup pull: materialize bounded files in private directory."""
+    snapshot=backup.private(Path(snapshot));destination=Path(destination)
+    if destination.exists() or destination.parent.resolve()!=destination.parent:raise ValueError('V2_RESTORE_DESTINATION')
+    pins=list(snapshot.glob('*-v2-pin.json'))
+    if len(pins)!=1:raise ValueError('V2_RESTORE_PIN_COUNT')
+    pin=json.loads(backup.source(pins[0]).read_bytes())
+    if pin.get('schema')!='GDT_PERSONAL_DAILY_V2_BACKUP_PIN' or type(pin.get('segment_count')) is not int or not 1<=pin['segment_count']<=512:raise ValueError('V2_RESTORE_PIN')
+    destination.mkdir(mode=0o700)
+    for name in ('manifest.json',*(f'{i:04d}.seg' for i in range(pin['segment_count']))):
+        part=backup.source(snapshot/name)
+        if part.stat().st_size>segments.SEGMENT:raise ValueError('V2_RESTORE_PHYSICAL_LIMIT')
+        raw=part.read_bytes()
+        if len(raw)>segments.SEGMENT:raise ValueError('V2_RESTORE_PHYSICAL_LIMIT')
+        backup.write(destination/name,raw)
+    return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
+
+def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS):
+    """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
+
+    Only GitHub's single production concurrency group may call cloud mode.
+    Local daily lock covers this sequence; shared production.lock covers DB mutations.
+    """
+    now=now or datetime.now(UTC)
+    state=backup.private(Path(state));data=backup.private(state/'data');reports=backup.private(state/'reports')
+    day=_stamp(now)
+    result={'status':'NOT_RUN','day':day,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','capture':None,'report':None,'backup':None}
+    with daily_lock(state):
+        h=backup.hydrate(state,store,DATA,extra_databases=EXTRA)
+        result['hydrate']=h['status']
+        if h['status']=='NO_BACKUP_NEW_DATABASE' and not allow_new:raise ValueError('INITIAL_STATE_REQUIRES_EXPLICIT_SEED')
+        if h['status']=='CLOUD_HYDRATE_OK' and _get(data,day)=='READY_WITH_REPORT':
+            result['status']='ALREADY_COMPLETE_CLOUD_BACKUP';return result
+        # Do not mark complete before existing persisted data has been recovered.
+        outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock')
+        result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity')}
+        if not (data/DATA).exists() or not (data/EXTRA[0]).exists():
+            raise ValueError('CAPTURE_STATE_MISSING')
+        # Status DB is also backed up. A report failure must not discard completed capture/debits.
+        output=reports/(day+'-'+uuid.uuid4().hex)
+        report_files=[]
+        try:
+            d=scan(data,assets,output)
+            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256')}
+            ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
+            if ready:report_files=archive_report(output,d)
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
+            ready=False
+        with backup.locked(state):
+            _set(data,day,'READY_WITH_REPORT' if ready else 'PARTIAL_DATA_ONLY')
+            try:
+                result['backup']=backup.publish_locked(state,store,DATA,report_files,extra_databases=EXTRA)
+            except BaseException:
+                _set(data,day,'BACKUP_FAILED')
+                raise
+        result['status']='PRIVATE_DAILY_COMPLETE' if ready else 'PRIVATE_DATA_SAVED_REPORT_NOT_RUN'
+        return result
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
+    p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true')
+    a=p.parse_args(argv)
+    try:
+        if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
+            print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED'}));return 0
+        store=backup.DriveStore(a.credentials)
+        r=run(a.state,store,_cloud_secret,allow_new=a.allow_new)
+        print(json.dumps(r,sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP') else 3
+    except Exception as e:
+        code=e.args[0] if type(e)is ValueError and len(e.args)==1 and isinstance(e.args[0],str) and e.args[0].replace('_','').isalnum() else 'PRIVATE_DAILY_BLOCKED'
+        print(json.dumps({'status':'BLOCKED','reason':code,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 3
+if __name__=='__main__':raise SystemExit(main())

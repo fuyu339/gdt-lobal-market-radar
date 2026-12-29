@@ -1,0 +1,46 @@
+{
+  "version": "2026-12-22-r2-source-rights",
+  "research_start": "2016-01-01",
+  "download_start": "2015-01-01",
+  "minimum_years": 5,
+  "minimum_warmup_daily_bars": 250,
+  "coverage_target": 0.995,
+  "sources": {
+    "dukascopy_bid_d1": {
+      "role": "blocked-permission",
+      "url": "https://datafeed.dukascopy.com/datafeed/{symbol}/{year}/BID_candles_day_1.bi5",
+      "official_export": "https://www.dukascopy.com/swiss/english/marketwatch/historical/",
+      "quoting": "BID; provider's documented legacy UTC D1 aggregation; binary file offsets/order/scale and exact series cutoff still need real-data cross-validation; NY17 not established.",
+      "format": "LZMA legacy day candles; binary decoder inferred and tested",
+      "private_research": "manual export advertised for personal backtesting; automated legacy access and database rights not established",
+      "public_redistribution": "NOT_APPROVED",
+      "formal_gate": "BLOCKED_PERMISSION",
+      "legacy_daily_utc_doc": "https://www.dukascopy.com/swiss/english/about/faq/",
+      "terms": "https://www.dukascopy.com/swiss/english/legal-pages/terms-of-use/",
+      "automated_access_allowed": false,
+      "archive_allowed": false
+    },
+    "eastmoney_d1": {
+      "role": "candidate-primary",
+      "url": "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+      "terms": "https://about.eastmoney.com/home/legal",
+      "quote": "fqt=0 unadjusted; adjustment factors/corporate actions unverified",
+      "private_research": "copying restricted by legal statement; endpoint smoke test only; no archival until permission clarified",
+      "public_redistribution": "NOT_APPROVED",
+      "formal_gate": "BLOCKED_LICENSE"
+    },
+    "yahoo_chart_d1": {
+      "role": "candidate-secondary",
+      "url": "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+      "quote": "provider cutoff and ETF split-adjustment convention unverified",
+      "private_research": "endpoint smoke test only; terms and adjustment verification required",
+      "public_redistribution": "NOT_APPROVED",
+      "formal_gate": "BLOCKED_LICENSE_AND_ADJUSTMENT"
+    },
+    "dukascopy_s3": {
+      "role": "not used",
+      "official_url": "https://wiki.dukascopy.com/en/development/data-export/",
+      "reason": "Requester Pays and AWS credentials required; unauthorized cost"
+    }
+  }
+}
