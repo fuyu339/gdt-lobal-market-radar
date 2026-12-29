@@ -86,9 +86,8 @@ def current_pa(cache,*,synthetic):
     rpart=_partial_R(f,points,atr)
     r_interval=_interval([rpart['R_structure'],rpart['R_slope'],None],[.4,.3,.3])
     price=float(f.close.iloc[-1])
-    from .hybrid_d01_event_diagnostic import synthetic_d01_at
-    try:d01=synthetic_d01_at(f,s,i) if synthetic else None
-    except (ValueError,TypeError,KeyError,ArithmeticError,AttributeError):d01=None
+    # D01 synthetic research remains outside this public production projection.
+    d01=None
 
     latest_by={};quality_by={}
     for p in latest:
