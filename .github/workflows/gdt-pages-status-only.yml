@@ -1,41 +1,164 @@
-# BUILD_ONLY candidate; deployment intentionally impossible in this revision.
-name: Review no-market public status artifact only
+# Initial static status publication candidate. No market inputs or automatic schedule.
+name: Review initial publication of verified no-market status
 on:
   workflow_dispatch:
     inputs:
       initial_status_only:
         required: true
         type: choice
-        default: BUILD_ONLY
-        options: ['BUILD_ONLY']
+        default: INITIAL_STATUS_ONLY
+        options: ['INITIAL_STATUS_ONLY']
 permissions: {}
 concurrency:
   group: pages
   cancel-in-progress: false
 jobs:
   artifact:
-    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.event_name == 'workflow_dispatch' && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == '1' && github.ref == 'refs/heads/main' && vars.GDT_ENABLE_STATUS_ARTIFACT == 'true' && vars.GDT_REVIEWED_STATUS_COMMIT == github.sha && inputs.initial_status_only == 'BUILD_ONLY'
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.event_name == 'workflow_dispatch' && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == '1' && github.ref == 'refs/heads/main' && vars.GDT_ENABLE_STATUS_ARTIFACT == 'true' && vars.GDT_ENABLE_INITIAL_STATUS_ONLY == 'true' && vars.GDT_REVIEWED_STATUS_COMMIT == github.sha && inputs.initial_status_only == 'INITIAL_STATUS_ONLY'
     permissions:
-      contents: read
+      actions: read
+      pages: read
+      deployments: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build and independently recheck isolated status-only artifact
+      - name: Refuse unconfigured Pages or existing public deployment history
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
         run: |
-          python -B -m src.production.publication.pages_status_candidate build --output "$RUNNER_TEMP/gdt-public-status-only"
-          python -B -m src.production.publication.pages_status_candidate verify --output "$RUNNER_TEMP/gdt-public-status-only"
-      - uses: actions/upload-pages-artifact@v3
+          set -euo pipefail
+          umask 077
+          repo=fuyu339/gdt-lobal-market-radar
+          gh api "repos/$repo/pages" > "$RUNNER_TEMP/gdt-pages-config.json"
+          gh api "repos/$repo/deployments?environment=github-pages&per_page=1" > "$RUNNER_TEMP/gdt-pages-history.json"
+          python3 -B - "$RUNNER_TEMP/gdt-pages-config.json" "$RUNNER_TEMP/gdt-pages-history.json" <<'PY'
+          import json, pathlib, sys
+          config, history = (json.loads(pathlib.Path(p).read_bytes()) for p in sys.argv[1:])
+          if (config.get('build_type') != 'workflow'
+              or config.get('html_url') != 'https://fuyu339.github.io/gdt-lobal-market-radar/'
+              or history != []):
+              raise SystemExit('INITIAL_PUBLIC_DEPLOYMENT_HISTORY_OR_CONFIG_BLOCKED')
+          print('EMPTY_HISTORY_AND_WORKFLOW_SOURCE_GUARD_ONLY')
+          PY
+      # Read only the already independently accepted BUILD_ONLY artifact.
+      # No source checkout, no rebuilding static files, no private data inputs.
+      - name: Pin accepted BUILD_ONLY artifact and run metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/gdt-accepted"
+          repo=fuyu339/gdt-lobal-market-radar
+          gh api "repos/$repo/actions/runs/52423190830" > "$RUNNER_TEMP/gdt-accepted/run.json"
+          gh api "repos/$repo/actions/artifacts/18103247349" > "$RUNNER_TEMP/gdt-accepted/artifact.json"
+          gh api "repos/$repo/actions/jobs/162164068630" > "$RUNNER_TEMP/gdt-accepted/upload-job.json"
+          gh api "repos/$repo/actions/jobs/162164172230" > "$RUNNER_TEMP/gdt-accepted/deploy-job.json"
+          gh api "repos/$repo/actions/artifacts/18103247349/zip" > "$RUNNER_TEMP/gdt-accepted/original.zip"
+      - name: Verify accepted metadata, exact archive and fixed status bytes without extracting files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - "$RUNNER_TEMP/gdt-accepted" "$RUNNER_TEMP/gdt-reuse" <<'PY'
+          import hashlib, io, json, pathlib, sys, tarfile, zipfile
+          root, output = map(pathlib.Path, sys.argv[1:])
+          def need(ok):
+              if not ok:
+                  raise SystemExit('ACCEPTED_STATUS_ARTIFACT_SCOPE_BLOCKED')
+          def load(name):
+              p = root / name
+              need(p.is_file() and not p.is_symlink() and 0 < p.stat().st_size <= 1024 * 1024)
+              return json.loads(p.read_bytes())
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+          old_head = '79d85bbbe0be80414e906808f8a59facdeef2a86'
+          rid = 52423190830
+          run, artifact, upload, deploy = map(load, ('run.json', 'artifact.json', 'upload-job.json', 'deploy-job.json'))
+          need(run['id'] == rid and run['head_sha'] == old_head and run['head_branch'] == 'main'
+               and run['run_attempt'] == 1 and run['event'] == 'workflow_dispatch'
+               and run['status'] == 'completed' and run['conclusion'] == 'success'
+               and run['actor']['login'] == run['triggering_actor']['login'] == 'fuyu339'
+               and run['path'] == '.github/workflows/gdt-pages-status-only.yml'
+               and run['repository']['full_name'] == 'fuyu339/gdt-lobal-market-radar')
+          for job, jid, name, conclusion in ((upload, 162164068630, 'artifact', 'success'), (deploy, 162164172230, 'deploy', 'skipped')):
+              need(job['id'] == jid and job['run_id'] == rid and job['head_sha'] == old_head
+                   and job['run_attempt'] == 1 and job['name'] == name and job['status'] == 'completed'
+                   and job['conclusion'] == conclusion)
+          prior = artifact['workflow_run']
+          need(artifact['id'] == 18103247349 and artifact['name'] == 'github-pages'
+               and artifact['expired'] is False and artifact['size_in_bytes'] == 826
+               and prior['id'] == rid and prior['head_sha'] == old_head and prior['head_branch'] == 'main')
+          path = root / 'original.zip'
+          need(path.is_file() and not path.is_symlink() and path.stat().st_size == 826)
+          raw = path.read_bytes()
+          need(sha(raw) == '9ab24ebd1b01ab4abaefc70cebdaf0025d0d3c0e28bcb6718c7f76190c06b433')
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              members = z.infolist()
+              need(len(members) == 1 and members[0].filename == 'artifact.tar'
+                   and 0 < members[0].file_size <= 1024 * 1024 and not members[0].flag_bits & 1)
+              archive = z.read(members[0])
+          need(sha(archive) == '38badf51b87c90d92ad1a91df5d1ddc9859afa3059963c837d988de41627ddd5')
+          expected = {'index.html': (412, 'f77bd0c325c3ae0225dd846e396397b82c3259a5d93220e12247f63e137f0a21'),
+                      'status.json': (293, 'ced2774c58da3baec3ba7b04c843c8033a8bae715124062ac1fab1abc71169d9')}
+          seen, root_seen = set(), False
+          with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as tar:
+              for member in tar:
+                  if member.isdir() and member.name in ('.', './') and not root_seen:
+                      root_seen = True
+                      continue
+                  name = member.name[2:] if member.name.startswith('./') else member.name
+                  need(name in expected and name not in seen and member.isreg() and not member.issparse())
+                  size, digest = expected[name]
+                  need(member.size == size)
+                  handle = tar.extractfile(member)
+                  need(handle is not None and sha(handle.read(size + 1)) == digest)
+                  seen.add(name)
+              tail = archive[tar.offset:]
+              need(len(tail) >= 1024 and not any(tail))
+          need(seen == set(expected))
+          # Preserve the exact accepted TAR bytes; never render new content.
+          output.mkdir(mode=0o700)
+          with (output / 'artifact.tar').open('xb') as f:
+              f.write(archive)
+          need(sha((output / 'artifact.tar').read_bytes()) ==
+               '38badf51b87c90d92ad1a91df5d1ddc9859afa3059963c837d988de41627ddd5')
+          print('EXACT_PRIOR_STATUS_TAR_REUSED_NO_MARKET_DATA')
+          PY
+      - uses: actions/upload-artifact@v4
         with:
-          path: ${{ runner.temp }}/gdt-public-status-only
+          name: github-pages
+          path: ${{ runner.temp }}/gdt-reuse/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   deploy:
     needs: artifact
-    if: ${{ false }}
-    permissions: {}
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.event_name == 'workflow_dispatch' && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == '1' && github.ref == 'refs/heads/main' && vars.GDT_ENABLE_STATUS_ARTIFACT == 'true' && vars.GDT_ENABLE_INITIAL_STATUS_ONLY == 'true' && vars.GDT_REVIEWED_STATUS_COMMIT == github.sha && inputs.initial_status_only == 'INITIAL_STATUS_ONLY'
+    permissions:
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - run: exit 3
+      # The owner must separately verify the real environment protection and
+      # single publication authority before approving this job. The preflight
+      # already required empty history before environment deployment creation.
+      # A current deployment record may be created for this job by GitHub itself.
+      # HTTP 404 alone is not proof of an empty deployment history.
+      - name: Refuse initial publication over existing or unknown public status
+        shell: bash
+        run: |
+          for url in 'https://fuyu339.github.io/gdt-lobal-market-radar/' 'https://fuyu339.github.io/gdt-lobal-market-radar/status.json'; do
+            if ! code="$(curl --silent --show-error --max-time 10 --proto '=https' --max-redirs 0 --header 'Cache-Control: no-cache' --output /dev/null --write-out '%{http_code}' -- "$url" 2>/dev/null)" || [ "$code" != 404 ]; then
+              printf '%s\n' 'INITIAL_PUBLIC_STATE_BLOCKED_OR_UNKNOWN'
+              exit 3
+            fi
+          done
+          printf '%s\n' 'INITIAL_EMPTY_HTTP_GUARD_ONLY'
+      - id: deployment
+        uses: actions/deploy-pages@v4
