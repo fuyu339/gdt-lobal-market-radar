@@ -16,7 +16,8 @@ import pandas as pd
 from src.production.integration.formal_v2_transport import PreparedRequest,load_actual_evidence
 from src.production.integration.formal_v2_clock import V2SnapshotClockEvidence,V2VerifiedSnapshot,verify_actual_clock
 from src.production.integration.historical_inventory import CandidateSlot,VerifiedCalendar,_digest
-from src.production.integration.pa_adapter import HistoricalPAEvidence,historical_prefix_digests,_utc
+from src.production.integration.pa_adapter import HistoricalPAEvidence,historical_prefix_digests,_utc,evaluate_pa_adapter
+from src.production.integration.pa_parent_observations import parent_observations
 from src.production.integration.pa_historical_lifecycle import PAClosedStep,birth_pa_paths,replay_pa_closes
 from src.production.integration.pa_e1_lifecycle import PAE1Decision,replay_pa_e1
 from src.production.structure.formal_obstacle_v2 import _rows,digest,PERIODS,METHODS
@@ -141,13 +142,18 @@ def recompute_pa_v2_inventory_component(frames,asset,slot,component,*,cutoff,rul
                 return _out('V2_PA_COMPONENT_CURRENT_SOURCE_NOT_EXACT')
             h=_paired(p,slot,c);known=_utc(h.signal_clock.decision_at)
             b=birth_pa_paths(frames,p.asset,slot,p.context,h,known_at=known)
+            if b.get('status')=='TECHNICAL_NEGATIVE_SLOT_RECOMPUTED' and b.get('lane')=='ACTUAL_REVIEW_ONLY':
+                out=_out('V2_PA_ORIGINAL_TECHNICAL_SIGNAL_FALSE',slot_id=slot.slot_id,
+                    signal_state='FALSE',birth_bridge_sha256=b['bridge_sha256'],technical_paths={},canonical_pa_signal_event_id=None)
+                out['status']='V2_PA_TECHNICAL_NEGATIVE_SLOT_RECOMPUTED';out['component_sha256']=_digest(out)
+                return out
             if b.get('status')!='PARTIAL_TECHNICAL_PATH_BIRTHS' and not isinstance(b.get('pending_e1'),dict):
                 return _out('V2_PA_COMPONENT_TECHNICAL_BIRTH_UNPROVED',birth_reason=b.get('reason'),signal_state=b.get('signal_state'))
             paths={e['frozen']['path_id']:e for e in b['births']}
             mapped=set(paths)|({'E1'} if isinstance(b.get('pending_e1'),dict) else set())
             if set(component.path_packets)-mapped:
                 return _out('V2_PA_COMPONENT_UNMAPPED_PATH_PACKET_FORBIDDEN')
-            results={}
+            results={};replays={}
             for path in sorted(mapped):
                 e=paths.get(path)
                 packets=component.path_packets.get(path,())
@@ -189,6 +195,7 @@ def recompute_pa_v2_inventory_component(frames,asset,slot,component,*,cutoff,rul
                         steps.append(PAClosedStep(q.frames,item.calendar,at,q.context,q.quote_archive,q.timed_cost))
                 if path=='E1':
                     replay=replay_pa_e1(frames,p.asset,slot,p.context,h,tuple(steps),known_at=known)
+                    replays[path]=replay
                     state=replay.get('technical_state');obs=replay.get('observations') or []
                     last=_utc(obs[-1]['last_complete_bar']) if obs else None
                     results[path]={'status':replay.get('status'),'reason':replay.get('reason'),
@@ -198,15 +205,24 @@ def recompute_pa_v2_inventory_component(frames,asset,slot,component,*,cutoff,rul
                         'bridge_sha256':replay.get('component_sha256')}
                 else:
                     replay=replay_pa_closes(frames,p.asset,slot,p.context,h,tuple(steps),path_id=path,known_at=known)
+                    replays[path]=replay
                     ev=replay.get('event') or {};state=ev.get('status');last=_utc(ev.get('last_bar_time'))
                     results[path]={'status':replay.get('status'),'reason':replay.get('reason'),
                         'event_id':e['event_id'],'technical_state':state,'last_bar_time':None if last is None else last.isoformat(),
                         'terminal_or_latest_close_observed':state in TERMINAL or (state not in (None,'UNKNOWN','PATH_UNKNOWN') and last==end),
                         'bridge_sha256':replay.get('bridge_sha256')}
+            # No new PA+ or OCO event. Original adapter supplies the current
+            # label only when independent original causal sibling/path
+            # observations support it. Missing packet/clock remains UNKNOWN.
+            from dataclasses import replace
+            current=replace(p.context,atr20_before=None,atr20_verified=None,midpoint_structure_proven=None)
+            label_adapter=evaluate_pa_adapter(p.frames,p.asset,slot.snapshot_id,slot.signal_idx,slot.direction,current,h,
+                as_of=p.as_of,pattern_name=slot.rule,market_as_of=end,quote_archive=p.quote_archive,timed_cost=p.timed_cost) if replays else {}
+            labels=parent_observations(b,replays,label_adapter,p.frames[slot.timeframe],slot)
             out=_out('V2_PA_COMPONENT_PARTIAL_NOT_FORMAL_INVENTORY',slot_id=slot.slot_id,
                 canonical_pa_signal_event_id=b['canonical_pa_signal_event_id'],birth_bridge_sha256=b['bridge_sha256'],
                 original_review_sha256=[h.prior_clock.independently_registered_review_sha256,h.signal_clock.independently_registered_review_sha256],
-                obstacle_count=len(h.obstacles),technical_paths=results,unmapped_paths=b['unmapped_paths'],PA_plus=b['PA_plus'])
+                obstacle_count=len(h.obstacles),technical_paths=results,unmapped_paths=b['unmapped_paths'],PA_plus=labels['PA_plus'],parent_observations=labels)
             out['status']='PARTIAL_V2_PA_COMPONENT_RECOMPUTED';out['component_sha256']=_digest(out)
             return out
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:

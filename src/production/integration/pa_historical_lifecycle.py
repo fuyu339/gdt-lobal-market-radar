@@ -117,7 +117,16 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
         if errors:return _safe('PA_ORIGINAL_CAUSAL_VERIFIER_REJECTED',reasons=errors)
         r=evaluate_pa(f,slot.direction,slot.signal_idx,h.zone,h.obstacles,c,cutoff_idx=slot.signal_idx,pattern_name=slot.rule)
         if r.PA_Signal!=TRUE:
-            return _safe('PA_SIGNAL_INSUFFICIENT' if r.PA_Signal==FALSE else 'PA_SIGNAL_UNPROVED',signal_state=r.PA_Signal)
+            if r.PA_Signal==FALSE:
+                # The original typed dual-clock/source/role verification
+                # completed above. A proven technology negative is not
+                # missing input, and creates no canonical event or path.
+                return _seal({**_safe('PA_SIGNAL_INSUFFICIENT',signal_state=FALSE),
+                    'status':'TECHNICAL_NEGATIVE_SLOT_RECOMPUTED',
+                    'lane':'SYNTHETIC_ONLY' if synthetic_fixture else 'ACTUAL_REVIEW_ONLY',
+                    'slot_id':slot.slot_id,'births':[],'canonical_pa_signal_event_id':None,
+                    'original_signal_result_sha256':_hash(r.to_dict())})
+            return _safe('PA_SIGNAL_UNPROVED',signal_state=r.PA_Signal)
         rd=r.to_dict();events=[];unmapped={};pending_e1=None
         # Preserve the original §30.2 strategy-level canonical identity.
         # Path-specific observations below remain children, not independent
