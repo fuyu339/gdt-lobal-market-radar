@@ -275,7 +275,7 @@ def mac_backup_or_assist(state,store,database,extra_databases,*,no_active_job,di
         pass
     failed=normal_failed()
     b.need(type(failed)is bool,'CLOUD_JOB_STATUS_UNKNOWN')
-    suspicious=backup is None or (backup['status']=='ALREADY_BACKED_UP_TODAY' and metadata_damage(store,database,[database,*extra_databases]))
+    suspicious=backup is None or (backup['status'] in ('ALREADY_BACKED_UP_TODAY','MAC_BACKUP_AWAITING_CURRENT_REPORT') and metadata_damage(store,database,[database,*extra_databases]))
     if not suspicious and not failed:return backup
     # Normal job status by itself is never proof of corrupted cloud DB.
     observed,_=inspect(store,database,[database,*extra_databases],state)

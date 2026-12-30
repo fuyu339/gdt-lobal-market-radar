@@ -247,20 +247,41 @@ def _local_snapshot_matches(root,hashes,databases):
             raise
     return True
 
+def _personal_report_ready(root,marker,day_label):
+    # The Mac check date is not the cloud report's logical date. A login
+    # before 08:00 can back up yesterday's generation. A valid partial
+    # snapshot also cannot suppress the later completed report.
+    summaries=[k for k in marker['hashes'] if k.endswith('.run-summary.json')]
+    if len(summaries)!=1:return False
+    report=json.loads(source(root/summaries[0]).read_bytes())
+    return (report.get('day')==day_label and report.get('status')=='PRIVATE_REPORT_READY'
+            and report.get('M5')=='LOCKED' and report.get('publication')=='BLOCKED_PRIVATE_ONLY')
+
 def pull(state,store,database):
     """Mac daily backup; repair proven local damage only from verified cloud bytes."""
     need(DBNAME.fullmatch(database),'DB_NAME')
     with locked(state):
-        backup=private(state/'backups'); marker=backup/('day-'+day()+'-'+database+'.json')
-        damaged_marker=False
+        backup=private(state/'backups'); day_label=day(); marker=backup/('day-'+day_label+'-'+database+'.json')
+        damaged_marker=False; prior=None
         if marker.exists():
             m=json.loads(source(marker).read_bytes())
             need(type(m.get('directory')) is str and m['directory'].startswith('snapshot-') and STAMP.fullmatch(m['directory'][9:]),'LOCAL_BACKUP_MARKER')
             if _local_snapshot_matches(backup/m['directory'],m['hashes'],m['databases']):
-                return {'status':'ALREADY_BACKED_UP_TODAY'}
-            damaged_marker=True
+                if database!='current-product.sqlite' or _personal_report_ready(backup/m['directory'],m,day_label):
+                    return {'status':'ALREADY_BACKED_UP_TODAY'}
+                need(type(m.get('manifest')) is str and m['manifest'].startswith(PREFIX+'manifest-'+m['directory'][9:]+'-')
+                     and HEX.fullmatch(m['manifest'].rsplit('-',1)[-1]),'LOCAL_BACKUP_MARKER')
+                prior=m
+            else:
+                damaged_marker=True
         entry=latest(store,database);need(entry is not None,'NO_CLOUD_BACKUP')
         name,m=entry
+        if prior is not None:
+            if name==prior['manifest']:
+                return {'status':'MAC_BACKUP_AWAITING_CURRENT_REPORT'}
+            # A temporarily stale remote listing is not loss or permission to
+            # point the local day marker at an older generation.
+            need(m['created']>prior['directory'][9:],'CLOUD_GENERATION_REGRESSED_OR_CONFLICT')
         hashes={k:v['sha256'] for k,v in m['files'].items()}
         with tempfile.TemporaryDirectory(prefix='.download-',dir=backup) as tmp:
             root=Path(tmp)
@@ -290,7 +311,23 @@ def pull(state,store,database):
                 fsync_dir(preserved);fsync_dir(quarantine);fsync_dir(backup)
             if not target.exists():
                 os.rename(root,target);fsync_dir(backup)
-            write(marker,canonical({'directory':target.name,'sha256':m['files'][database]['sha256'],'hashes':hashes,'databases':m['databases'],'manifest':name}))
+            raw=canonical({'directory':target.name,'sha256':m['files'][database]['sha256'],'hashes':hashes,'databases':m['databases'],'manifest':name})
+            if prior is not None:
+                # Keep the original immutable daily generation and receipt.
+                # A process interruption before atomic marker replace still
+                # leaves the prior valid local receipt usable.
+                history=private(backup/'day-marker-history')
+                old=source(marker).read_bytes()
+                old_path=history/(marker.stem+'-'+sha(old)+'.json')
+                if not old_path.exists():write(old_path,old)
+                else:need(source(old_path).read_bytes()==old,'LOCAL_BACKUP_MARKER_HISTORY')
+                pending=backup/('.marker-'+uuid.uuid4().hex)
+                try:
+                    write(pending,raw)
+                    os.replace(pending,marker);fsync_dir(backup)
+                finally:
+                    if pending.exists():pending.unlink()
+            else:write(marker,raw)
         return {'status':'MAC_DAILY_BACKUP_OK','manifest':name}
 
 def hydrate_locked(state,store,database,extra_databases=()):
