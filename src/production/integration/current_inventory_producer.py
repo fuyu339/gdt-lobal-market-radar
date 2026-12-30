@@ -45,8 +45,12 @@ def _current_trust(root,assets):
     _need(type(x)is dict and set(x)=={'schema','assets'} and x['schema']==SCHEMA and type(x['assets'])is dict,'FORMAL_A_CURRENT_TRUST_SHAPE')
     out={}
     for a,row in x['assets'].items():
-        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and set(row) in ({'file','sha256'},{'file','sha256','pa_slots'},{'file','sha256','genesis'},{'file','sha256','pa_slots','genesis'})
+        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and {'file','sha256'}<=set(row)<={'file','sha256','pa_slots','genesis','calendar_file','calendar_sha256'}
+              and (('calendar_file' in row)==('calendar_sha256' in row))
               and row['file']==f'freshness-{a}.json' and NAME.fullmatch(row['file']) and SHA.fullmatch(row['sha256']),'FORMAL_A_CURRENT_TRUST_SCOPE')
+        if 'calendar_file' in row:
+            _need(type(row['calendar_file'])is str and re.fullmatch(r'calendar-[A-Za-z0-9_-]{1,72}\.json',row['calendar_file'])
+                  and type(row['calendar_sha256'])is str and SHA.fullmatch(row['calendar_sha256']),'FORMAL_SOURCE_NATIVE_CALENDAR_TRUST_SCOPE')
         if 'pa_slots' in row:
             _need(type(row['pa_slots'])is dict and all(SHA.fullmatch(k) for k in row['pa_slots']), 'FORMAL_A_PA_SLOT_INDEX_SHAPE')
         if 'genesis' in row:

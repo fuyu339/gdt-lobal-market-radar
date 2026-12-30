@@ -141,7 +141,7 @@ def load_current_attention_inputs(directory,*,assets,analysis_at,raw_state_db=No
             except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,OSError,ImportError,sqlite3.Error) as ex:bad[iid]=_reason(ex)
         yield tuple(inputs),bad
 
-def produce_private_current_attention(directory,*,assets,analysis_at,state_db=None):
+def produce_private_current_attention(directory,*,assets,analysis_at,state_db=None,source_receipts=None):
     """Independent private daily route. No actual A or B strategy dependency.
 
     Prospective raw role observations may be retained in the ordinary
@@ -149,7 +149,7 @@ def produce_private_current_attention(directory,*,assets,analysis_at,state_db=No
     verified actual source/role clock. No historical backfill or new authority.
     """
     with load_current_attention_inputs(directory,assets=assets,analysis_at=analysis_at,raw_state_db=state_db) as (inputs,bad):
-        result=compute_actual_attention_boards(inputs);observations=[]
+        result=compute_actual_attention_boards(inputs,source_receipts=source_receipts) if source_receipts is not None else compute_actual_attention_boards(inputs);observations=[]
         if state_db is not None:
             # Prospective raw versions must not be circularly contingent on
             # already having a fully verified historical raw role. The exact

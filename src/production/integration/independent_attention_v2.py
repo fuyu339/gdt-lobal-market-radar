@@ -122,7 +122,7 @@ def _actual_v2(inp,frames,asset,market,decision,periods):
     return {**_unknown('V2_ORIGINAL_REVIEWED_FUSED_T_AGE_AND_REACTION_TRANSPORT_MISSING'),
             'actual_source_verified':True,'status':'ACTUAL_PARTIAL_ATTENTION_COMPONENTS','period_scores':diagnostic}
 
-def compute_actual_attention(inp):
+def compute_actual_attention(inp,*,source_receipts=None):
     """Fresh actual market/clock independently; no quote, RR or strategy scan."""
     try:
         if type(inp)is not CurrentAttentionInput or type(inp.source)is not ActualAttentionRequest or type(inp.clock) not in (SnapshotClockEvidence,V2SnapshotClockEvidence):
@@ -131,6 +131,9 @@ def compute_actual_attention(inp):
         from src.production.structure.formal_replay import _availability_digests
         req=inp.source;market,decision=_utc(req.market_as_of),_utc(req.decision_at)
         fresh=verify_actual_current_freshness(req,inp.freshness,native_calendar=inp.native_calendar)
+        if source_receipts is not None:
+            from .current_source_report_freshness import _receipt
+            source_receipts.append(_receipt(req,inp.freshness,inp.native_calendar,fresh))
         if fresh.get('source_authority_verified') is not True or fresh.get('actual_latest_market_verified') is not True:
             return _unknown('ATTENTION_CURRENT_ACTUAL_FRESHNESS_UNVERIFIED')
         frames,source,_=_approved_current_source(req,market,decision,lambda *a,**k:None,native_calendar=inp.native_calendar)
@@ -150,13 +153,13 @@ def compute_actual_attention(inp):
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,StopIteration,OSError,sqlite3.Error,ImportError):
         return _unknown('ATTENTION_ACTUAL_SOURCE_OR_PROOF_MALFORMED')
 
-def compute_actual_attention_boards(inputs):
+def compute_actual_attention_boards(inputs,*,source_receipts=None):
     """Rank only directly recomputed actual rows, disclose incomplete roster."""
     requested=tuple(inputs);known=set();duplicates=set();out=[]
     for inp in requested:
         iid=inp.source.instrument_id if type(inp)is CurrentAttentionInput and type(inp.source)is ActualAttentionRequest else None
         if iid in known:duplicates.add(iid)
-        else:known.add(iid);out.append((iid,compute_actual_attention(inp)))
+        else:known.add(iid);out.append((iid,compute_actual_attention(inp,source_receipts=source_receipts) if source_receipts is not None else compute_actual_attention(inp)))
     rows=[r['rank_row'] for iid,r in out if iid not in duplicates and r.get('full_attention_verified') is True and r.get('rank_row')]
     boards=rank_boards(rows)['boards']
     expected={a['instrument_id'] for a in load_config()[0]['instruments'] if a['pool'] in ('global','etf')}

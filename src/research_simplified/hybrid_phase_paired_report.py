@@ -418,6 +418,11 @@ def _render_lines(d,*,formal_board=None):
                 t.append('<td>'+esc(None if v is None else (v['symbol'],v['strategy'],base.METHOD_NAMES[v['strategy']],v['direction'],v['score_lower'],v['direction_conflict']))+'</td>')
             yield from ['<tr>'+''.join(t)+'</tr>']
         yield from ['</table><p>没有显示项不等于全市场没有机会；未计算范围仍未知。</p>']
+    freshness=d.get('formal_source_current_freshness')
+    if isinstance(freshness,dict):
+        yield '<h2>独立正式行情源当前完整性（与B榜来源及交易资格分开）</h2><p>'+esc(freshness.get('status'))+'；本次资产范围 '+esc(freshness.get('requested_asset_count'))+'；当前已独立验真 '+esc(freshness.get('verified_latest_asset_count'))+'；最新合法可得 '+esc(freshness.get('verified_legal_available_asset_count'))+'。此项不证明B榜使用同一原始数据、不授予A榜及交易资格，延迟或证据不足保持未证。</p>'
+        for row in freshness.get('per_asset',()):
+            yield '<pre>'+esc(row)+'</pre>'
     independent=d.get('independent_attention')
     if isinstance(independent,dict):
         yield '<h2>独立当前Attention关注机会（不以正式净RR或A榜资格为前置）</h2><p>已独立验证范围：'+esc(independent.get('coverage'))+'；已验资产 '+esc(independent.get('verified_asset_count'))+'；本次请求范围 '+esc(independent.get('requested_input_asset_count'))+'。证据不完整不等于没有关注机会；不以B分数替代原Attention。</p>'

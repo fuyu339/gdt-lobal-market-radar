@@ -256,7 +256,7 @@ def _scan_jobs(jobs,workers):
 
 
 
-def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None, state_db=None):
+def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None, state_db=None,source_receipts=None):
     """Current B computation is already complete. Isolate errors in each
     optional formal analysis so an unavailable A/Attention cannot erase B.
     Exceptions are disclosed as status/type, never as successful proof or
@@ -273,7 +273,8 @@ def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None,
     if directory is not None:
         try:
             from src.production.integration.current_attention_producer import produce_private_current_attention
-            attention=produce_private_current_attention(directory,assets=assets,analysis_at=analysis_at,state_db=state_db)
+            attention=produce_private_current_attention(directory,assets=assets,analysis_at=analysis_at,state_db=state_db,
+                       **({} if source_receipts is None else {'source_receipts':source_receipts}))
         except Exception as exc:attention['reason']='ATTENTION_RUNTIME_ERROR:'+type(exc).__name__.upper()
     return paths,board,attention
 
@@ -315,8 +316,22 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # through the formal frozen path adapter, not ranked as B candidates.
     # Absence or rejected inputs cannot stop the ordinary private report.
     from . import hybrid_personal_formal_v2 as formal
+    source_receipts=[]
     formal_execution,current_a,attention=_optional_formal_lanes(formal_v2_directory,assets,analysis_at,
-                                     input_status=formal_v2_input_status,state_db=formal_state_db)
+                                     input_status=formal_v2_input_status,state_db=formal_state_db,source_receipts=source_receipts)
+    # Formal source-only coverage is independent of B provider-tail data and
+    # optional A/Attention strategy results. Reuse a just-verified actual
+    # source receipt from Attention only if exact same owner pin/DB/clock.
+    from src.production.integration.current_source_report_freshness import verify_registered_current_source_coverage,_summary,_row
+    try:
+        formal_fresh=verify_registered_current_source_coverage(formal_v2_directory,assets=assets,analysis_at=analysis_at,source_receipts=source_receipts)
+    except Exception:
+        formal_fresh=_summary(tuple(assets),[_row(a,status='FORMAL_SOURCE_RUNTIME_ERROR') for a in assets],pd.Timestamp(analysis_at))
+    built['formal_source_current_freshness']=formal_fresh
+    built['safe_summary']['formal_source_current_freshness']={k:formal_fresh[k] for k in
+        ('status','requested_asset_count','verified_latest_asset_count','verified_legal_available_asset_count','actual_latest_market_verified')}
+    formal_gaps['formal_source_current_freshness']=formal_fresh
+    formal_execution['actual_latest_market_verified']=formal_fresh['actual_latest_market_verified']
     a_status=current_a.serialized()
     formal_execution['formal_A_board_complete']=a_status['formal_A_board_complete']
     formal_execution['formal_market_inventory_complete']=a_status['formal_market_inventory_complete']
@@ -335,4 +350,4 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     saved=paired._write(built,Path(output),formal_board=current_a);safe=saved['safe_summary']
     written=time.perf_counter()
     metrics={'analysis_cutoff_utc':analysis_at.isoformat(),'workers':workers,'peak_child_process_RSS_bytes':resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'scan_seconds':scanned-started,'score_rank_and_diagnostics_seconds':scored-scanned,'report_write_seconds':written-scored,'core_total_seconds':written-started,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'source_sqlite_bytes':db.stat().st_size,'logical_report_bytes':sum(p.stat().st_size for p in Path(output).iterdir() if p.is_file())}
-    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':formal_execution['formal_net_RR'],'formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
+    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':formal_execution['formal_net_RR'],'formal_gap_summary':formal_gaps,'actual_latest_market_verified':formal_fresh['actual_latest_market_verified'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
