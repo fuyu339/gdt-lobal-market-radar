@@ -16,7 +16,7 @@ from .hybrid_fibonacci_context import audit as audit_fibonacci_context
 
 def _pos(v):return type(v)in(int,float)and isfinite(v)and v>0
 
-def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None):
+def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None,v2_neutral_density=False):
     from .hybrid_nonhorizontal_roles import ConditionalRole,_project_index,_proof
     from .hybrid_nonhorizontal_candidates import _proof_bound
     f=cache.frame;s=cache.scope;n=len(f);root,oracle,audits=cache.root(n-1);raw=root[0];stats=root[1]
@@ -78,6 +78,18 @@ def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None):
             reasons[m+'|NO_INDEPENDENT_CURRENT_ROLE']+=1;continue
         role_proved.add(k);role_by_key[k]=obj.role;mapped.add(k);known.append(dict(method=m,identity=k,role=obj.role,bounds=[lo,hi],proof_id=obj.proof_id,
             role_scope='CURRENT_CONDITIONAL_VALID_RAW_HORIZONTAL'if m=='horizontal'else'CURRENT_CONDITIONAL_DYNAMIC_PROJECTION',formal=None))
+    # Explicit private current path; legacy inventories retain exact receipts.
+    # Reuse exact independent oracle and cached raw geometry.
+    if v2_neutral_density is True:
+        from .hybrid_neutral_density_obstacles import exact_neutral_density
+        if stats['density']['detector_oracle_full_multiset_equal'] is True:
+            for k,r in exact.items():
+                if k[0]!='density':continue
+                witness=exact_neutral_density(f,r,oracle[2]['density'],k,s.frame_digest)
+                if witness is None:
+                    reasons['density|V2_NEUTRAL_RAW_ANCHORS_UNPROVED']+=1;continue
+                if k in mapped:raise ValueError('V2_NEUTRAL_DENSITY_ROLE_DUPLICATE')
+                known.append(witness);mapped.add(k);role_proved.add(k);role_by_key[k]='both'
     per={}
     for m in METHODS:
         subset=[r for r in raw if r['method']==m];matched=sum(k[0]==m for k in mapped);exact_n=sum(r['geometry']is True and r['anchor']is True for r in subset)
@@ -90,6 +102,8 @@ def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None):
             'remaining_raw_role_or_identity_unknown_count':max(0,len(subset)-proved_n-terminal),
             'scope':('CURRENT_LOCAL_HORIZONTAL_VALID_ONLY'if m=='horizontal'else'CURRENT_D1_H4_NESTED_SYNTHETIC_ONLY'if m in ('trendline','channel') and nested_d1_context is not None else'CURRENT_H4_CONDITIONAL_DYNAMIC_PROJECTION_ONLY'if m in ('trendline','channel')and s.timeframe=='H4'else'CURRENT_H4_AUXILIARY_NOT_EFFECTIVE_OBSTACLE'if m in ('density','impulse_origin')and s.timeframe=='H4'else'ROLE_OR_FINER_SOURCE_UNPROVED'),
             'formal_fused_membership_verified':False}
+        if m=='density' and v2_neutral_density is True:
+            per[m]['scope']='CURRENT_CONDITIONAL_NEUTRAL_DENSITY_BOTH_NOT_DIRECTIONAL_A'
     raw_geometry=[]
     for r in raw:
         z=r['zone'];m=r['method'];k=key(m,z.zone_id,z.zone_version,[_stamp(x)for x in z.anchor_dates]);a=audits.get(z)if m=='horizontal'else None
@@ -125,8 +139,9 @@ def diagnose(detail,inv):
     atr=inv.get('current_previous_ATR20')
     if not _pos(atr):return out
     desired='resistance'if d=='long'else'support';eligible=[]
+    from .hybrid_neutral_density_obstacles import opposing
     for r in inv['known_geometry']:
-        if r['role']!=desired:continue
+        if not opposing(r,desired):continue
         lo,hi=r['bounds']
         if hi<entry if d=='long'else lo>entry:continue
         edge=lo if d=='long'else hi;distance=max(0.,edge-entry if d=='long'else entry-edge)
@@ -194,7 +209,7 @@ def entry_corridors(detail,inv,reference):
             'status':'NO_SELECTED_KNOWN_ROLE_EDGE'}
         if edge is not None:
             selected=[z for z in inv['known_geometry']if z['proof_id']==r.get('nearest_role_proof_id') and
-                z['method']==r['nearest_known_raw_method'] and z['role']==('resistance'if sign==1 else'support')
+                z['method']==r['nearest_known_raw_method'] and (z['role']==('resistance'if sign==1 else'support') or z['method']=='density' and z['role']=='both')
                 and z['bounds'][0 if sign==1 else 1]==edge]
             if len(selected)!=1:raise ValueError('ENTRY_CORRIDOR_SELECTED_ROLE_BINDING')
             atr=inv['current_previous_ATR20']

@@ -41,7 +41,7 @@ def _e1_combined_signal_close(detail,local,known,q,stop,*,plan=None):
     if status in ('CONDITIONAL_SIGNAL_CLOSE_KNOWN_ROLE_SUBSET_TARGET_ONLY','NEAREST_EDGE_NO_POSITIVE_BUFFERED_SPACE_FROM_SIGNAL_CLOSE'):
         edge=e1['nearest_known_raw_edge'];d=sign*(edge-anchor);m=e1['nearest_known_raw_method']
         target=edge-sign*q['target_buffer']
-        if not _pos(edge) or not 0<d<=4*q['atr_prior'] or m not in ('horizontal','trendline','channel') or e1['known_subset_buffered_target']!=(target if _pos(target) and sign*(target-anchor)>0 else None):
+        if not _pos(edge) or not 0<d<=4*q['atr_prior'] or m not in ('horizontal','trendline','channel','density') or e1['known_subset_buffered_target']!=(target if _pos(target) and sign*(target-anchor)>0 else None):
             raise ValueError('HIGHER_E1_LOCAL_EDGE')
         if (e1.get('future_projection_must_be_rechecked') is True)!=(m in ('trendline','channel')):
             raise ValueError('HIGHER_E1_LOCAL_PROJECTION')
@@ -52,7 +52,7 @@ def _e1_combined_signal_close(detail,local,known,q,stop,*,plan=None):
     elif status!='NO_KNOWN_ROLE_EDGE_WITHIN_SIGNAL_4ATR':raise ValueError('HIGHER_E1_LOCAL_STATUS')
     desired='resistance' if sign==1 else 'support'
     for v in known:
-        if v['role']!=desired:continue
+        if v['role']!=desired and not (v.get('method')=='density' and v.get('role')=='both'):continue
         lo,hi=v['bounds'];edge=lo if sign==1 else hi
         if hi<anchor if sign==1 else lo>anchor:continue
         d=max(0.,sign*(edge-anchor))
@@ -134,7 +134,7 @@ def _path_references(detail,known,out,execution_frame_sha):
         if status in ('CONDITIONAL_KNOWN_ROLE_SUBSET_IF_RETAINED','NEAREST_EDGE_NO_POSITIVE_BUFFERED_REWARD'):
             e=l.get('nearest_known_raw_edge')
             if (not _pos(e)or not 0<sign*(e-entry)<=4*q['atr_prior']
-                or l.get('nearest_known_raw_method') not in ('horizontal','trendline','channel')):
+                or l.get('nearest_known_raw_method') not in ('horizontal','trendline','channel','density')):
                 raise ValueError('HIGHER_PATH_LOCAL_EDGE_BINDING')
             expected_target=e-sign*q['target_buffer'];expected_rr=gross_rr(entry,stop,expected_target,side)
             if (status=='CONDITIONAL_KNOWN_ROLE_SUBSET_IF_RETAINED' and (expected_rr is None
@@ -146,7 +146,7 @@ def _path_references(detail,known,out,execution_frame_sha):
         elif status not in ('NO_KNOWN_ROLE_EDGE_WITHIN_4ATR','CLOSE_BOUND_NEARER_EDGE_MISSING_NO_SCENARIO'):
             raise ValueError('HIGHER_PATH_LOCAL_STATUS')
         for v in known:
-            if v['role']!=desired:continue
+            if v['role']!=desired and not (v.get('method')=='density' and v.get('role')=='both'):continue
             lo,hi=v['bounds'];e=lo if sign==1 else hi
             if hi<entry if sign==1 else lo>entry:continue
             distance=max(0.,sign*(e-entry))
@@ -489,7 +489,7 @@ def g_cross_period_entry_comparison(detail):
             if bs in ('CONDITIONAL_COMBINED_KNOWN_SUBSET_IF_RETAINED','NEAREST_EDGE_NO_POSITIVE_BUFFERED_REWARD'):
                 if not _pos(near) or not 0<sign*(near-entry)<=4*q['atr_prior'] or (le is not None and sign*(near-le)>0):return []
                 periods=b['nearest_known_periods'];methods=b['nearest_known_methods']
-                if not periods or not methods or not set(periods)<={'D1','H4','W1','MN'} or not set(methods)<={'horizontal','trendline','channel'}:return []
+                if not periods or not methods or not set(periods)<={'D1','H4','W1','MN'} or not set(methods)<={'horizontal','trendline','channel','density'}:return []
                 calc=gross_rr(entry,stop,near-sign*q['target_buffer'],side)
                 if bs=='CONDITIONAL_COMBINED_KNOWN_SUBSET_IF_RETAINED':
                     if rr!=calc or rr is None or target!=near-sign*q['target_buffer']:return []

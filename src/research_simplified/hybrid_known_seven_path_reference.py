@@ -235,6 +235,7 @@ def calculate(detail,inv):
         or inv.get('actual_global_first_obstacle_verified') is not False or inv.get('snapshot_id')!=detail.get('snapshot_id')
         or inv.get('instrument_id')!=detail.get('instrument_id') or inv.get('period')!=detail.get('execution_period')
         or inv.get('current_market_label')!=detail.get('current_market_label')):raise ValueError('KNOWN_SEVEN_PATH_OWNER_BINDING')
+    from .hybrid_neutral_density_obstacles import role_scope,opposing
     p=build(detail)
     if p!=detail.get('conditional_plan'):raise ValueError('KNOWN_SEVEN_PATH_PLAN_BINDING')
     basis=_stage_basis(detail,p)
@@ -251,12 +252,12 @@ def calculate(detail,inv):
             k=digest(r['identity']);v=by.get(k);bounds=r['bounds']
             if (k in seen or v is None or v.get('geometry')is not True or v.get('role_state')!='EXACT_CURRENT_VALID_RAW_ROLE'
                 or v.get('proved_role')!=r.get('role') or v.get('method')!=r.get('method') or tuple(v['bounds'])!=tuple(bounds)
-                or r.get('method') not in ('horizontal','trendline','channel') or r.get('formal') is not None
+                or role_scope(r.get('method'),r.get('role')) is None or r.get('formal') is not None
                 or not isinstance(r.get('proof_id'),str) or len(r['proof_id'])!=64
-                or r.get('role_scope')!=('CURRENT_CONDITIONAL_VALID_RAW_HORIZONTAL'if r['method']=='horizontal'else'CURRENT_CONDITIONAL_DYNAMIC_PROJECTION')
+                or r.get('role_scope')!=role_scope(r['method'],r['role'])
                 or len(bounds)!=2 or not all(_pos(x)for x in bounds)or bounds[0]>bounds[1]):raise ValueError('KNOWN_SEVEN_PATH_ROLE_BINDING')
             seen.add(k)
-            if r['role']==desired:eligible.append((k,r))
+            if opposing(r,desired):eligible.append((k,r))
         overlap=_overlap_reconciliation(p,eligible,detail.get('reference_current_close'),side)
         if overlap is not None:out['close_overlap_reconciliation']=overlap
         e1=_e1_signal_close_reference(detail,atoms,eligible,q,stop,known_close=p.get('known_local_obstacle'))

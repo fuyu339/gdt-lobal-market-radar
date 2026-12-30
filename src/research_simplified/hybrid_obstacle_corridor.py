@@ -146,8 +146,8 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
         if k==selected_digest:reason='SELECTED_PROVED_LOCAL_RAW'
         elif state.startswith('EXACT_CURRENT_TERMINAL_'):reason='DIRECT_INELIGIBLE_TERMINAL'
         elif state=='EXACT_CURRENT_VALID_ROLE_BELOW_STAR_GATE':reason='DIRECT_INELIGIBLE_BELOW_STAR'
-        elif state=='EXACT_CURRENT_VALID_RAW_ROLE'and r.get('proved_role') in ('support','resistance'):
-            reason='DIRECT_OTHER_PROVED_OPPOSING'if r['proved_role']==expected else'DIRECT_INELIGIBLE_OPPOSITE_ROLE'
+        elif state=='EXACT_CURRENT_VALID_RAW_ROLE'and (r.get('proved_role') in ('support','resistance') or r.get('method')=='density' and r.get('proved_role')=='both'):
+            reason='DIRECT_OTHER_PROVED_OPPOSING'if r['proved_role'] in (expected,'both') else'DIRECT_INELIGIBLE_OPPOSITE_ROLE'
         else:reason=state if state in ('RAW_ROLE_UNKNOWN_AUXILIARY_NOT_INDEPENDENT_OBSTACLE','UNKNOWN_CURRENT_DYNAMIC_ROLE_OR_PROJECTION','NO_INDEPENDENT_CURRENT_ROLE_PROOF')else'UNKNOWN_RAW_ROLE'
         status_by_key[k]=reason
         if overlap(*bounds):out['within_or_touching_corridor_raw_count']+=1;direct_by_key[k]=True;direct[m][reason]+=1
@@ -157,7 +157,7 @@ def audit(*,period,entry,direction,atr,raw,coverage,selected,graph=None,stop=Non
     selected_raw=rows_by_key.get(selected_digest)
     if selected_raw is None or selected_raw['method']!=selected.get('method') or tuple(selected_raw['bounds'])!=tuple(selected['bounds']):
         return {**out,'reason':'SELECTED_LOCAL_RAW_GEOMETRY_BINDING_UNKNOWN'}
-    if 'role' in selected and (selected['role']!=expected or selected_raw.get('proved_role')!=expected or selected_raw.get('role_state')!='EXACT_CURRENT_VALID_RAW_ROLE'):
+    if 'role' in selected and (not (selected['role']==expected or selected.get('method')=='density' and selected['role']=='both') or selected_raw.get('proved_role')!=selected['role'] or selected_raw.get('role_state')!='EXACT_CURRENT_VALID_RAW_ROLE'):
         return {**out,'reason':'SELECTED_LOCAL_RAW_ROLE_BINDING_UNKNOWN'}
     out['direct_corridor_role_counts_by_method']={m:dict(direct[m])for m in METHODS}
     out['direct_corridor_role_closed']=complete and selected_digest in seen and direct_by_key.get(selected_digest)is True and all(status_by_key[k]=='SELECTED_PROVED_LOCAL_RAW'or status_by_key[k].startswith('DIRECT_INELIGIBLE_') for k in rows_by_key if direct_by_key.get(k))
