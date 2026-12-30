@@ -127,7 +127,7 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
                     'slot_id':slot.slot_id,'births':[],'canonical_pa_signal_event_id':None,
                     'original_signal_result_sha256':_hash(r.to_dict())})
             return _safe('PA_SIGNAL_UNPROVED',signal_state=r.PA_Signal)
-        rd=r.to_dict();events=[];unmapped={};pending_e1=None
+        rd=r.to_dict();events=[];unmapped={};pending_e1=None;original_paths={}
         # Preserve the original §30.2 strategy-level canonical identity.
         # Path-specific observations below remain children, not independent
         # strategy births or extra opportunities.
@@ -136,6 +136,30 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
             frozen={},ttl=DEFAULT_TTL['PA_WAIT_ENTRY'],status='SIGNAL')
         signal_event_id=parent['event_id']
         for p in r.paths:
+            if not p.path_id.startswith('E8_'):
+                # Preserve exact original kernel disposition, not merely a
+                # caller's omitted path or a boolean complete flag. For the
+                # combined E3 rejection, only a provably unsafe geometric
+                # midpoint is a definitive negative; missing independent
+                # structure proof alone remains UNKNOWN.
+                negative=None
+                if p.status=='INVALID':
+                    if p.reason=='ZONE_STOP_DOES_NOT_PROTECT_SIGNAL_STRUCTURE' and p.path_id=='E4':
+                        negative=p.reason
+                    elif p.reason=='PRICE_ORDER_INVALID':
+                        negative=p.reason
+                    elif p.path_id in {'E3_BODY','E3_RANGE'} and p.reason=='MIDPOINT_STRUCTURE_PROTECTION_UNPROVEN':
+                        atr=rd['evidence'].get('atr20_before_pattern')
+                        if isinstance(atr,(int,float)) and isfinite(atr) and atr>0 and h.zone is not None and c.tick_verified is True:
+                            eurh4=c.instrument.upper().replace('/','').replace('_','')=='EURUSD' and c.timeframe=='H4'
+                            buffer=.0005 if eurh4 else max(c.tick,.1*atr)
+                            if p.stop>h.zone.zone_lower-buffer if slot.direction=='long' else p.stop<h.zone.zone_upper+buffer:
+                                negative='ORIGINAL_MIDPOINT_GEOMETRY_OUTSIDE_PROTECTION'
+                    original_paths[p.path_id]={'status':p.status,'reason':p.reason,'definitive_negative':negative,
+                        'path_result_sha256':_hash(p.__dict__)}
+                else:
+                    original_paths[p.path_id]={'status':p.status,'reason':p.reason,'definitive_negative':None,
+                        'path_result_sha256':_hash(p.__dict__)}
             if p.path_id=='E1':
                 unmapped[p.path_id]='FIRST_ACTUAL_QUOTE_NOT_KNOWN_AT_BIRTH'
                 if (p.intended_entry is None and p.entry_type=='next_quote'
@@ -176,7 +200,7 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
             'lane':'SYNTHETIC_ONLY' if synthetic_fixture else 'ACTUAL_REVIEW_ONLY',
             'formal_eligible':None,'formal_exhaustive':False,'live_inventory_ready':False,'M5':'LOCKED',
             'slot_id':slot.slot_id,'signal_state':r.PA_Signal,'canonical_pa_signal_event_id':signal_event_id,'birth_event_ids':[e['event_id'] for e in events],
-            'births':events,'pending_e1':pending_e1,'unmapped_paths':unmapped,'PA_plus':'NOT_RUN_LATER_ENHANCEMENT_REQUIRED',
+            'births':events,'pending_e1':pending_e1,'unmapped_paths':unmapped,'original_paths':original_paths,'PA_plus':'NOT_RUN_LATER_ENHANCEMENT_REQUIRED',
             'formal_net_RR':None,'original_signal_result_sha256':_hash(rd)})
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError):
         return _safe('PA_BIRTH_CONTRACT_REJECTED')

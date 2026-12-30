@@ -18,6 +18,7 @@ from src.production.integration.formal_v2_clock import V2SnapshotClockEvidence,V
 from src.production.integration.historical_inventory import CandidateSlot,VerifiedCalendar,_digest
 from src.production.integration.pa_adapter import HistoricalPAEvidence,historical_prefix_digests,_utc,evaluate_pa_adapter
 from src.production.integration.pa_parent_observations import parent_observations
+from src.production.integration.pa_slot_resolution import resolve_pa_slot
 from src.production.integration.pa_historical_lifecycle import PAClosedStep,birth_pa_paths,replay_pa_closes
 from src.production.integration.pa_e1_lifecycle import PAE1Decision,replay_pa_e1
 from src.production.structure.formal_obstacle_v2 import _rows,digest,PERIODS,METHODS
@@ -219,11 +220,13 @@ def recompute_pa_v2_inventory_component(frames,asset,slot,component,*,cutoff,rul
             label_adapter=evaluate_pa_adapter(p.frames,p.asset,slot.snapshot_id,slot.signal_idx,slot.direction,current,h,
                 as_of=p.as_of,pattern_name=slot.rule,market_as_of=end,quote_archive=p.quote_archive,timed_cost=p.timed_cost) if replays else {}
             labels=parent_observations(b,replays,label_adapter,p.frames[slot.timeframe],slot)
+            coverage=resolve_pa_slot(b,replays,label_adapter,p.frames[slot.timeframe],p.asset,slot,p.quote_archive,current,
+                decision_at=p.as_of,cutoff=c)
             out=_out('V2_PA_COMPONENT_PARTIAL_NOT_FORMAL_INVENTORY',slot_id=slot.slot_id,
                 canonical_pa_signal_event_id=b['canonical_pa_signal_event_id'],birth_bridge_sha256=b['bridge_sha256'],
                 original_review_sha256=[h.prior_clock.independently_registered_review_sha256,h.signal_clock.independently_registered_review_sha256],
-                obstacle_count=len(h.obstacles),technical_paths=results,unmapped_paths=b['unmapped_paths'],PA_plus=labels['PA_plus'],parent_observations=labels)
-            out['status']='PARTIAL_V2_PA_COMPONENT_RECOMPUTED';out['component_sha256']=_digest(out)
+                obstacle_count=len(h.obstacles),technical_paths=results,unmapped_paths=b['unmapped_paths'],PA_plus=labels['PA_plus'],parent_observations=labels,technical_slot_resolution=coverage)
+            out['status']='V2_PA_TECHNICAL_SLOT_ALL_EIGHT_RESOLVED' if coverage['technical_slot_complete'] else 'PARTIAL_V2_PA_COMPONENT_RECOMPUTED';out['component_sha256']=_digest(out)
             return out
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:
         # Codes from original private loader are safe; no path, secret, or
