@@ -12,10 +12,10 @@
 
 ## 实际市场与软件演练分别验收
 
-本次正向软件演练使用确定性合成四周期完整预热/程序枚举，原 G1 合成当前事件净 RR 1.960589、原资格评分 80、合成全球榜 1，ETF 0。该结果只验证软件计算及排序，actual_evaluation=None，正式市场及 A 榜 complete 均 false。锁定 Python 3.12.16：
+本次正向软件演练使用确定性合成四周期完整预热/程序枚举，原 G1 合成当前事件净 RR 1.960589、原资格评分 80、合成全球榜 1，ETF 0。另一个完整同核 PA 合成演练：3/3 精确原槽，原 E1 当前方案、E2/E5/E6/E7 等待、E3两个版本/E4几何不适用；净 RR 1.918773、原资格评分82、合成全球榜1，ETF0。若 E2 先触及再回落且缺独立路径证据，全部八路径判定保持未知。这些结果只验证软件计算及排序，actual_evaluation=None，正式市场及 A 榜 complete 均 false。锁定 Python 3.12.16：
 
 ```bash
-PYTHONPATH=.:tests python3.12 -B -m unittest tests.test_v2_genesis_rank_rehearsal -v
+PYTHONPATH=.:tests python3.12 -B -m unittest tests.test_v2_genesis_rank_rehearsal tests.test_v2_genesis_pa_full_rank -v
 python3.12 -B -m unittest tests.test_formal_v2_current_board_entry -v
 ```
 
