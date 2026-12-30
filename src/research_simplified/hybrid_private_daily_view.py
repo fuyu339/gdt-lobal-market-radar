@@ -7,6 +7,7 @@ from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from math import isfinite
+from collections import Counter
 from . import hybrid_simple_backup as backup
 
 MAX_BYTES=128*1024
@@ -106,6 +107,12 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
             +'资产；D1/H4两周期齐 '+str(both)+'；单周期 '+str(seen-both)+'；未覆盖 '+str(target-seen)+'。')
     else:lines.append('合成测试不计入任何真实OHLC资产覆盖。')
     a=report.get('formal_A_board')or{};att=report.get('independent_attention')or{}
+    why=Counter(str(x.get('status','UNKNOWN'))[:100] for x in freshness.get('per_asset',())
+                if isinstance(x,dict) and x.get('actual_latest_market_verified') is not True)
+    if why:lines.append('正式源缺证摘要：'+'；'.join(k+' '+str(n) for k,n in sorted(why.items())))
+    ad=a.get('diagnostics')or{};reasons=ad.get('reason_counts')or{}
+    if isinstance(reasons,dict) and reasons:
+        lines.append('正式A库存缺证摘要：'+'；'.join(_text(k)+' '+_text(n) for k,n in sorted(reasons.items())[:12]))
     # Exact selected candidate identity, never rank or choose another row.
     details={}
     for row in report.get('pair_rows',[]):
@@ -200,6 +207,25 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
                             ('条件/临时保护',p.get('provisional_boundary',plan.get('conditional_model_protection'))),
                             ('条件',p.get('condition')),('正式净RR',None)]))
             if not shown:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
+            # Existing same-candidate owner cost scenario only. It neither
+            # supplies an authenticated executable quote nor modifies score.
+            bc=d.get('owner_broker_context')or{}
+            net_count=0
+            if (bc.get('status')=='OWNER_BROKER_CONTEXT_SCENARIO_ONLY'
+                    and bc.get('score_authority') is False and bc.get('actual_quote_verified') is False
+                    and bc.get('actual_cost_verified') is False and bc.get('formal_net_RR') is None
+                    and bc.get('formal_trade_eligible') is None
+                    and isinstance(bc.get('owner_input_sha256'),str) and backup.HEX.fullmatch(bc['owner_input_sha256'])):
+                paths=bc.get('scenario_paths')or[]
+                backup.need(type(paths)is list and len(paths)<=20,'DAILY_VIEW_REFERENCE_COST_SCOPE')
+                for p in paths:
+                    n=p.get('conditional_net_RR_cost_scenario')
+                    if (type(n) in (int,float) and isfinite(n) and p.get('formal_net_RR') is None
+                            and p.get('formal_trade_eligible') is None):
+                        lines.append('   用户成本情景参考净RR（未独立认证，不计分） '+_line([
+                            ('路径',p.get('path')),('参考净RR',n),('正式净RR',None)]))
+                        net_count+=1
+            if not net_count:lines.append('   参考净RR UNKNOWN；正式净RR UNKNOWN。')
         if not b:lines.append('本次未展示B候选；覆盖缺口仍保留，不能解释为全市场无机会。')
         lines+=['Attention TOP10（独立关注，不代替A或B）：'+_line([('状态',att.get('coverage')),
                 ('已验资产',att.get('verified_asset_count'))])]

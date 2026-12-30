@@ -52,3 +52,20 @@ class DailyViewScopeDetails(TestCase):
         plan['plan_sha256']=digest({k:x for k,x in plan.items()if k!='plan_sha256'})
         text=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='a'*64,synthetic=True).decode()
         self.assertIn('提前局部情景',text);self.assertIn('参考毛RR 2',text);self.assertIn('正式净RR UNKNOWN',text)
+
+    def test_existing_reference_cost_scenario_and_formal_missing_reasons_not_promoted(self):
+        from tests.test_hybrid_private_daily_view import PrivateDailyView
+        d=PrivateDailyView().fixture();detail=d['pair_rows'][0]['detail']
+        d['formal_source_current_freshness']['per_asset']=[{'status':'CURRENT_REVIEW_MISSING','actual_latest_market_verified':False}]
+        d['formal_A_board']['diagnostics']={'reason_counts':{'PRIOR_SEED_UNVERIFIED':1}}
+        detail['owner_broker_context']={'status':'OWNER_BROKER_CONTEXT_SCENARIO_ONLY','score_authority':False,
+            'actual_quote_verified':False,'actual_cost_verified':False,'formal_net_RR':None,'formal_trade_eligible':None,
+            'owner_input_sha256':'a'*64,'scenario_paths':[{'path':'E1','conditional_net_RR_cost_scenario':1.7,
+                'formal_net_RR':None,'formal_trade_eligible':None}]}
+        raw=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='b'*64,synthetic=True).decode()
+        self.assertIn('参考净RR 1.7',raw);self.assertIn('正式净RR UNKNOWN',raw)
+        self.assertIn('CURRENT_REVIEW_MISSING 1',raw);self.assertIn('PRIOR_SEED_UNVERIFIED 1',raw)
+        self.assertIn('A榜保持UNKNOWN',raw)
+        detail['owner_broker_context']['score_authority']=True
+        raw=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='b'*64,synthetic=True).decode()
+        self.assertNotIn('参考净RR 1.7',raw)
