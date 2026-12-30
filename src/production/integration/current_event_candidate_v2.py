@@ -203,12 +203,52 @@ def _pa_active_paths(plans,born,path_requests):
           'CURRENT_EVENT_PA_ACTIVE_OR_UNRESOLVED_SIBLING_NOT_MAPPED')
     return active
 
+def _pa_e1_binding(slot,pending,replay,plan,rd,last_close,last_decision,last,*,synthetic=False):
+    # E1 has no invented lifecycle fill at signal. The dedicated original
+    # first-quote technical bridge binds a child only after that quote.
+    obs=replay.get('observations') or [];ref=replay.get('first_reference') or {}
+    receipt=plan.get('pa_execution_clock_evidence') or {}
+    lane='SYNTHETIC_ONLY' if synthetic else 'ACTUAL_REVIEW_ONLY'
+    clock_lane='SYNTHETIC_ONLY' if synthetic else 'ACTUAL_SOURCE_ADAPTER_ONLY'
+    age=last-slot.signal_idx
+    _need(type(pending)is dict and pending.get('entry') is None
+          and pending.get('entry_rule')=='NEXT_AVAILABLE_ACTUAL_QUOTE_AFTER_SIGNAL'
+          and pending.get('zone_version')==slot.zone_version and pending.get('zone_freeze_proof_id')==slot.zone_freeze_proof_id
+          and pending.get('signal_engine_event_id')==rd['event_id']
+          and pending.get('canonical_pa_signal_event_id')==_canonical(slot,'PA')
+          and (pending['stop'],pending['target'])==(plan['stop'],plan['target'])
+          and pending['first_obstacle']==rd.get('evidence',{}).get('path_obstacles',{}).get('E1')
+          and plan['first_obstacle_id']==pending['first_obstacle']['obstacle_id'],
+          'CURRENT_EVENT_PA_E1_ORIGINAL_FROZEN_GEOMETRY_MISMATCH')
+    _need(replay.get('status')=='PARTIAL_E1_OBSERVATION_RECOMPUTED' and replay.get('lane')==lane
+          and replay.get('technical_state')=='CURRENT' and replay.get('terminal_or_censored') is False
+          and replay.get('original_sixth_bar_processed') is False and 0<=age<6
+          and replay.get('actual_fill') is None and replay.get('actual_pnl') is None
+          and replay.get('actual_entry_execution_claimed') is False
+          and replay.get('observed_quote_clock_verified') is (not synthetic)
+          and replay.get('frozen_e1_geometry')==pending
+          and replay.get('canonical_pa_signal_event_id')==_canonical(slot,'PA')
+          and replay.get('canonical_e1_child_id')==_canonical(slot,'PA_E1')
+          and bool(obs) and obs[-1].get('technical_state')=='CURRENT'
+          and obs[-1].get('signal_age_completed_bars')==age and obs[-1].get('history_freshness') is None
+          and _utc(obs[-1].get('last_complete_bar'))==_utc(last_close)
+          and _utc(obs[-1].get('decision_at'))==_utc(last_decision)
+          and obs[-1].get('adapter_path_event_id')==plan['event_id']==rd['event_id']+'|E1',
+          'CURRENT_EVENT_PA_E1_ORIGINAL_CURRENT_LIFECYCLE_UNVERIFIED')
+    _need(receipt.get('lane')==clock_lane and (synthetic or receipt.get('actual_clock_verified')is True)
+          and isinstance(receipt.get('receipt_sha256'),str)
+          and obs[-1].get('entry_clock_receipt_sha256')==receipt['receipt_sha256']
+          and obs[-1].get('first_reference')==ref and ref.get('actual_fill') is None
+          and ref.get('price')==plan.get('planned_entry') and _utc(ref.get('observed_at'))==_utc((receipt.get('clock_times')or{}).get('reference_at')),
+          'CURRENT_EVENT_PA_E1_FIRST_EXECUTABLE_QUOTE_OR_RECEIPT_MISMATCH')
+
 def map_actual_pa_candidate(slot,prepared,*,frames,asset,cutoff,freshness_evidence,path_requests):
     """Narrow PA signal-level mapping, not a single qualifying RR path.
 
-    path_requests maps each provable E2..E7 path to actual separately prepared
-    contiguous closed decisions, ending at the exact current request. Active
-    or unresolved E1/E8 siblings cannot be fabricated into lifecycle proof.
+    path_requests maps each current executable E1..E7 path to actual separately
+    prepared decisions, ending at the exact current request. E1 uses its own
+    first-quote bridge; E2..E7 require contiguous closed decisions. Missing
+    current or unresolved siblings cannot be fabricated into lifecycle proof.
     Original E8 observations remain nonranking; only E1..7 formal paths
     belong to the original PACandidate. Historical path state is recomputed,
     not passed in as an accepted receipt.
@@ -221,12 +261,19 @@ def map_actual_pa_candidate(slot,prepared,*,frames,asset,cutoff,freshness_eviden
         market=_fresh(prepared,frames,slot,c,freshness_evidence)
         from .pa_inventory_v2_component import _paired,_exact_source
         from .pa_historical_lifecycle import birth_pa_paths,replay_pa_closes,PAClosedStep
+        from .pa_e1_lifecycle import PAE1Decision,replay_pa_e1
         _need(_exact_source(prepared,frames,slot,_utc(f.index[-1])),'CURRENT_EVENT_PA_CURRENT_SOURCE_SCOPE_MISMATCH')
         h=_paired(prepared,slot,c);known=_utc(h.signal_clock.decision_at)
         b=birth_pa_paths(frames,asset,slot,prepared.context,h,known_at=known)
-        _need(b.get('status')=='PARTIAL_TECHNICAL_PATH_BIRTHS' and b.get('lane')=='ACTUAL_REVIEW_ONLY'
-              and b.get('canonical_pa_signal_event_id')==_canonical(slot,'PA'),'CURRENT_EVENT_PA_ORIGINAL_BIRTH_UNVERIFIED')
+        pending=b.get('pending_e1')
+        _need((b.get('status')=='PARTIAL_TECHNICAL_PATH_BIRTHS' or
+              (b.get('status')=='NOT_RUN' and type(pending)is dict and b.get('signal_state')=='TRUE'))
+              and b.get('lane')=='ACTUAL_REVIEW_ONLY' and b.get('canonical_pa_signal_event_id')==_canonical(slot,'PA'),
+              'CURRENT_EVENT_PA_ORIGINAL_BIRTH_UNVERIFIED')
         born={e['frozen']['path_id']:e for e in b['births']}
+        # A pending E1 geometry is not a technical birth. It only permits
+        # the separate actual first-quote replay below.
+        if type(pending)is dict:born['E1']=pending
         dispatch=PreparedRequest.dispatch(prepared)
         _need(dispatch.get('status')=='ACTUAL_KERNEL_RUN' and dispatch.get('source_authority_verified')is True,
               'CURRENT_EVENT_ACTUAL_PA_V2_KERNEL_UNVERIFIED')
@@ -240,18 +287,19 @@ def map_actual_pa_candidate(slot,prepared,*,frames,asset,cutoff,freshness_eviden
         active=_pa_active_paths(plans,born,path_requests)
         decisions={}
         for name,p in active.items():
-            steps=path_requests[name];original=born[name];freeze=original['frozen']
+            steps=path_requests[name];original=born[name];e1=name=='E1';freeze=original if e1 else original['frozen']
             _need(type(steps)is tuple and bool(steps) and steps[-1] is prepared
                   and freeze['signal_engine_event_id']==rd['event_id'] and p['event_id']==rd['event_id']+'|'+name
-                  and (p['zone_id'],p['zone_version'],p['planned_entry'],p['stop'],p['target'])==
-                      (slot.zone_id,slot.zone_version,freeze['entry'],freeze['stop'],freeze['target']),
+                  and (p['zone_id'],p['zone_version'],p['stop'],p['target'])==
+                      (slot.zone_id,slot.zone_version,freeze['stop'],freeze['target'])
+                  and (e1 or p['planned_entry']==freeze['entry']),
                   'CURRENT_EVENT_PA_EXACT_CURRENT_PATH_OR_FROZEN_GEOMETRY_MISMATCH')
             verified_steps=[]
             for q in steps:
                 _need(type(q)is PreparedRequest and q.synthetic is False and q.strategy=='PA','CURRENT_EVENT_PA_TYPED_CLOSE_REQUEST_REQUIRED')
                 end=_utc(q.frames[slot.timeframe].index[-1]);at=_utc(q.as_of)
-                _need(end is not None and at is not None and _utc(slot.cutoff)<end<=at<=c
-                      and _exact_source(q,frames,slot,end),'CURRENT_EVENT_PA_CLOSE_SOURCE_SCOPE_MISMATCH')
+                _need(end is not None and at is not None and (end>=_utc(slot.cutoff) if e1 else end>_utc(slot.cutoff))
+                      and end<=at<=c and at>known and _exact_source(q,frames,slot,end),'CURRENT_EVENT_PA_CLOSE_SOURCE_SCOPE_MISMATCH')
                 qh=_paired(q,slot,at)
                 from .historical_lifecycle_v2 import _clock_identity
                 _need(_clock_identity(qh.prior_clock)==_clock_identity(h.prior_clock)
@@ -266,14 +314,19 @@ def map_actual_pa_candidate(slot,prepared,*,frames,asset,cutoff,freshness_eviden
                 _need(len(src)==1,'CURRENT_EVENT_PA_CLOSE_SOURCE_ID_AMBIGUOUS')
                 cal=VerifiedCalendar(slot.instrument_id,slot.timeframe,end,tuple(bars.index),
                     historical_prefix_digests(q.frames,end)[slot.timeframe],src[0],True,True,True)
-                verified_steps.append(PAClosedStep(q.frames,cal,at,q.context,q.quote_archive,q.timed_cost))
-            replay=replay_pa_closes(frames,asset,slot,prepared.context,h,tuple(verified_steps),path_id=name,known_at=known)
-            ev=replay.get('event') or {}
-            _need(replay.get('status')=='TECHNICAL_TRANSITION_BOUND' and replay.get('lane')=='ACTUAL_REVIEW_ONLY'
-                  and ev.get('event_id')==original['event_id']==_canonical(slot,'PA_'+name) and ev.get('status')=='ELIGIBLE'
-                  and ev.get('version')==1 and ev.get('actual_fill') is None and ev.get('actual_pnl') is None
-                  and _utc(ev.get('last_bar_time'))==_utc(f.index[-1]) and ev.get('confirmed_age',6)<6
-                  and ev.get('frozen')==freeze,'CURRENT_EVENT_PA_ORIGINAL_CURRENT_LIFECYCLE_UNVERIFIED')
+                if e1:verified_steps.append(PAE1Decision(q.frames,at,q.context,q.quote_archive,q.timed_cost,cal))
+                else:verified_steps.append(PAClosedStep(q.frames,cal,at,q.context,q.quote_archive,q.timed_cost))
+            if e1:
+                replay=replay_pa_e1(frames,asset,slot,prepared.context,h,tuple(verified_steps),known_at=known)
+                _pa_e1_binding(slot,pending,replay,p,rd,f.index[-1],c,len(f)-1)
+            else:
+                replay=replay_pa_closes(frames,asset,slot,prepared.context,h,tuple(verified_steps),path_id=name,known_at=known)
+                ev=replay.get('event') or {}
+                _need(replay.get('status')=='TECHNICAL_TRANSITION_BOUND' and replay.get('lane')=='ACTUAL_REVIEW_ONLY'
+                      and ev.get('event_id')==original['event_id']==_canonical(slot,'PA_'+name) and ev.get('status')=='ELIGIBLE'
+                      and ev.get('version')==1 and ev.get('actual_fill') is None and ev.get('actual_pnl') is None
+                      and _utc(ev.get('last_bar_time'))==_utc(f.index[-1]) and ev.get('confirmed_age',6)<6
+                      and ev.get('frozen')==freeze,'CURRENT_EVENT_PA_ORIGINAL_CURRENT_LIFECYCLE_UNVERIFIED')
             join=verify_join_for_plan(p)
             _need(join.get('receipt_verified')is True and join.get('gate') in (True,False),
                   'CURRENT_EVENT_PA_ORIGINAL_RR_CLOCK_COST_UNVERIFIED')
