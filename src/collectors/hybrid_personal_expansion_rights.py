@@ -2,7 +2,7 @@
 The reviewed digest registry must be populated only after independent review of
 provider/account-specific price and retention rights, not metadata directory labels.
 """
-import hashlib,hmac,json,re
+import base64,hashlib,hmac,json,re,sqlite3
 from datetime import datetime,timezone
 from pathlib import Path
 from . import hybrid_twelve_owner as owner
@@ -30,7 +30,10 @@ def load(path,now):
     if path.stat().st_size>32768:raise ValueError('EXPANSION_RIGHTS_SIZE')
     raw=path.read_bytes();pin=digest(raw)
     if pin not in REVIEWED_RIGHTS_SHA256:raise ValueError('EXPANSION_RIGHTS_UNREGISTERED')
-    obj=json.loads(raw)
+    return validate_grant(raw,now)
+
+def validate_grant(raw,now):
+    pin=digest(raw);obj=json.loads(raw)
     fields={'schema','provider','account_plan','valid_from_utc','valid_until_utc','provider_entitlement_evidence_sha256','retention_evidence_sha256','independent_review_evidence_sha256','account_salt','account_binding','scopes','private_only'}
     if (set(obj)!=fields or obj['schema']!=SCHEMA or obj['provider']!=PROVIDER or obj['account_plan']!='basic'
         or obj['private_only'] is not True or not utc(obj['valid_from_utc'])<=now<utc(obj['valid_until_utc'])
@@ -59,3 +62,50 @@ def metadata_window(q,asset,batch):
         _label('D1',d);_label('H4',h)
         return {'D1':d,'H4':h}
     except (ValueError,TypeError,KeyError):return None
+
+# Owner-authorized registration in the existing dedicated private folder. No
+# public repository pins, new Secrets or implicit metadata entitlement.
+REGISTRY_NAME='GDT-production-v1-expansion-policy.json'
+def private_registration(store,now):
+    """Registration is an explicit operator act after independent review.
+    Validate evidence bytes and reviewer decision binding; do not infer its
+    substantive legal truth from hashes. Only owner-controlled private storage
+    can contain this package, and absent/invalid packages admit no expansion.
+    """
+    names=store.names(REGISTRY_NAME)
+    if not names:return None
+    if names!=[REGISTRY_NAME]:raise ValueError('EXPANSION_REGISTRATION_AMBIGUOUS')
+    raw=store.get(REGISTRY_NAME)
+    if len(raw)>1024*1024:raise ValueError('EXPANSION_REGISTRATION_SIZE')
+    obj=json.loads(raw)
+    if set(obj)!={'schema','grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64'} or obj['schema']!='GDT_PRIVATE_EXPANSION_REGISTRATION_V1':raise ValueError('EXPANSION_REGISTRATION_SHAPE')
+    grant_raw,provider,retention,review_raw=[base64.b64decode(obj[k],validate=True) for k in ('grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64')]
+    grant,pin=validate_grant(grant_raw,now)
+    if not provider or not retention or len(grant_raw)>32768:raise ValueError('EXPANSION_EVIDENCE_MISSING')
+    if (digest(provider),digest(retention),digest(review_raw))!=(grant['provider_entitlement_evidence_sha256'],grant['retention_evidence_sha256'],grant['independent_review_evidence_sha256']):raise ValueError('EXPANSION_EVIDENCE_BINDING')
+    review=json.loads(review_raw)
+    wanted={'schema':'GDT_EXPANSION_INDEPENDENT_REVIEW_V1','decision':'APPROVED_PRIVATE_PRICE_AND_RETENTION','provider':grant['provider'],'account_plan':grant['account_plan'],'account_binding':grant['account_binding'],'provider_entitlement_evidence_sha256':digest(provider),'retention_evidence_sha256':digest(retention),'scopes':grant['scopes'],'valid_until_utc':grant['valid_until_utc']}
+    if review!=wanted:raise ValueError('EXPANSION_REVIEW_BINDING')
+    return grant,pin
+
+def admitted_assets(db,q,registered):
+    """Require both actual first-read captures with raw parity before daily admission."""
+    if registered is None:return ()
+    from . import hybrid_twelve_current as intake
+    grant,pin=registered
+    admitted=[]
+    for asset in grant['scopes']:
+        batch='1' if asset in ('G31','G32','G33') else ('2' if asset in ('G34','G35') else '3')
+        try:
+            if metadata_window(q,asset,batch) is None:continue
+            for period in ('D1','H4'):
+                captured=db.execute("SELECT a.scope_id,c.receipt_json,c.original_response FROM attempts a JOIN captures c USING(scope_id) WHERE a.asset=? AND a.period=? AND a.status='CAPTURED'",(asset,period)).fetchall()
+                if not captured:raise ValueError('EXPANSION_FIRST_CAPTURE_MISSING')
+                for sid,receipt,raw in captured:
+                    r=json.loads(receipt);plan=r['request_plan']
+                    if r.get('expansion_rights_sha256')!=pin or r.get('expansion_provider_entitlement_sha256')!=grant['provider_entitlement_evidence_sha256'] or r.get('private_only') is not True or plan.get('personal_expansion') is not True or r['asset']!=asset or r['period']!=period or r['scope_id']!=sid or r.get('body_sha256')!=digest(raw) or r.get('actual_network_verified') is not True or r.get('personal_scope')!='GDT_USER_20261230_PRIVATE_PERSONAL' or not utc(grant['valid_from_utc'])<=utc(r['captured_at_utc'])<utc(grant['valid_until_utc']):raise ValueError('EXPANSION_CAPTURE_BINDING')
+                    _,rows,bad=intake.validate_response(raw,plan,utc(r['captured_at_utc']))
+                    if not rows or rows!=db.execute("SELECT source_label,o,h,l,c FROM rows WHERE scope_id=? ORDER BY source_label",(sid,)).fetchall() or bad!=[x[0] for x in db.execute("SELECT source_label FROM invalid_labels WHERE scope_id=? ORDER BY source_label",(sid,))]:raise ValueError('EXPANSION_CAPTURE_PARITY')
+            admitted.append(asset)
+        except (ValueError,TypeError,KeyError,sqlite3.Error):continue
+    return tuple(admitted)

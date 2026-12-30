@@ -5,3 +5,9 @@
 仅在同一云单写者及原生产互斥组内、现有健康报告备份且已获正式准入的情况下，才可使用 --manual --price-batch 1|2|3 --expansion-rights <合法私有凭据文件>。本版刻意不添加远程workflow输入，不允许自行派发。第一批最多6次OHLC+1次实时Basic usage，后两批各4次OHLC+1次usage；未准入资产跳过，每资产每周期仅一页，先验证metadata收据和有效期，再绑定实际账户密钥（私有HMAC，不输出），请求窗口不得早于供应商最先可用标签。失败/未知状态保留 attempted，跨日仍不重放。实际原始响应、规范化、哈希、时钟和私有权益摘要随已有库保存；不覆盖健康日报内容。若执行器突然中断或备份不确定，查最新实际账本，禁止盲重跑。
 
 这不是扩大正式科学范围；首次价格证据合格后仍需独立检查原始响应和连续性、正式源承认、日常增量及报告接线才能加入正常扫描。当前生产价格、真实新增资产扫描、真实Drive均NOT_RUN。测试使用虚构grant和网络模拟，未注册任何正式权利、没有真实API或Drive调用。
+
+## 日常生产候选接线（当前未部署）
+
+专用私人Drive中唯一精确名称 `GDT-production-v1-expansion-policy.json` 是用户在独立审核实际供应商权益后才登记的操作配置，不属于公开Git或Secrets。只读接入既有私有folder/auth；软件不会生成、自动批准或修改登记。配置schema `GDT_PRIVATE_EXPANSION_REGISTRATION_V1`，含标准Base64的四个私有对象 grant_b64、provider_evidence_b64、retention_evidence_b64、review_evidence_b64。grant字段参见 `hybrid_personal_expansion_rights.validate_grant`；provider、retention必须是合法可保管实际凭证，review为独立审查明确 APPROVED_PRIVATE_PRICE_AND_RETENTION 的精确账户、范围、到期及证据摘要绑定，其schema参见 private_registration。摘要证明内容一致，不证明外部权利文件本身真实性；必须先由监管独立审核。在现有证据不足时不创建该配置。无需逐资产重复批准：同一已审核真实grant可一次覆盖七资产。
+
+私有登记不存在、损坏、过期或权限不明时，旧12资产照常运行，新增标的NOT_RUN。首次有限页仍由同一既有workflow手动选择 price_batch=1/2/3，不能与metadata、恢复、initial seed混用；严格只在统一候选审核部署且真实私有配置登记后执行。保留健康日报，不重放已尝试首读；下一日只接入当前授权有效、已验证同账户、元数据及D1/H4两期现有真实capture原始响应与规范化逐行一致的资产。同一SQLite账本与已有native concurrency锁；旧12优先，新7最多14页，合计最多38页+usage，遵守共享额度及有限等待；不确定窗口重叠禁止重放。正常生产日报与回读报告显示已接入/NOT_RUN，证据及结果保持私人。历史授权换代需要明确复核旧capture在新许可下的合法留存，不自动提升旧记录。科学M5、六扩样与G30不受影响。真实运行、实际权利登记、Drive及部署仍NOT_RUN。

@@ -25,10 +25,16 @@ from . import hybrid_private_report as report,hybrid_phase_paired_report as pair
 def require(v,code):
     if not v:raise ValueError(code)
 
-def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None):
+def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None,registered_expansion=None):
     # For retained legacy sources, caller supplies exact independently pinned
     # receipt hashes; for new personal DB use independently persisted marker.
     receipts=[];values={};invalid=set();caps=[];pages=[]
+    from src.collectors import hybrid_personal_expansion_rights as rights
+    expansion=asset in rights.ASSETS
+    if expansion:
+        require(registered_expansion is not None and asset in registered_expansion[0]['scopes'],'EXPANSION_READ_NOT_REGISTERED')
+        grant,grant_pin=registered_expansion
+        require(rights.utc(grant['valid_from_utc'])<=(analysis_at or datetime.now(timezone.utc))<rights.utc(grant['valid_until_utc']),'EXPANSION_RIGHTS_EXPIRED')
     attempts=c.execute("SELECT scope_id,lower_label,upper_label,plan_sha,status FROM attempts WHERE asset=? AND period=? ORDER BY lower_label",(asset,period)).fetchall()
     require(bool(attempts),'NO_CAPTURE_ATTEMPTS')
     for sid,lo,hi,ps,status in attempts:
@@ -41,6 +47,7 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None):
         else:
             require((r.get('personal_scope')=='GDT_USER_20261230_PRIVATE_PERSONAL' and r.get('actual_network_verified') is True and r.get('source_owner_registered') is False) or admitted_seed(c,asset,period,sid,r),'PERSONAL_CAPTURE_MARKER')
         require((r['scope_id'],r['asset'],r['period'],r['request_start'],r['request_end'],r['plan_sha256'])==(sid,asset,period,lo,hi,ps),'CAPTURE_RECEIPT_IDENTITY')
+        if expansion:require(r.get('expansion_rights_sha256')==grant_pin and r.get('expansion_provider_entitlement_sha256')==grant['provider_entitlement_evidence_sha256'] and r.get('private_only') is True and r['request_plan'].get('personal_expansion') is True,'EXPANSION_CAPTURE_BINDING')
         cap=datetime.fromisoformat(r['captured_at_utc']);require(cap<=datetime.now(timezone.utc),'CAPTURE_FUTURE')
         v,rows,bad=intake.validate_response(raw,r['request_plan'],cap)
         exclude={'schema','rights_receipt_sha256','account_lease_receipt_sha256','actual_network_verified','source_owner_registered'}
@@ -66,7 +73,7 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None):
     return {'asset':asset,'period':period,'frame':f,'frame_sha256':_frame_digest(f)[1],
             'captured_at':max(x[0]for x in caps).isoformat(),'scope_start':min(x[1]for x in caps),
             'scope_upper':max(x[2]for x in caps),'invalid_labels':sorted(invalid),'receipt_sha256s':receipts,
-            'cutoff_diagnostic':tail,
+            'cutoff_diagnostic':tail,'personal_expansion':expansion,
             'price_texts':[v for l in labels[-250:]for v in values[l]]}
 
 def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
@@ -93,7 +100,11 @@ def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
 
 
 def scan_scope(source,daily,*,h4=None,private_root=None):
-    a=source['asset'];period=source['period'];symbol=intake.ASSETS[a].replace('/','')
+    a=source['asset'];period=source['period']
+    if source.get('personal_expansion') is True:
+        from src.collectors.hybrid_personal_expansion_rights import ASSETS
+        symbol=ASSETS[a].replace('/','')
+    else:symbol=intake.ASSETS[a].replace('/','')
     f=source['frame'].iloc[-250:].copy();h=_frame_digest(f)[1];cap=source['captured_at'];tick=None
     texts=source['price_texts']
     if all(re.fullmatch(r'[0-9]+\.[0-9]{1,12}',x)and Decimal(x)>0 for x in texts):
@@ -139,7 +150,7 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
     hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
     if hr is not None:hand['known_higher_path_inventory_receipt']=hr
     result={'schema':'GDT_HYBRID_OWNER_CURRENT_SCAN_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','actual_market':True,'roster_asset_id':a,'period':period,'current_market_label':f.index[-1].isoformat(),'actual_capture_at':cap,'branches':branches,'branch_errors':errors,'candidate_details':hand,'role_inventory':ri,'cutoff_diagnostic':source.get('cutoff_diagnostic') or {'status':'AS_OF_LAST_OBSERVED_NOT_LATEST','latest_market_verified':False}}
-    scope=report._scope_from_owner(result,synthetic=False)
+    scope=report._scope_from_owner(result,synthetic=False,personal_expansion=source.get('personal_expansion') is True)
     scope['scope_reason']='私人已观察行情；名义尾格：'+str(result['cutoff_diagnostic'].get('nominal_status','UNKNOWN'))+'；不证明实际市场最新或历史可知时间；正式净RR未知'
     summary={'asset':a,'period':period,'rows':len(source['frame']),'execution_rows':len(f),'strategy_status':scope['strategy_status'],'strategy_counts':dict(Counter(e['strategy']for e in details)),'candidate_count':len(details),'receipt_sha256s':source['receipt_sha256s'],'raw_normalized_parity':True,'source_frame_sha256':h,'known_local_reference_paths':sum(sum(p.get('gross_scenario_RR') is not None for p in e['known_seven_path_reference']['paths']) for e in details),'formal_net_RR':'UNKNOWN','cutoff_diagnostic':result['cutoff_diagnostic'],**ctx}
     return scope,summary
@@ -166,7 +177,7 @@ def formal_gap_summary(pair_rows):
         'local_corridor_singleton_count':sum(p.get('singleton_local_reference_gross_RR') is not None for p in corridor),
         'conditional_gross_is_not_formal_net':True,'M5':'LOCKED'}
 
-def run(root, assets, output, *, retained_pins=None):
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
     model.verify_definition();scopes=[];summaries=[];errors={};analysis_at=datetime.now(timezone.utc)
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True))as c:
@@ -176,7 +187,7 @@ def run(root, assets, output, *, retained_pins=None):
         for a in assets:
             ps={}
             for p in ('D1','H4'):
-                try:ps[p]=load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at)
+                try:ps[p]=load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at,registered_expansion=registered_expansion)
                 except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
             for p,v in ps.items():
                 try:
