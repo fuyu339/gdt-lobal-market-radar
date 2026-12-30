@@ -289,21 +289,27 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                         lower=max(p['request']['start_date'],windows[p['asset']][p['period']]);upper=p['request']['end_date']
                         if lower>upper:continue
                         p=intake.plan(p['asset'],p['period'],lower,upper,now=stamp,personal_expansion=True)
-                        if db.execute("SELECT 1 FROM attempts WHERE asset=? AND period=? AND status='ATTEMPTED' AND lower_label<=? AND upper_label>=?",(p['asset'],p['period'],upper,lower)).fetchone():
-                            result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXPANSION_UNCERTAIN_OVERLAP_NO_REPLAY'});continue
                     if price_batch is not None and db.execute('SELECT 1 FROM attempts WHERE asset=? AND period=?',(p['asset'],p['period'])).fetchone():
                         result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXISTING_SCOPE_NO_REPLAY'});continue
-                    if db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(owner._scope(p),)).fetchone():
-                        result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXISTING_SCOPE_NO_REPLAY'});continue
-                    # A provider may return a valid page whose last available
-                    # label is earlier than the requested end. Do not repeatedly
-                    # request a narrower subset of that same completed window.
-                    # Disclose the gap and allow the next higher upper label.
-                    if _batch and db.execute(
-                        'SELECT 1 FROM attempts WHERE asset=? AND period=? AND lower_label<=? AND upper_label>=?',
-                        (p['asset'],p['period'],p['request']['start_date'],p['request']['end_date'])
-                    ).fetchone():
-                        result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING'});continue
+                    # Preserve every previously attempted range (including unknown
+                    # transport and successful-but-truncated responses). A new
+                    # daily upper label never authorizes repeating the old
+                    # requested interval. An unattempted incremental tail is
+                    # still eligible; the separate history-gap planner covers
+                    # wholly unattempted older intervals.
+                    req=p['request'];lower=req['start_date'];upper=req['end_date']
+                    overlaps=list(db.execute(
+                        'SELECT upper_label,status FROM attempts WHERE asset=? AND period=? AND lower_label<=? AND upper_label>=?',
+                        (p['asset'],p['period'],upper,lower)))
+                    if overlaps:
+                        uncertain=any(status=='ATTEMPTED' for _,status in overlaps)
+                        result['pages'].append({'asset':p['asset'],'period':p['period'],
+                            'status':'SOURCE_PRIOR_UNKNOWN_WINDOW_NO_REPLAY' if uncertain else 'SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING'})
+                        attempted_upper=max(label for label,_ in overlaps)
+                        if attempted_upper>=upper:continue
+                        if p['period']=='D1':lower=(datetime.fromisoformat(attempted_upper)+timedelta(days=1)).date().isoformat()
+                        else:lower=(datetime.strptime(attempted_upper,intake.H4_FMT)+timedelta(seconds=1)).strftime(intake.H4_FMT)
+                        p=intake.plan(p['asset'],p['period'],lower,upper,now=stamp,personal_expansion=expansion_group)
                     selected.append(p)
                 if selected:result['batch_groups'].append({'assets':list(group),'planned_pages':len(selected)})
                 pending.extend(selected)
@@ -314,7 +320,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                 result['status']='HISTORY_NO_UNATTEMPTED_GAP';return result
             metadata_targets=metadata_pending()
             if not pending and not metadata_targets and not awaiting_gap:
-                result['status']='EXPANSION_FIRST_READ_NO_REPLAY' if price_batch is not None else ('METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'))
+                result['status']='EXPANSION_FIRST_READ_NO_REPLAY' if price_batch is not None else ('METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status') in ('SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING','SOURCE_PRIOR_UNKNOWN_WINDOW_NO_REPLAY') for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'))
                 return result
             if key is None:key=credential_getter()
             if price_batch is not None:rights.match_account(grant,key)
