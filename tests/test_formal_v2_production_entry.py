@@ -34,12 +34,13 @@ def pa(buy):
 
 class TestFormalV2ProductionEntry(unittest.TestCase):
     def test_actual_entry_pa_positive_negative_synthetic_only(self):
-        for buy,wanted in ((100.45,'QUALIFIED'),(103.45,'PROVED_NEGATIVE')):
+        for buy,wanted,rr in ((100.45,'QUALIFIED',2.280254777070064),(103.45,'PROVED_NEGATIVE',.12691466083150868)):
             u,f,a,i,c,h,cut,arc,cost=pa(buy)
             x=run_pa_v2(u,f,a,i,'long',c,h,as_of=cut,quote_archive=arc,timed_cost=cost,synthetic=True)
             self.assertEqual(x['status'],'SYNTHETIC_KERNEL_RUN',x['reason'])
             p=x['formal_paths']['E1']
             self.assertEqual(p['synthetic_classification'],wanted)
+            self.assertAlmostEqual(p['synthetic_net_RR'],rr)
             self.assertIsNone(p['formal_net_RR']);self.assertIsNone(p['formal_rr_pass'])
             self.assertFalse(x['source_authority_verified'])
             self.assertEqual(p['classification'],'UNKNOWN')
@@ -56,6 +57,7 @@ class TestFormalV2ProductionEntry(unittest.TestCase):
         x=run_g_v2(u,f,replace(req,obstacles=replace(req.obstacles,obstacles=())),synthetic=True)
         self.assertEqual(x['formal_paths']['G1']['synthetic_classification'],'QUALIFIED')
         self.assertIsNone(x['formal_paths']['G1']['formal_net_RR'])
+        self.assertGreaterEqual(x['formal_paths']['G1']['synthetic_net_RR'],1.5)
         self.assertFalse(x['source_authority_verified'])
         print('V2_PRODUCTION_G_SHARED_ENTRY_SYNTHETIC_POSITIVE')
 

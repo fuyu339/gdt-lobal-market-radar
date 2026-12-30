@@ -87,7 +87,8 @@ def _verified_paths(plans,synthetic):
             # Never transport a synthetic RR into an actual field.
             rows[p['path_id']]={'classification':'UNKNOWN','formal_net_RR':None,
                   'formal_rr_pass':None,'formal_trade_eligible':None,
-                  'synthetic_classification':v.get('synthetic_classification')}
+                  'synthetic_classification':v.get('synthetic_classification'),
+                  'synthetic_net_RR':receipt.get('synthetic_net_RR') if isinstance(receipt,dict) and v.get('receipt_verified') is True else None}
     return rows
 
 def _origin(u,zone_id,version,bounds,role,stars,period,freeze_at):
