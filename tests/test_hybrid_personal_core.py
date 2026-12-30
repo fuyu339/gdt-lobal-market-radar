@@ -52,6 +52,7 @@ class DailyH4Entry(unittest.TestCase):
         from tests.test_hybrid_g12_entry_priority import G12EntryPriority
         import pandas as pd
         from contextlib import ExitStack
+        from pathlib import Path
         f=pd.DataFrame([(100.,101.,99.,100.,True)]*250,
                        index=pd.date_range('2026-01-01',periods=250,tz='UTC'),
                        columns=['open','high','low','close','is_closed'])
@@ -69,7 +70,9 @@ class DailyH4Entry(unittest.TestCase):
                              ('compact_reference_inventory',{})):
                 st.enter_context(patch.object(m,name,return_value=rv))
             report=st.enter_context(patch.object(m.report,'_scope_from_owner',side_effect=lambda result,**kw: {'strategy_status':{},'private_result':result}))
-            ret,summary=m.scan_scope(source,None,h4=None)
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory() as private_root:
+                ret,summary=m.scan_scope(source,None,h4=None,private_root=Path(private_root))
         self.assertEqual(report.call_count,1)
         x=ret['private_result']['candidate_details']['candidates'][0]
         self.assertEqual(x['h4_aux_obstacle_status'],'H4_SOURCE_NOT_ADMITTED')
@@ -80,4 +83,7 @@ class DailyH4Entry(unittest.TestCase):
         self.assertEqual(len(rows),2)
         self.assertTrue(all(p['weighted_cost_capacity_price_per_unit'] is None for p in rows))
         self.assertIsNone(x['formal_trade_eligible'])
+        self.assertIsNone(x['owner_broker_context']['formal_net_RR'])
+        self.assertEqual(x['owner_broker_context']['status'],'OWNER_BROKER_CONTEXT_MISSING')
+        self.assertEqual(summary['owner_broker_context_statuses'],{'OWNER_BROKER_CONTEXT_MISSING':1})
         self.assertEqual(m.formal_gap_summary([{'detail':x}])['H4_aux_candidate_status_counts'],{'H4_SOURCE_NOT_ADMITTED':1})

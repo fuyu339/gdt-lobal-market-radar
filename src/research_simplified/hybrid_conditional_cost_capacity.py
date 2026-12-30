@@ -33,7 +33,7 @@ def limit(entry,stop,target,direction):
             'weighted_cost_capacity_over_reference_risk':_down(budget/risk)}
 
 
-def evaluate(detail):
+def evaluate(detail, *, include_reference_geometry=False):
     """Rebuild stage and nearest-edge precedence, choose one scenario per path.
 
     Existing higher evidence, even when unknown, is preferred over a more
@@ -114,7 +114,10 @@ def evaluate(detail):
             row['status']='UNKNOWN_CONDITIONAL_TARGET';row['conditional_target_status']=row['H4_aux_status']
             target=rr=None
         if rr is not None and target is not None:
-            try:row.update(limit(p['reference_entry'],p['reference_stop'],target,detail['direction']))
+            try:
+                row.update(limit(p['reference_entry'],p['reference_stop'],target,detail['direction']))
+                if include_reference_geometry:
+                    row['scenario_geometry']={'entry':p['reference_entry'],'stop':p['reference_stop'],'target':target}
             except (ValueError,OverflowError):return []
         out.append(row)
     return out

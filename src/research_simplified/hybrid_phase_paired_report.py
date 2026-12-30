@@ -490,6 +490,8 @@ def _render_lines(d):
             from .hybrid_conditional_cost_capacity import evaluate as conditional_cost_capacity
             cost_capacity=conditional_cost_capacity(c)
             if cost_capacity:details['逐路径条件成本容纳上限（每单位持仓的本品种价格单位；C赢+1.5×C亏≤上限；负值仅指该参考路径零成本不足1.5；实际成本及正式净RR未知）']=cost_capacity
+            if c.get('owner_broker_context') is not None:
+                details['用户提供经纪商报价及六项成本情景（未经独立认证，非正式净RR，未证明真实入场；不计分）']=c['owner_broker_context']
             from .hybrid_seven_obstacle_inventory import corridor_display
             corridor=corridor_display(c)
             if corridor:details['逐布局本地七类障碍保守缓冲空间与毛RR下界（非全局首障碍、非实际净RR；未知近障碍仍保留）']=corridor

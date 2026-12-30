@@ -89,7 +89,7 @@ def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
     return {**counts,'status':'H4_ADVISORY_EVALUATED','candidate_statuses':dict(Counter(e['h4_aux_obstacle_status'] for e in selected))}
 
 
-def scan_scope(source,daily,*,h4=None):
+def scan_scope(source,daily,*,h4=None,private_root=None):
     a=source['asset'];period=source['period'];symbol=intake.ASSETS[a].replace('/','')
     f=source['frame'].iloc[-250:].copy();h=_frame_digest(f)[1];cap=source['captured_at'];tick=None
     texts=source['price_texts']
@@ -128,6 +128,10 @@ def scan_scope(source,daily,*,h4=None):
         except (ValueError,TypeError,KeyError,ArithmeticError):ctx['higher_counts']='UNKNOWN'
     if period=='D1':
         ctx['h4_aux_obstacle_counts']=attach_h4_auxiliary(source,h4,details,analysis_at=datetime.now(timezone.utc))
+    if private_root is not None:
+        from .hybrid_private_broker_context import load,apply
+        bc=load(private_root)
+        ctx['owner_broker_context_statuses']=dict(Counter(apply(e,bc)['status'] for e in details))
     require(all(e['formal_trade_eligible'] is None and e['actual_order'] is False and e['target'] is None and e['reference_RR'] is None for e in details),'FORMAL_UNPROVEN')
     hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
     if hr is not None:hand['known_higher_path_inventory_receipt']=hr
@@ -146,6 +150,7 @@ def formal_gap_summary(pair_rows):
     floors=[p for p in corridor if type(p.get('local_conditional_gross_RR_floor')) in (float,int) and isfinite(p['local_conditional_gross_RR_floor'])]
     conditional=[p for p in paths if type(p.get('gross_scenario_RR')) in (float,int) and isfinite(p['gross_scenario_RR'])]
     return {'candidate_count':len(details),'formal_qualification_unknown_count':sum(x.get('formal_trade_eligible') is None for x in details),
+        'owner_broker_context_statuses':dict(Counter(x.get('owner_broker_context',{}).get('status','OWNER_BROKER_CONTEXT_MISSING') for x in details)),
         'actual_directional_entry_missing':sum(x.get('actual_entry') is None for x in details),
         'cost_unknown':sum(x.get('seven_obstacle_diagnostic',{}).get('cost_status')!='VERIFIED' for x in details),
         'global_first_obstacle_unknown':sum(x.get('higher_obstacle_diagnostic',{}).get('global_first_obstacle') is None for x in details),
@@ -172,7 +177,7 @@ def run(root, assets, output, *, retained_pins=None):
                 except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
             for p,v in ps.items():
                 try:
-                    s,info=scan_scope(v,ps.get('D1'),h4=ps.get('H4'));scopes.append(s);summaries.append(info)
+                    s,info=scan_scope(v,ps.get('D1'),h4=ps.get('H4'),private_root=root);scopes.append(s);summaries.append(info)
                 except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
     require(bool(scopes),'NO_ADMITTED_SCOPE')
     built=paired._build(scopes,synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
