@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime,timezone
 from collections import Counter
 import sqlite3
+from math import isfinite
 from src.collectors.hybrid_personal_catalog import rows as roster_rows
 from src.production.decisions import combine_asset,rank_boards
 
@@ -163,10 +164,26 @@ def _consume(batch,analysis_at,*,synthetic=False,authorized_assets=None):
                      'synthetic_entries':entries if synthetic else None,
                      **coverage,'authorized_scope_complete':True,'target_scope_complete':expected==target,
                      'excluded':ranking['excluded'],'reserve_used':ranking['reserve_used']}
+    # RR evidence from the inventory stays distinct from the separately
+    # computed path-packet report. Count exact actual current receipts, not
+    # synthetic/reference arithmetic, scores, or merely eligible labels.
+    verified_rr=0
+    if not synthetic:
+        for row in rows.values():
+            for plan in row.get('plans',()):
+                receipt=plan.get('formal_path_rr_evidence') or {}
+                value=receipt.get('formal_net_RR')
+                try:
+                    same_clock=_time(receipt.get('actual_known_at'))==cut
+                except (ValueError,TypeError,AttributeError):same_clock=False
+                if (plan.get('formal_path_rr_receipt_verified') is True and
+                        type(value) in (int,float) and isfinite(value) and same_clock):
+                    verified_rr+=1
     # Blockers are diagnostic only, never an inventory-completion input.
     producer={a:r for a,r in batch.producer_blockers if a in scope and isinstance(r,str)}
     return _BoardResult(lane,pools,{'reason_counts':dict(Counter(list(bad.values())+list(producer.values()))),
-                                   'synthetic_only':synthetic,'decision_at':cut.isoformat()})
+                                   'synthetic_only':synthetic,'decision_at':cut.isoformat(),
+                                   'actual_current_inventory_verified_rr_paths':verified_rr if not synthetic and rows else None})
 
 def _scope_allowed(scope,universe):
     from src.collectors import hybrid_personal_catalog as catalog

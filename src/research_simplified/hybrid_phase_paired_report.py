@@ -386,6 +386,9 @@ def _render_lines(d,*,formal_board=None):
        '<p>'+esc(d['lane'])+'；实际生成 UTC '+esc(d['generated_at_utc'])+'；私人限定范围。不是正式交易资格、盈利验证或08:30实际发布。只按可靠下界排序；不补榜、不使用可能上界。原基准保留。</p>']
     if (d.get('report_source') or {}).get('mode')=='MAC_OFFLINE_BACKUP_REFERENCE':
         yield '<p><strong>Mac本地备份参考日报（非云端实时日报）</strong>；备份标记日 '+esc(d['report_source']['backup_marker_day'])+'；本次未联网采集，基础候选来自所选备份；正式资格仅在独立当前证据可证时判断。</p>'
+    rr_state=d['safe_summary'].get('current_inventory_RR')
+    if rr_state is not None:
+        yield '<p>独立正式当前库存净RR验证：'+esc(rr_state['status'])+'；已验证路径数 '+esc(rr_state['verified_current_paths'])+'（与独立局部路径包分开；缺证不是零机会）。</p>'
     modes=('old','v1_0','v1_1','new') if 'v1_1' in d['boards'] else ('old','v1_0','new') if 'v1_0' in d['boards'] else MODES
     if len(modes)==4:
         yield from ['<p>经独立审核的阶段评分1.2（证据归属门禁）；当前同一证据上的原评分、1.0、1.1仅对照，不代表历史首次分数。定义 '+esc(d['stage_score_definition'])+'。仅1.2可靠下界作为新版排名。</p>']

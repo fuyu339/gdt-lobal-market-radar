@@ -17,6 +17,7 @@ class TestV2DailyBoardEntry(unittest.TestCase):
         batch=board.CurrentInventory('PRIVATE_CURRENT_PRODUCT',at,(item,))
         r=board._consume(batch,at,authorized_assets={'G18'})
         self.assertIsNone(r.actual_pool('global'))
+        self.assertIsNone(r.diagnostics['actual_current_inventory_verified_rr_paths'])
         self.assertFalse(r.serialized()['formal_A_board_complete'])
         self.assertFalse(board._consume(board.CurrentInventory('SYNTHETIC_ONLY',at,(item,)),at,synthetic=True,authorized_assets={'G18'}).serialized()['formal_A_board_complete'])
         with tempfile.TemporaryDirectory() as d:
@@ -46,12 +47,16 @@ class TestV2DailyBoardEntry(unittest.TestCase):
             with patch('src.production.integration.current_inventory_producer.produce_actual_current_inventory',return_value=batch) as produce, \
                  patch('src.production.lifecycle.formal_v2_inventory_state._actual_payload',return_value={'routing_fixture':True}) as prepare, \
                  patch('src.production.lifecycle.formal_v2_inventory_state._save',return_value={'instrument_id':'G18','status':'V2_INVENTORY_CHECKPOINTED'}) as save, \
-                 patch('src.production.integration.current_v2_genesis_contexts.assess_verified_v2_genesis_evaluation',return_value={'routing_fixture':True}) as assess, \
+                 patch('src.production.integration.current_v2_genesis_contexts.assess_verified_v2_genesis_evaluation',return_value={'routing_fixture':True,'plans':(
+                     {'formal_path_rr_receipt_verified':True,'formal_path_rr_evidence':{'formal_net_RR':1.8,'actual_known_at':at.isoformat()}},
+                     {'formal_path_rr_receipt_verified':True,'formal_path_rr_evidence':{'formal_net_RR':1.8,'actual_known_at':'2020-01-01T00:00:00Z'}},
+                     {'formal_path_rr_receipt_verified':False,'formal_path_rr_evidence':{'formal_net_RR':999,'actual_known_at':at.isoformat()}})}) as assess, \
                  patch.object(board,'rank_boards',return_value={'boards':{'global_opportunities':[]},'excluded':{},'reserve_used':False}) as rank:
                 result=board.production_current(folder,assets=('G18',),analysis_at=at,state_db=db)
             for call in (produce,prepare,save,assess,rank):call.assert_called_once()
             self.assertEqual(result.diagnostics['event_state_checkpoint']['checkpoint_count'],1)
             self.assertEqual(result.pools['global']['status'],'PARTIAL_VERIFIED_SCOPE')
+            self.assertEqual(result.diagnostics['actual_current_inventory_verified_rr_paths'],1)
             self.assertFalse(result.serialized()['formal_A_board_complete'])
 
     def test_missing_next_day_v2_input_retains_prior_reference(self):
