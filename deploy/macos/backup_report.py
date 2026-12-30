@@ -100,6 +100,20 @@ def main(argv=None):
             ('status','requested_asset_count','verified_latest_asset_count','actual_latest_market_verified')}
         result['formal_A_board_status']={k:{'status':v.get('A_formal',{}).get('status'),
             'displayed_assets':v.get('A_formal',{}).get('displayed_assets')}for k,v in boards.items()if k in ('global','etf')}
+        # The operator can open the compact local reference directly rather
+        # than loading the whole logical HTML. It cannot be published as a
+        # current cloud report; verify its original sidecar bytes and marker.
+        from src.research_simplified.hybrid_private_daily_view import BACKUP_MARK,SUFFIX,MAX_BYTES
+        view=r.get('daily_view')or{}
+        result['compact_reference_status']='MAC_LOCAL_COMPACT_REFERENCE_UNAVAILABLE'
+        if view.get('status')=='PRIVATE_VIEW_PREPARED':
+            try:
+                f=runroot/('report'+SUFFIX);raw=backup.source(f).read_bytes()
+                if (f.name==view.get('file') and 0<len(raw)<=MAX_BYTES and len(raw)==view.get('bytes')
+                        and backup.sha(raw)==view.get('sha256') and raw.decode('utf-8').splitlines()[0]==BACKUP_MARK+' '+a.day):
+                    result['compact_reference_status']='MAC_LOCAL_COMPACT_REFERENCE_READY'
+                    result['private_compact_reference_path']=str(f)
+            except (ValueError,OSError,AttributeError,KeyError,IndexError,TypeError):pass
         backup.write(runroot/'offline-receipt.json',backup.canonical(result));print(json.dumps(result,sort_keys=True));return 0
     except Exception as e:
         reason=str(e) if isinstance(e,ValueError) and re.fullmatch('[A-Z0-9_]+',str(e)) else type(e).__name__
