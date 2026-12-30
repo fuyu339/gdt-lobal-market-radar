@@ -256,7 +256,7 @@ def _scan_jobs(jobs,workers):
 
 
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None):
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None):
     started=time.perf_counter()
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
     model.verify_definition();scopes=[];summaries=[];errors={}
@@ -264,7 +264,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     require(analysis_at.tzinfo is not None and analysis_at<=datetime.now(timezone.utc),'PERSONAL_CORE_ANALYSIS_CLOCK')
     require(type(workers)is int and workers in (1,2),'PERSONAL_CORE_WORKERS')
     from .hybrid_private_broker_context import load as broker_load
-    bc=broker_load(root,now=analysis_at)
+    bc=broker_context if broker_context is not None else broker_load(root,now=analysis_at)
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True))as c:
         c.execute('PRAGMA trusted_schema=OFF');c.execute('PRAGMA query_only=ON');c.execute('BEGIN')
         require(c.execute('PRAGMA quick_check').fetchone()==('ok',),'DB_INTEGRITY')

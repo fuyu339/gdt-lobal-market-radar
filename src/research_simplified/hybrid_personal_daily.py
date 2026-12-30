@@ -206,6 +206,10 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         try:
             scan_opts={'registered_expansion':registered} if admitted else {}
             if core_workers==2:scan_opts['workers']=2
+            from .hybrid_private_broker_context import load_store
+            broker_clock=datetime.now(UTC);bc=load_store(store,now=broker_clock)
+            result['broker_reference_status']=bc[0]
+            if bc[0]!='OWNER_BROKER_CONTEXT_MISSING':scan_opts.update(broker_context=bc,analysis_at=broker_clock)
             if result.get('reference_context',{}).get('kind')=='REFERENCE_ONLY':scan_opts['reference_context']=result['reference_context']
             d=scan(data,scan_assets,output,**scan_opts)
             scan_elapsed=time.perf_counter()-scan_started

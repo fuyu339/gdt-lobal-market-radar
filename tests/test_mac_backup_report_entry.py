@@ -18,8 +18,10 @@ class BackupEntry(unittest.TestCase):
                 p.chmod(0o600)
             summary='test.run-summary.json';b.write(s/summary,b.canonical({'day':'2026-12-30','status':'PRIVATE_DATA_ONLY','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));hashes={k:ps.digest(s/k) for k in (*v.EXPECTED_DBS,summary)}
             marker=s.parent/('day-2026-12-30-'+v.DB+'.json');b.write(marker,b.canonical({'directory':s.name,'sha256':hashes[v.DB],'databases':sorted(v.EXPECTED_DBS),'hashes':hashes}));pin=ps.digest(marker)
+            from src.research_simplified.hybrid_private_broker_context import FILENAME
+            b.write(b.private(state/'rights')/FILENAME,b'{"not_the_schema":true}')
             cmd=['bash',str(ROOT/'deploy/macos/scan.command'),'--backup-report','2026-12-30'];env={**os.environ,'GDT_MAC_STATE':str(state),'GDT_PYTHON':sys.executable};p=subprocess.run(cmd,env=env,cwd=ROOT,capture_output=True,text=True,timeout=180)
-            self.assertEqual(p.returncode,0,p.stdout+p.stderr);r=json.loads(p.stdout);self.assertEqual(r['status'],'MAC_OFFLINE_BACKUP_REPORT_READY');self.assertEqual(r['coverage_status'],'PARTIAL');self.assertEqual(r['actual_scopes'],1);self.assertFalse(r['actual_latest_market_verified']);self.assertEqual(r['formal_net_RR'],'UNKNOWN');self.assertEqual(r['market_API_calls'],0);self.assertEqual(r['Drive_calls'],0);self.assertTrue(Path(r['private_report_path']).is_file());self.assertEqual(ps.digest(marker),pin);self.assertEqual({k:ps.digest(s/k)for k in hashes},hashes)
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr);r=json.loads(p.stdout);self.assertEqual(r['status'],'MAC_OFFLINE_BACKUP_REPORT_READY');self.assertEqual(r['broker_context'],'OWNER_BROKER_CONTEXT_INVALID');self.assertEqual(r['coverage_status'],'PARTIAL');self.assertEqual(r['actual_scopes'],1);self.assertFalse(r['actual_latest_market_verified']);self.assertEqual(r['formal_net_RR'],'UNKNOWN');self.assertEqual(r['market_API_calls'],0);self.assertEqual(r['Drive_calls'],0);self.assertTrue(Path(r['private_report_path']).is_file());self.assertEqual(ps.digest(marker),pin);self.assertEqual({k:ps.digest(s/k)for k in hashes},hashes)
 
     def test_approved_local_crypto_policy_enables_offline_private_scope_only(self):
         import base64,hashlib

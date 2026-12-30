@@ -65,13 +65,20 @@ def main(argv=None):
                     policy_reason=str(exc) if isinstance(exc,ValueError) and re.fullmatch('[A-Z0-9_]+',str(exc)) else type(exc).__name__
                     registered=None;admitted=();policy_status='INVALID_OR_EXPIRED_LOCAL_GRANT'
             scan_assets=tuple(ALLOWED)+admitted
+            from src.research_simplified.hybrid_private_broker_context import load as broker_load,FILENAME as BROKER_FILENAME
+            broker_clock=datetime.now(timezone.utc);bc=('OWNER_BROKER_CONTEXT_MISSING',{})
+            if (policy_dir/BROKER_FILENAME).exists() or (policy_dir/BROKER_FILENAME).is_symlink():
+                try:
+                    backup.private(policy_dir)
+                    bc=broker_load(policy_dir,now=broker_clock)
+                except (ValueError,OSError):bc=('OWNER_BROKER_CONTEXT_INVALID',{})
             with patch.object(socket.socket,'connect',denied),patch.object(socket.socket,'connect_ex',denied),patch.object(socket,'create_connection',denied),patch.object(socket,'getaddrinfo',denied):
-                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}))
+                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}))
             ps.verify_immutable_backup(dst,hashes[old.DB])
         old.require(attempts==0,'NETWORK_ACCESS_ATTEMPTED')
         old.require(r['status']=='PRIVATE_PERSONAL_REPORT_WRITTEN' and r['M5']=='LOCKED' and r['publication']=='BLOCKED_PRIVATE_ONLY','CORE_RUN_NOT_READY')
         old.require(ps.digest(ps.source(marker))==pin and all(ps.digest(ps.source(s/k))==v for k,v in hashes.items()),'ORIGINAL_SNAPSHOT_CHANGED')
-        result={'status':'MAC_OFFLINE_BACKUP_REPORT_READY','source_mode':'BACKUP_FALLBACK_NOT_LIVE','snapshot_marker_day':a.day,'snapshot_report_day':prev.get('day'),'source_status':prev['status'],'actual_scopes':len(r['scopes']),'required_scopes':2*len(scan_assets),'errors_count':len(r['errors']),'coverage_status':'PARTIAL' if r['errors'] or len(r['scopes'])!=2*len(scan_assets) else ('BASE_12_SCOPES_COMPLETE' if not admitted else 'LOCALLY_AUTHORIZED_SCOPES_COMPLETE'),'expansion':policy_status,'expansion_reason':policy_reason,'expansion_assets_admitted':list(admitted),'expansion_assets_not_run':sorted(set(EXPANSION)-set(admitted)),'actual_latest_market_verified':False,'broker_context':'OWNER_BROKER_CONTEXT_NOT_COPIED','formal_net_RR':r['formal_net_RR'],'private_report_file_count':r['private_report_file_count'],'source_snapshot_unchanged':True,'market_API_calls':0,'Drive_calls':0,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','private_report_path':str(runroot/'report'/'paired-report.zh.html'),'execution_seconds':time.monotonic()-started}
+        result={'status':'MAC_OFFLINE_BACKUP_REPORT_READY','source_mode':'BACKUP_FALLBACK_NOT_LIVE','snapshot_marker_day':a.day,'snapshot_report_day':prev.get('day'),'source_status':prev['status'],'actual_scopes':len(r['scopes']),'required_scopes':2*len(scan_assets),'errors_count':len(r['errors']),'coverage_status':'PARTIAL' if r['errors'] or len(r['scopes'])!=2*len(scan_assets) else ('BASE_12_SCOPES_COMPLETE' if not admitted else 'LOCALLY_AUTHORIZED_SCOPES_COMPLETE'),'expansion':policy_status,'expansion_reason':policy_reason,'expansion_assets_admitted':list(admitted),'expansion_assets_not_run':sorted(set(EXPANSION)-set(admitted)),'actual_latest_market_verified':False,'broker_context':bc[0],'formal_net_RR':r['formal_net_RR'],'private_report_file_count':r['private_report_file_count'],'source_snapshot_unchanged':True,'market_API_calls':0,'Drive_calls':0,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','private_report_path':str(runroot/'report'/'paired-report.zh.html'),'execution_seconds':time.monotonic()-started}
         backup.write(runroot/'offline-receipt.json',backup.canonical(result));print(json.dumps(result,sort_keys=True));return 0
     except Exception as e:
         reason=str(e) if isinstance(e,ValueError) and re.fullmatch('[A-Z0-9_]+',str(e)) else type(e).__name__

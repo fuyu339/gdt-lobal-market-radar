@@ -16,6 +16,7 @@ from src.production.costs import (CostBasis,CostComponent,COST_NAMES,DIRECTIONS,
 from .hybrid_conditional_cost_capacity import evaluate
 
 FILENAME='broker-cost-reference.json'
+DRIVE_NAME='GDT-production-v1-broker-cost-reference.json'
 SCHEMA='GDT_PRIVATE_OWNER_BROKER_REFERENCE_V1'
 
 def _need(v):
@@ -36,14 +37,35 @@ def _unique(pairs):
     return result
 
 def load(root,*,now=None):
-    """Read solely in existing private data directory; no network or write."""
-    now=now or datetime.now(timezone.utc)
+    """Read solely in an existing private data directory; no network or write."""
     path=Path(root)/FILENAME
     if not path.exists() and not path.is_symlink():return 'OWNER_BROKER_CONTEXT_MISSING',{}
     try:
         owner._private_file(path)
         _need(path.stat().st_size<=1024*1024)
-        raw=path.read_bytes()
+        return parse_reference(path.read_bytes(),now=now)
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError):
+        return 'OWNER_BROKER_CONTEXT_INVALID',{}
+
+
+def load_store(store,*,now=None):
+    """Read the optional owner-maintained scenario packet only from the
+    existing dedicated private store. No keys, new vendor calls, publication,
+    creation, modification, or inference of formal price/cost authority.
+    """
+    try:
+        names=store.names(DRIVE_NAME)
+        if not names:return 'OWNER_BROKER_CONTEXT_MISSING',{}
+        _need(names==[DRIVE_NAME])
+        return parse_reference(store.get(DRIVE_NAME),now=now)
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError):
+        return 'OWNER_BROKER_CONTEXT_UNAVAILABLE_OR_INVALID',{}
+
+
+def parse_reference(raw,*,now=None):
+    now=now or datetime.now(timezone.utc)
+    try:
+        _need(type(raw) is bytes and 0<len(raw)<=1024*1024 and now.tzinfo is not None)
         obj=json.loads(raw,object_pairs_hook=_unique)
         _need(set(obj)=={'schema','entries'} and obj['schema']==SCHEMA
               and isinstance(obj['entries'],list) and len(obj['entries'])<=220)
