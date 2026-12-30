@@ -592,3 +592,52 @@ def bind_verified_replay(requirements,evaluations,*,asset,frames,cutoff,rules_ha
     return {**coverage,"status":"HISTORICAL_REQUIREMENTS_AND_REPLAY_VERIFIED",
             "historical_exhaustive":True,"formal_exhaustive":False,"live_inventory_ready":False,
             "replay_proof":receipt,"reasons":["LIVE_CANDIDATE_EVENT_CONTEXT_ENUMERATION_NOT_RUN"]}
+
+@dataclass(frozen=True)
+class GRLifecycleComponentInput:
+    """One exact nonempty G-R slot proof input; not an inventory certificate."""
+    slot_id:str
+    prior_clock:object
+    signal_clock:object
+    birth_step:dict
+    transition_clocks:tuple=()
+    transition_steps:tuple=()
+
+
+def audit_gr_lifecycle_components(requirements,frames,components):
+    """Independently recompute optional original G-R lifecycle components.
+
+    Runtime must still establish ALL slot evaluations, initial active seed,
+    complete historical transitions and current live candidate contexts.
+    This diagnostic must never substitute a partial result for those gates.
+    """
+    from .historical_lifecycle_v2 import audit_actual_gr_replay_mapping
+    def blocked(reason):return {'status':'NOT_RUN','reason':reason,'verified_components':0,'component_count':0,
+       'components':[],'formal_exhaustive':False,'live_inventory_ready':False}
+    try:
+        if not requirements.get('requirements_verified') or type(components)is not tuple:
+            return blocked('GR_LIFECYCLE_RECONSTRUCTED_REQUIREMENTS_REQUIRED')
+        exact={s.slot_id:s for s in requirements['slots']}
+        if len(exact)!=len(requirements['slots']) or requirements.get('requirements_sha256')!=_digest({
+             'scope':requirements['scope'],'cutoffs':requirements['cutoffs'],'slots':[asdict(s) for s in requirements['slots']]}):
+            return blocked('GR_LIFECYCLE_REQUIREMENT_DIGEST_MISMATCH')
+        if not components:return blocked('GR_LIFECYCLE_COMPONENTS_NOT_SUPPLIED')
+        seen=set();rows=[]
+        for c in components:
+            if type(c)is not GRLifecycleComponentInput or c.slot_id in seen or c.slot_id not in exact:
+                return blocked('GR_LIFECYCLE_COMPONENT_SLOT_OUTSIDE_OR_DUPLICATED')
+            seen.add(c.slot_id);slot=exact[c.slot_id]
+            if slot.method!='G' or slot.rule not in ('G1','G2'):
+                return blocked('GR_LIFECYCLE_COMPONENT_REVERSE_SLOT_REQUIRED')
+            result=audit_actual_gr_replay_mapping(slot,frames,c.prior_clock,c.signal_clock,step=c.birth_step,
+                                  transition_clocks=c.transition_clocks,transition_steps=c.transition_steps)
+            verified=(result.get('lane')=='ACTUAL_HISTORICAL_TECHNICAL_ONLY' and result.get('actual_source_verified')is True
+                      and result.get('slot_replay_binding_verified')is True)
+            reason=result.get('reason')
+            rows.append({'slot_id':slot.slot_id,'status':result.get('replay_mapping_status',result.get('status')),
+                         'technical_mapping_verified':verified,'reason':reason if isinstance(reason,str) and reason.isascii() and reason.replace('_','').isalnum() else 'GR_LIFECYCLE_COMPONENT_UNVERIFIED'})
+        n=sum(x['technical_mapping_verified'] for x in rows)
+        return {'status':'COMPONENTS_VERIFIED_ONLY' if n==len(rows) else 'PARTIAL_OR_UNKNOWN','reason':'FULL_HISTORICAL_AND_LIVE_INVENTORY_REMAINS_SEPARATE',
+                'component_count':len(rows),'verified_components':n,'components':rows,'formal_exhaustive':False,'live_inventory_ready':False}
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError):
+        return blocked('GR_LIFECYCLE_COMPONENT_INPUT_INVALID')
