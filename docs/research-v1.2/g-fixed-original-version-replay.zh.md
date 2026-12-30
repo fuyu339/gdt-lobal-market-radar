@@ -41,3 +41,11 @@
 `g_old_terminal.old_technical_phase` 在原frozen version上逐根执行原GR确认/原advance_event，原GB使用既有独立B/C双时钟技术phase；实际入口只有此前已证原始首触/独立source、并回读终结前每根闭柱原时钟，才能记原preconfirmation终态或最新pending。不会以现价或年龄代替原状态。已确认后六根终止只能通过`prove_actual_old_sixth`真typed source、原始clock、完整六次报价/成本、连续原quote prefix、原始首障碍及标准`_clean_typed_confirmed_step`/GB `_step`显式原EXPIRED状态；边界顺序不明、缺任一quote/clock、历史报价修订仍UNKNOWN。普通GB立即前一柱冻结检查保持原默认，只有已独立验证旧版原生请求走窄旧索引参数。所有结果只是技术状态，无成交、收益或正式A自动资格。
 
 锁定Python3.12.16新增专项 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_fixed_terminal -v`：合成旧GR原三根未确认终止、旧GR/G-B原六根带真实typed fixture tape终止、缺/修订quote拒绝、旧GB原六根未回踩终止与既有i-1默认拒绝，实际3/3通过（0.689秒2项+0.255秒1项）；真实原始证据尚未取得，实际市场NOT_RUN。状态暂不支持超出原clean范围的非清洁真实价格边界或含不确定顺序的历史终止。
+
+### 同一原始动态投影的保守旧版支持
+
+原冻结 §12.9、§25.1、§30.3（`docs/specifications/v4.2-production-original.txt`）要求触区前既有区域和事件冻结。现有 `FrozenZone.lower/upper/frozen_idx` 及 `replay_g` 逐柱使用固定原边界；不可把持续变化的斜线投影重新解释为冻结水平，或凭当前模型反推历史首触。现有 `read_actual_v2_registry` 每次重新识别原native anchor/model、核对native projected_idx、role和bounds，`ZoneRegistry` 几何/物质变更创建新区版本。
+
+窄增量仅允许同一独立实际审阅 trendline/channel 原v1、在全部原闭柱根 **native projected_idx、bounds、原anchor/model/hash/version、react identities、expiry、parent、原registry immutable version均不变**。例如W1自身未换完整native bar时，可跨D1/H4而`projected_at`随执行根变，仍同原冻结几何；每根`DynamicProjection.valid`及原独立actual clock审核必须完成。移动native index、价格边界、model、registry材料、已变版本或其他源不晋级。保持密集区仅中性、Fib共振、§13.2原正式独立角色当前producer仍只证明推动段completion、真实gap原role未证、转换重新准入/旧生命周期未证，不推测新规则。实际 moving model 如何以原版本逐根跟踪未有原native冻结契约，不重写科学。
+
+Python3.12.16新增 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_unchanged_dynamic -v` 2/2（0.072秒），合成trendline/channel同投影模型、移动投影差异、adjunct拒绝；合成old trendline原native G实际首触确认计算，非市场验证。没有实际独立source/registry/quote，正式A仍UNKNOWN。

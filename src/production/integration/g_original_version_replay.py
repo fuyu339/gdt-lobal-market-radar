@@ -75,11 +75,34 @@ def rehearse_fixed_original_version(slot,bars,zone,obstacles,*,symbol,tick):
     try:return _trigger_component(slot,bars,zone,obstacles,symbol=symbol,tick=tick,synthetic=True)
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError)as e:return _base(str(e),synthetic=True)
 
+def _old_origin_member(m,slot,root):
+    """Admit only the exact version whose native frozen bounds stay constant.
+
+    A dynamic model can be unchanged between its own native closes (e.g.
+    a W1 projection across several D1/H4 closes). Source readback separately
+    verifies every root's native projected index/role. No dynamically moving
+    boundary is fed to the frozen original G kernel.
+    """
+    _need(m.stable_id==slot.zone_id and m.active is True and type(m.version)is int and m.version==slot.zone_version==1
+        and m.role==('support' if slot.rule in ('G1','G4') else 'resistance') and m.conversion is None and m.impulse_origin is None,
+        'ORIGINAL_G_UNCHANGED_DIRECTIONAL_FIRST_VERSION_REQUIRED')
+    if m.method=='horizontal':
+        _need(m.dynamic is None,'ORIGINAL_G_FIXED_HORIZONTAL_FIRST_VERSION_REQUIRED')
+    elif m.method in ('trendline','channel'):
+        from src.production.structure.formal_obstacle_v2 import DynamicProjection
+        d=m.dynamic
+        _need(type(d)is DynamicProjection and type(d.recognition)is dict and d.valid(root,m.bounds,m.method)
+              and d.model_version==1,'ORIGINAL_G_DYNAMIC_INDEPENDENT_NATIVE_MODEL_REQUIRED')
+    else:
+        # Density is neutral, Fib adjunct-only. Actual independent impulse
+        # role and gap role are not currently proved by the source producer.
+        raise ValueError('ORIGINAL_G_AUXILIARY_OR_ADJUNCT_ROLE_NOT_ADMITTED')
+    return m
+
 def _raw_member(snapshot,slot):
     m=[v for v in snapshot.universe.members if v.stable_id==slot.zone_id]
-    _need(len(m)==1,'ORIGINAL_G_ACTIVE_MEMBER_MISSING_OR_DUPLICATE');m=m[0]
-    _need(m.method=='horizontal' and m.active is True and type(m.version)is int and m.version==slot.zone_version==1 and m.conversion is None and m.dynamic is None and m.impulse_origin is None,'ORIGINAL_G_FIXED_HORIZONTAL_FIRST_VERSION_REQUIRED')
-    return m
+    _need(len(m)==1,'ORIGINAL_G_ACTIVE_MEMBER_MISSING_OR_DUPLICATE')
+    return _old_origin_member(m[0],slot,snapshot.universe.root)
 
 def _registry_member(snapshot,clock,slot):
     root=snapshot.universe.root
@@ -92,13 +115,23 @@ def _registry_member(snapshot,clock,slot):
     return v
 
 def _member_binding(m):
-    return (m.stable_id,m.version,m.method,m.period,m.role,m.active,m.bounds,_utc(m.created_at),_utc(m.confirmed_at),_utc(m.known_at),m.stars,m.parent_id)
+    common=(m.stable_id,m.version,m.method,m.period,m.role,m.active,m.bounds,_utc(m.created_at),_utc(m.confirmed_at),_utc(m.known_at),m.stars,m.parent_id)
+    if m.method not in ('trendline','channel'):return common
+    d=m.dynamic
+    # projected_at differs with each execution root; original native index
+    # and geometry must not. Every root was independently verified by
+    # verify_actual_clock, including exact projection and valid expiry at
+    # that root. The stable model/reaction identity cannot be swapped.
+    return common+(d.anchors,d.slope,d.intercept_lower,d.intercept_upper,d.projected_idx,
+        d.projected_bounds,d.raw_model_digest,d.model_version,_utc(d.expiry_at),
+        d.recognition['recognition_sha256'],m.reaction_ids,m.causal_linkage_digest)
 
 def verify_fixed_original_version_replay(slot,frames,clocks,*,initial_as_of,latest_decision_at):
     """Actual typed first admission + every reviewed closed root to signal.
 
     Requires independently verified previous raw absence and genuine original
-    registry genesis. For a fixed horizontal old version only, prove no
+    registry genesis. For an unchanged horizontal or unchanged native dynamic
+    projection of an old version only, prove no
     unobserved role interruption: registry suffix alone is not sufficient,
     because a zone can disappear/reappear under same material/version.
     Returns technical result and exact original typed archives to callers;

@@ -8,7 +8,7 @@ import pandas as pd
 from .historical_inventory import _iso,_utc,CandidateSlot
 from .formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
 from .g_original_version_replay import (verify_fixed_original_version_replay,
-    OldFixedVersionReplayInput,run_actual_fixed_original_version,map_actual_fixed_old_g_candidate,_map_native_proved_event)
+    OldFixedVersionReplayInput,run_actual_fixed_original_version,map_actual_fixed_old_g_candidate,_map_native_proved_event,_old_origin_member)
 from .current_event_candidate_v2 import _canonical
 from .formal_v2_transport import PreparedRequest
 
@@ -29,9 +29,8 @@ def _old_clock_scope(slot,frames,clocks):
         _need(type(c)is V2SnapshotClockEvidence,'OLD_G_GENESIS_ORIGINAL_ROOT_MISSING')
         matches=[m for m in c.universe.members if m.stable_id==slot.zone_id]
         if not matches:break
-        _need(len(matches)==1 and matches[0].method=='horizontal' and matches[0].version==slot.zone_version==1
-              and matches[0].active is True and matches[0].conversion is None and matches[0].dynamic is None
-              and matches[0].impulse_origin is None,'OLD_G_GENESIS_UNCHANGED_FIXED_HORIZONTAL_REQUIRED')
+        _need(len(matches)==1,'OLD_G_GENESIS_UNCHANGED_ORIGINAL_MEMBER_REQUIRED')
+        _old_origin_member(matches[0],slot,c.universe.root)
         j-=1
     _need(j>=29 and j+1<i-1,'OLD_G_GENESIS_ORIGINAL_ADMISSION_OUTSIDE_REVIEW')
     old={_iso(t):clocks[(slot.timeframe,_iso(t))]for t in f.index[j:i+1]}
