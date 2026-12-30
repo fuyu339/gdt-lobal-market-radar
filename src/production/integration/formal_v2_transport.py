@@ -123,15 +123,16 @@ class PreparedRequest:
     as_of:object=None
     db_path:Path|None=None
     registry_scope:str|None=None
+    current_source_snapshot_id:str|None=None
     synthetic:bool=False
     def dispatch(self):
         from . import formal_v2_kernels as k
         if self.strategy=='PA':
             fn=k.run_synthetic_pa_v2 if self.synthetic else k.run_pa_v2
-            args={} if self.synthetic else {'synthetic':False,'db_path':self.db_path,'registry_scope':self.registry_scope}
+            args={} if self.synthetic else {'synthetic':False,'db_path':self.db_path,'registry_scope':self.registry_scope,'current_source_snapshot_id':self.current_source_snapshot_id}
             return fn(self.universe,self.frames,self.asset,self.signal_idx,self.direction,self.context,self.historical,as_of=self.as_of,quote_archive=self.quote_archive,timed_cost=self.timed_cost,**args)
         fn=k.run_synthetic_g_v2 if self.synthetic else k.run_g_v2
-        return fn(self.universe,self.frames,self.request,**({} if self.synthetic else {'synthetic':False,'db_path':self.db_path,'registry_scope':self.registry_scope}))
+        return fn(self.universe,self.frames,self.request,**({} if self.synthetic else {'synthetic':False,'db_path':self.db_path,'registry_scope':self.registry_scope,'current_source_snapshot_id':self.current_source_snapshot_id}))
 
 def _prepare(x,u,frames,asset,clock_objects,*,db=None,scope=None,synthetic=False):
     need(x.get('schema')==PACKET_SCHEMA and x.get('lane')==('SYNTHETIC_ONLY' if synthetic else 'ACTUAL_REVIEW_ONLY') and u.root.lane==x['lane'],'FORMAL_REQUEST_LANE')
@@ -145,12 +146,14 @@ def _prepare(x,u,frames,asset,clock_objects,*,db=None,scope=None,synthetic=False
         need(q.evidence_kind==c.basis.evidence_kind==('SYNTHETIC' if synthetic else 'ACTUAL'),'FORMAL_QUOTE_COST_LANE')
         ctx=_pa_context(x['context']);need(ctx.cost_basis is None or ctx.cost_basis.evidence_kind==q.evidence_kind,'FORMAL_QUOTE_COST_LANE')
         h=_historical(x['historical'],clock_objects.get('prior'),clock_objects.get('signal'))
-        return PreparedRequest(u,frames,asset,'PA',x['signal_idx'],x['direction'],ctx,h,quote_archive=q,timed_cost=c,as_of=x['as_of'],db_path=db,registry_scope=scope,synthetic=synthetic)
+        if not synthetic:need(v._time(x['as_of'])==v._time(x['analysis_at']),'FORMAL_REQUEST_DECISION_CLOCK')
+        return PreparedRequest(u,frames,asset,'PA',x['signal_idx'],x['direction'],ctx,h,quote_archive=q,timed_cost=c,as_of=x['as_of'],db_path=db,registry_scope=scope,current_source_snapshot_id=x.get('current_source_snapshot_id'),synthetic=synthetic)
     shape(x,common|{'g_request'});need(x.get('strategy')=='G','FORMAL_STRATEGY_UNKNOWN')
     req=_g_request(x['g_request'],frames,zone_clock=clock_objects.get('zone'),obstacle_clock=clock_objects.get('obstacle'),confirmation_clock=clock_objects.get('confirmation'),synthetic=synthetic)
+    if not synthetic:need(v._time(req.cutoff)==v._time(x['analysis_at']) and v._time(req.market_as_of)==v._time(x['market_as_of']),'FORMAL_REQUEST_DECISION_CLOCK')
     q=req.quote;need(q is not None and q.quote_archive is not None and q.timed_cost is not None and q.quote_archive.evidence_kind==q.timed_cost.basis.evidence_kind==('SYNTHETIC' if synthetic else 'ACTUAL'),'FORMAL_QUOTE_COST_LANE')
     need(q.quote.cost_basis is None or q.quote.cost_basis.evidence_kind==q.quote_archive.evidence_kind,'FORMAL_QUOTE_COST_LANE')
-    return PreparedRequest(u,frames,asset,'G',request=req,db_path=db,registry_scope=scope,synthetic=synthetic)
+    return PreparedRequest(u,frames,asset,'G',request=req,db_path=db,registry_scope=scope,current_source_snapshot_id=x.get('current_source_snapshot_id'),synthetic=synthetic)
 
 def materialize_synthetic(packet,frames,asset):
     x=_json(packet) if type(packet)is bytes else packet
@@ -190,7 +193,7 @@ def load_actual_evidence(root,packet_name='request.json',*,trust_bytes=None,anal
         need(not any(Path(str(p)+s).exists() or Path(str(p)+s).is_symlink() for s in ('-wal','-shm','-journal')),'FORMAL_SOURCE_IMMUTABLE_SIDECAR')
     query=ActualAttentionRequest(db,x['current_source_snapshot_id'],iid,u.root.execution_timeframe,market,decision)
     frames,source,_=_approved_current_source(query,market,decision,lambda *a,**k:None)
-    need(_utc_nested_prefix_receipt(frames,market,decision,iid,source)['verified'] is True,'FORMAL_SOURCE_NESTING_UNVERIFIED')
+    need(market==frames[u.root.execution_timeframe].index[-1] and _utc_nested_prefix_receipt(frames,market,decision,iid,source)['verified'] is True,'FORMAL_SOURCE_NESTING_UNVERIFIED')
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
         row=conn.execute('SELECT metadata_json FROM instruments WHERE snapshot_id=? AND instrument_id=?',(query.snapshot_id,iid)).fetchone();need(row is not None,'FORMAL_CURRENT_ASSET_MISSING');asset=json.loads(row[0])
     clocks=x['clocks'];roles={'prior','signal'} if x['strategy']=='PA' else {'zone','obstacle','confirmation'}
