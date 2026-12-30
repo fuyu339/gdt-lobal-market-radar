@@ -70,38 +70,87 @@ def _bound_step(slot,step,proof,clock,frames,t):
     _actual_current_source(step.universe.root,step.frames,step.db_path,step.current_source_snapshot_id,q.market_as_of,q.cutoff,step.native_calendar)
     return replace(q,zone=zone,obstacles=obs,approved_structure_frames=step.frames)
 
-def clean_old_sixth_window(slot,phase,requests,*,synthetic):
-    """Exact original clean step functions including explicit sixth expiry."""
+def _old_closed_native_window(slot,phase,requests,*,synthetic,allow_verified_terminal=False):
+    """Original verified native step helpers, exact immutable old origin.
+
+    A short tape is not a current or terminal result unless original native
+    terminal and first closed quote agree. The ordinary clean sixth route
+    retains its six-step requirement. No progression after first terminal.
+    """
     from .historical_lifecycle_v2 import _clean_typed_confirmed_step,_require_continuation_payload
     from .gb_confirmed_quote_v2 import _step
-    ci=phase['confirmation_index'];need(type(ci)is int and len(requests)==6,'OLD_G_TERMINAL_EXACT_SIX_TYPED_STEPS_REQUIRED')
+    ci=phase['confirmation_index'];supplied=len(requests)
+    need(type(ci)is int and 1<=supplied<=6 and (allow_verified_terminal or supplied==6),
+         'OLD_G_TERMINAL_EXACT_SIX_TYPED_STEPS_REQUIRED')
     old=requests[0].zone.zone.frozen_idx;need(old<slot.signal_idx-1,'OLD_G_TERMINAL_ORIGINAL_FREEZE_REQUIRED')
-    previous=None;receipts=[]
+    previous=None;receipts=[];native_status=None
     if slot.rule in ('G1','G2'):
         event=phase['event'];need(event['status']=='CONFIRMED' and event['confirmed_age']==0,'OLD_G_TERMINAL_GR_CONFIRMED_ROOT_REQUIRED')
         for n,q in enumerate(requests,1):
             need(q.zone.zone==requests[0].zone.zone and q.obstacles.obstacles==requests[0].obstacles.obstacles,'OLD_G_TERMINAL_ORIGINAL_ARCHIVE_REVISED')
             if previous is not None:_require_continuation_payload(previous,q,synthetic)
-            receipt=_clean_typed_confirmed_step(event,slot,q,ci,n,synthetic=synthetic)
+            receipt=_clean_typed_confirmed_step(event,slot,q,ci,n,synthetic=synthetic,allow_verified_terminal=allow_verified_terminal)
             receipts.append(receipt);event=receipt['event'];previous=q
-        need(event['status']=='EXPIRED' and event['confirmed_age']==6 and receipts[-1]['original_g_status']=='EXPIRED','OLD_G_TERMINAL_ORIGINAL_GR_SIXTH_NOT_PROVED')
+            if receipt.get('closed_terminal_proof') is not None:
+                need(event['status'] in ('INVALID','COMPLETED','MISSED') and event['status']==receipt['closed_terminal_proof']['status']
+                     and event['confirmed_age']==n and event['actual_fill'] is None and event['actual_pnl'] is None,
+                     'OLD_G_TERMINAL_ORIGINAL_GR_CLOSED_TERMINAL_UNVERIFIED')
+                native_status=event['status'];break
+        if native_status is None:
+            need(event['status']=='EXPIRED' and event['confirmed_age']==6 and receipts[-1]['original_g_status']=='EXPIRED',
+                 'OLD_G_TERMINAL_ORIGINAL_GR_SIXTH_NOT_PROVED')
+            native_status='EXPIRED'
     else:
         ph=phase['phase']
-        need(ph.get('status')=='EXPIRED' and ph.get('confirmed_age')==6 and ph.get('last_processed_index')==ci+6,
-             'OLD_G_TERMINAL_ORIGINAL_GB_SIXTH_PHASE_NOT_PROVED')
+        if allow_verified_terminal and ph.get('status')in ('INVALID','COMPLETED','MISSED'):
+            n=ph['last_processed_index']-ci
+            need(1<=n<=supplied and ph.get('confirmed_age')==n,'OLD_G_TERMINAL_ORIGINAL_GB_CLOSED_PHASE_UNVERIFIED')
+            requests=requests[:n]
+        else:
+            need(ph.get('status')=='EXPIRED' and ph.get('confirmed_age')==6 and ph.get('last_processed_index')==ci+6 and supplied==6,
+                 'OLD_G_TERMINAL_ORIGINAL_GB_SIXTH_PHASE_NOT_PROVED')
         for n,q in enumerate(requests,1):
-            receipts.append(_step(q,ph,n,previous,synthetic=synthetic,original_frozen_idx=old));previous=q
-        need(receipts[-1]['original_status']=='EXPIRED'and receipts[-1]['confirmed_age']==6,'OLD_G_TERMINAL_ORIGINAL_GB_SIXTH_NOT_PROVED')
-    return {'status':'EXPIRED','last_bar':requests[-1].frame.bars.index[ci+6],'receipts':tuple(receipts),'actual_source_verified':not synthetic}
+            receipt=_step(q,ph,n,previous,synthetic=synthetic,original_frozen_idx=old,allow_verified_terminal=allow_verified_terminal)
+            receipts.append(receipt);previous=q
+            if receipt.get('closed_terminal_proof') is not None:
+                need(n==len(requests) and receipt['original_status']==receipt['closed_terminal_proof']['status'],
+                     'OLD_G_TERMINAL_ORIGINAL_GB_CLOSED_TERMINAL_UNVERIFIED')
+                native_status=receipt['original_status'];break
+        if native_status is None:
+            need(receipts[-1]['original_status']=='EXPIRED'and receipts[-1]['confirmed_age']==6,'OLD_G_TERMINAL_ORIGINAL_GB_SIXTH_NOT_PROVED')
+            native_status='EXPIRED'
+    n=len(receipts);last=requests[n-1].frame.bars.index[ci+n]
+    return {'status':native_status,'last_bar':last,'receipts':tuple(receipts),'unused_later_packets':supplied-n,
+            'actual_source_verified':not synthetic,'technical_only':True,'actual_fill':None,'actual_pnl':None}
 
-def prove_actual_old_sixth(slot,frames,phase,proof,clocks,steps):
-    """Proof/phase are obtained only from the immediately executed actual slot."""
+def clean_old_sixth_window(slot,phase,requests,*,synthetic):
+    """Original complete clean six-step contract, unchanged default."""
+    return _old_closed_native_window(slot,phase,requests,synthetic=synthetic)
+
+def old_closed_terminal_window(slot,phase,requests,*,synthetic):
+    """Old bound native terminal proof; cannot promote a short active tape."""
+    return _old_closed_native_window(slot,phase,requests,synthetic=synthetic,allow_verified_terminal=True)
+
+def prove_actual_old_closed_terminal(slot,frames,phase,proof,clocks,steps,*,allow_verified_terminal=True):
+    """Proof/phase obtained only from immediately executed actual slot."""
     from .historical_lifecycle_v2 import _clock_identity
-    f=frames[slot.timeframe];ci=phase['confirmation_index'];need(type(ci)is int and ci+6<len(f) and len(steps)==6,'OLD_G_TERMINAL_EXACT_TYPED_TAPE_MISSING')
+    f=frames[slot.timeframe];ci=phase['confirmation_index'];n=len(steps)
+    need(type(ci)is int and type(steps)is tuple and 1<=n<=6 and ci+n<len(f) and (allow_verified_terminal or n==6),
+         'OLD_G_TERMINAL_EXACT_TYPED_TAPE_MISSING')
     cc=clocks[slot.timeframe,_iso(f.index[ci])]
     requests=[]
-    for step,t in zip(steps,f.index[ci+1:ci+7]):
+    # GB phase supplies exact first terminal index. Do not require post-
+    # terminal packet data, but never truncate a required earlier step.
+    if allow_verified_terminal and slot.rule in ('G3','G4') and phase['phase'].get('status') in ('INVALID','COMPLETED','MISSED'):
+        end=phase['phase']['last_processed_index']-ci
+        need(1<=end<=n,'OLD_G_TERMINAL_ORIGINAL_GB_CLOSED_PHASE_UNVERIFIED')
+        n=end
+    for step,t in zip(steps[:n],f.index[ci+1:ci+n+1]):
         req=_bound_step(slot,step,proof,clocks[slot.timeframe,_iso(t)],frames,t)
         need(_clock_identity(req.quote.confirmation_clock)==_clock_identity(cc),'OLD_G_TERMINAL_ORIGINAL_CONFIRMATION_CLOCK_CHANGED')
         requests.append(req)
-    return clean_old_sixth_window(slot,phase,tuple(requests),synthetic=False)
+    fn=old_closed_terminal_window if allow_verified_terminal else clean_old_sixth_window
+    return fn(slot,phase,tuple(requests),synthetic=False)
+
+def prove_actual_old_sixth(slot,frames,phase,proof,clocks,steps):
+    return prove_actual_old_closed_terminal(slot,frames,phase,proof,clocks,steps,allow_verified_terminal=False)

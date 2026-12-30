@@ -79,7 +79,7 @@ def audit_old_fixed_slot(slot,frames,asset,c,clocks,item,*,previous_slots,previo
         born=proof['event'];eid=_canonical(slot)
         if i==last and born.status in ('WAIT_CONFIRM','WAIT_RETEST'):
             return _row(slot,'PENDING','ORIGINAL_OLD_FIXED_G_FIRST_TRIGGER_LATEST_CLOSE',event_id=eid,last_bar=f.index[i])
-        from .g_old_terminal import old_technical_phase,prove_actual_old_sixth
+        from .g_old_terminal import old_technical_phase,prove_actual_old_closed_terminal
         from src.production.lifecycle import TERMINAL
         signal=old_clocks[slot.cutoff]
         if born.status in ('MISSED','INVALID') and born.last_status_idx==i and 'PATH_UNKNOWN'not in born.flags:
@@ -94,11 +94,18 @@ def audit_old_fixed_slot(slot,frames,asset,c,clocks,item,*,previous_slots,previo
             if phase['status'] in ('WAIT_CONFIRM','WAIT_RETEST') and end==last:
                 return _row(slot,'PENDING','ORIGINAL_OLD_FIXED_G_PRECONFIRM_PENDING',event_id=eid,last_bar=f.index[-1])
             return _unknown(slot,'OLD_G_GENESIS_ORIGINAL_PRECONFIRM_PATH_UNVERIFIED')
-        if last>=ci+6:
-            _verify_post_signal_roots(slot,frames,clocks,signal,c,end=ci+6)
-            sixth=prove_actual_old_sixth(slot,frames,phase,proof,clocks,item.prepared_requests if item is not None else ())
-            _need(sixth.get('status')=='EXPIRED' and sixth.get('actual_source_verified')is True,'OLD_G_GENESIS_ORIGINAL_SIXTH_TERMINAL_UNVERIFIED')
-            return _row(slot,'TERMINAL','ORIGINAL_OLD_FIXED_G_TYPED_SIXTH_CLOSE',event_id=eid,last_bar=sixth['last_bar'])
+        steps=item.prepared_requests if item is not None else ()
+        def terminal_row():
+            # Exact typed prefix from owner index; every root used must be
+            # independent and no later packet is treated as a new event.
+            _need(1<=len(steps)<=6 and ci+len(steps)<=last,'OLD_G_GENESIS_COMPLETE_TYPED_TERMINAL_PREFIX_REQUIRED')
+            _verify_post_signal_roots(slot,frames,clocks,signal,c,end=ci+len(steps))
+            term=prove_actual_old_closed_terminal(slot,frames,phase,proof,clocks,steps)
+            _need(term.get('status') in TERMINAL and term.get('actual_source_verified')is True,'OLD_G_GENESIS_ORIGINAL_CLOSED_TERMINAL_UNVERIFIED')
+            why='ORIGINAL_OLD_FIXED_G_TYPED_SIXTH_CLOSE' if term['status']=='EXPIRED' else 'ORIGINAL_OLD_FIXED_G_TYPED_FIRST_CLOSED_QUOTE_TERMINAL'
+            return _row(slot,'TERMINAL',why,event_id=eid,last_bar=term['last_bar'])
+        if last>=ci+6 or item is not None and item.prepared is None or slot.rule in ('G3','G4') and phase.get('status') in TERMINAL:
+            return terminal_row()
         # Current active slot still requires independently verified exact
         # current quote/cost and native assessment, not a technical state.
         _need(item is not None and type(item.prepared)is PreparedRequest and item.freshness_evidence is not None,
@@ -128,9 +135,18 @@ def audit_old_fixed_slot(slot,frames,asset,c,clocks,item,*,previous_slots,previo
                   and step.native_calendar==step_clock.native_calendar,'OLD_G_GENESIS_POSTCONFIRM_SOURCE_MISMATCH')
             inp=OldFixedVersionReplayInput(slot,step.frames,old_clocks,initial,step.request.cutoff,step.request,step.current_source_snapshot_id,step.native_calendar)
             run=run_actual_fixed_original_version(inp)
-            _map_native_proved_event(slot,run,asset=asset,frame=step.frames[slot.timeframe])
+            try:_map_native_proved_event(slot,run,asset=asset,frame=step.frames[slot.timeframe])
+            except (ValueError,TypeError,AttributeError,KeyError,IndexError):
+                return terminal_row()
         inputs=OldFixedVersionReplayInput(slot,frames,old_clocks,initial,c,p.request,p.current_source_snapshot_id,p.native_calendar)
         r=map_actual_fixed_old_g_candidate(slot,p,inputs,item.freshness_evidence,frames=frames,asset=asset,cutoff=c)
-        return _candidate_row(slot,r,f.index[-1]) if r.get('actual_current_event_verified')is True else _unknown(slot,r.get('reason','OLD_G_GENESIS_CURRENT_NATIVE_EVENT_UNVERIFIED'))
+        if r.get('actual_current_event_verified')is True:return _candidate_row(slot,r,f.index[-1])
+        # Failed current native evaluation may be a true historical terminal;
+        # only independently ordered exact closed native quote proof can
+        # certify it. Otherwise retain the original current failure.
+        if steps:
+            try:return terminal_row()
+            except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,OSError):pass
+        return _unknown(slot,r.get('reason','OLD_G_GENESIS_CURRENT_NATIVE_EVENT_UNVERIFIED'))
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,OSError)as e:
         return _unknown(slot,str(e)if type(e)is ValueError and str(e).isascii()and str(e).replace('_','').isalnum()else 'OLD_G_GENESIS_SLOT_CONTRACT_REJECTED')

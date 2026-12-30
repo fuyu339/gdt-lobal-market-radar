@@ -49,3 +49,9 @@
 窄增量仅允许同一独立实际审阅 trendline/channel 原v1、在全部原闭柱根 **native projected_idx、bounds、原anchor/model/hash/version、react identities、expiry、parent、原registry immutable version均不变**。例如W1自身未换完整native bar时，可跨D1/H4而`projected_at`随执行根变，仍同原冻结几何；每根`DynamicProjection.valid`及原独立actual clock审核必须完成。移动native index、价格边界、model、registry材料、已变版本或其他源不晋级。保持密集区仅中性、Fib共振、§13.2原正式独立角色当前producer仍只证明推动段completion、真实gap原role未证、转换重新准入/旧生命周期未证，不推测新规则。实际 moving model 如何以原版本逐根跟踪未有原native冻结契约，不重写科学。
 
 Python3.12.16新增 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_unchanged_dynamic -v` 2/2（0.072秒），合成trendline/channel同投影模型、移动投影差异、adjunct拒绝；合成old trendline原native G实际首触确认计算，非市场验证。没有实际独立source/registry/quote，正式A仍UNKNOWN。
+
+### 独立真实旧版非clean已终止路径
+
+与普通原G新增 `g_terminal_quote_v2.verify_closed_native_terminal`、原GR/GB typed step复用：旧版已经过原first-admission/同版本完整原钟、真old archive绑定、逐后确认闭柱独立源校验。允许真实首个清晰闭柱原状态 COMPLETED、INVALID、MISSED 及完整六根EXPIRED；只用原native状态与同一根**单侧**OHLC保护/目标、首个确切bid/ask冲突、原报价顺序及canonical transition的共同确认，不另造规则。短活动prefix和缺/迟到报价、both-hit、开柱或不明确顺序绝不晋升终止。后续packet不能复活。原普通六根clean入口保持默认严格。全部历史真实source仍必须独立重新核验，尚无实际A资格。
+
+新增锁定Python3.12.16 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_nonclean_terminal -v` 3/3（2项0.904秒及1项0.244秒）；原old frozen f40 GR/GB的native已确认后清晰保护/目标终态、首次参考价已到目标MISSED、short active/缺/迟报价/双边界及后续packet不复活；合成限定，零实际API/Drive。
