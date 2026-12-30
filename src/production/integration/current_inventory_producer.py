@@ -187,8 +187,15 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
         root=transport.private_dir(Path(directory));pins=_current_trust(root,assets)
         if not pins:
             return CurrentInventory(LANE,now,(),tuple((a,'FORMAL_A_CURRENT_TRUST_NOT_REGISTERED') for a in sorted(assets)))
-        trust=transport._read(root,'trust.json',transport.MAX_REVIEW);x=transport._json(trust,transport.MAX_REVIEW)
-        _need(type(x)is dict and set(x)=={'schema','requests'} and x['schema']==transport.TRUST_SCHEMA and type(x['requests'])is dict,'FORMAL_A_PATH_TRUST_SHAPE')
+        path_trust=root/'trust.json'
+        if path_trust.exists() or path_trust.is_symlink():
+            trust=transport._read(root,'trust.json',transport.MAX_REVIEW);x=transport._json(trust,transport.MAX_REVIEW)
+            _need(type(x)is dict and set(x)=={'schema','requests'} and x['schema']==transport.TRUST_SCHEMA and type(x['requests'])is dict,'FORMAL_A_PATH_TRUST_SHAPE')
+        else:
+            # A current official genesis may independently prove no born
+            # candidates. Missing trade registry cannot manufacture a path;
+            # any born slot requiring actual packets remains unresolved.
+            trust=None;x={'requests':{}}
         # Keep each actual read-only registry alive until independent history
         # computations and the original runner finish. No dispatch replay.
         with ExitStack() as stack:
