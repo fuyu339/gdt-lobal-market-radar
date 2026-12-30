@@ -123,7 +123,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
     Local daily lock covers this sequence; shared production.lock covers DB mutations.
     """
     now=now or datetime.now(UTC)
-    if advance_registered_expansion:
+    if advance_registered_expansion or enable_registered_expansion:
         original_getter=credential_getter
         cached=[]
         def credential_getter():
@@ -154,6 +154,15 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             return result
         outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock',**capture_opts)
         admitted=tuple(outcome.get('expansion_assets',())) if registered else ()
+        if registered is not None and outcome['status'] in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL') and any(scope.get('incremental') is True for scope in registered[0]['scopes'].values()):
+            # Existing FX daily first, then registered previously captured
+            # crypto UTC increment. First new crypto pages remain after-report.
+            try:
+                cr=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock',registered_expansion=registered,crypto_price=True,crypto_incremental=True)
+                result['crypto_incremental']={k:cr.get(k) for k in ('status','actual_requests','confirmed_http_200')}
+                if cr['status']=='CRYPTO_INCREMENTAL_CAPTURED':admitted=tuple(dict.fromkeys((*admitted,*cr.get('expansion_assets',()))))
+            except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['crypto_incremental']={'status':'BLOCKED_PREVIOUS_SNAPSHOT_RETAINED'}
+
         if enable_registered_expansion:
             from src.collectors import hybrid_personal_expansion_rights as rights
             result['expansion_coverage']={'admitted':list(admitted),'not_run':sorted(set(rights.ASSETS)-set(admitted))}

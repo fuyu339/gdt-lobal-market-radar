@@ -36,8 +36,32 @@ class DailyFreshness(unittest.TestCase):
         self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'MAC_DAILY_BACKUP_OK')
         self.assertNotEqual(self.marker().read_bytes(),first)
         self.assertEqual(len(list((self.mac/'backups').glob('snapshot-*'))),2)
-        with patch.object(self.store,'names',side_effect=AssertionError('unnecessary repeat cloud listing')):
+        with patch.object(b,'reconstruct',side_effect=AssertionError('unchanged generation must not download data again')):
             self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'ALREADY_BACKED_UP_TODAY')
+    @patch.object(b,'day',return_value='2026-12-31')
+    def test_same_day_ready_report_newer_data_generation_is_backed_up(self,_):
+        self.publish('20261230T214000000000Z','2026-12-31')
+        self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'MAC_DAILY_BACKUP_OK')
+        old=self.marker().read_bytes();oldmeta=json.loads(old)
+        # Ordinary same-day post-report expansion updates only database,
+        # preserving the actual report file and logical date.
+        with closing(sqlite3.connect(self.data/self.db)) as db:
+            db.execute('INSERT INTO sample VALUES (2)');db.commit()
+        report=self.reports/'20261230T214000000000Z.run-summary.json'
+        with patch.object(b,'datetime',wraps=datetime) as clock:
+            clock.now.return_value=datetime.strptime('20261230T221000000000Z','%Y%m%dT%H%M%S%fZ').replace(tzinfo=timezone.utc)
+            b.publish(self.cloud,self.store,self.db,[report])
+        self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'MAC_DAILY_BACKUP_OK')
+        new=json.loads(self.marker().read_bytes());self.assertNotEqual(new['manifest'],oldmeta['manifest'])
+        self.assertEqual(new['hashes'][report.name],oldmeta['hashes'][report.name])
+        with closing(sqlite3.connect(self.mac/'backups'/new['directory']/self.db)) as c:self.assertEqual(c.execute('SELECT n FROM sample ORDER BY n').fetchall(),[(1,),(2,)])
+        with patch.object(b,'reconstruct',side_effect=AssertionError('same generation re-download')):
+            self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'ALREADY_BACKED_UP_TODAY')
+        with patch.object(self.store,'names',side_effect=ValueError('DRIVE_UNAVAILABLE_NOT_CORRUPT')):
+            with self.assertRaisesRegex(ValueError,'UNAVAILABLE'):b.pull(self.mac,self.store,self.db)
+        self.assertEqual(json.loads(self.marker().read_bytes()),new)
+        self.assertEqual(len(list((self.mac/'backups'/'day-marker-history').glob('*.json'))),1)
+
     @patch.object(b,'day',return_value='2026-12-31')
     def test_partial_then_ready_and_unknown_transport_preserves_previous(self,_):
         self.publish('20261230T213500000000Z','2026-12-31',False)

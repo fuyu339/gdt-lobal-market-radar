@@ -1,18 +1,21 @@
 """Recompute a private local backup; never collect or publish."""
 import argparse,json,os,platform,re,socket,sys,tempfile,time,shutil
-from datetime import date
+from datetime import date,datetime,timezone
+from contextlib import closing
+import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
 from deploy.macos import private_state as ps,verify_private_core_offline as old
 from src.collectors.hybrid_personal_collector import ALLOWED
-from src.collectors.hybrid_personal_expansion_rights import ASSETS as EXPANSION
+from src.collectors import hybrid_personal_expansion_rights as rights,hybrid_personal_crypto as crypto
+EXPANSION={**rights.ASSETS,**crypto.ASSETS}
 from src.research_simplified import hybrid_personal_core as core,hybrid_simple_backup as backup
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--state',required=True,type=Path);p.add_argument('--day',required=True);a=p.parse_args(argv)
-    started=time.monotonic(); attempts=0
+    started=time.monotonic(); attempts=0;policy_status='NOT_CHECKED';policy_reason=None
     def denied(*args,**kwargs):
         nonlocal attempts
         attempts+=1
@@ -32,15 +35,45 @@ def main(argv=None):
         outroot=backup.private(state/'offline-backup-reports');runroot=Path(tempfile.mkdtemp(prefix=a.day+'-',dir=outroot))
         with tempfile.TemporaryDirectory(prefix='.source-',dir=runroot) as tmp:
             source=Path(tmp);dst=source/old.DB;shutil.copyfile(ps.source(s/old.DB),dst);dst.chmod(0o600);ps.verify_immutable_backup(dst,hashes[old.DB]);old.require(backup.integrity(dst),'SQLITE_INTEGRITY_FAILED')
+            # Optional one-time owner-held exact reviewed policy, never
+            # download credentials or create new permission during offline run.
+            registered=None;admitted=();policy_status='NO_LOCAL_GRANT'
+            policy_dir=state/'rights';policy=policy_dir/rights.REGISTRY_NAME
+            if policy.exists() or policy.is_symlink():
+                try:
+                    backup.private(policy_dir)
+                    local_policy=backup.source(policy)
+                    old.require(0<local_policy.stat().st_size<=1024*1024,'LOCAL_POLICY_SIZE')
+                    raw=local_policy.read_bytes()
+                    class LocalPolicy:
+                        def names(self,name):return [name] if name==rights.REGISTRY_NAME else []
+                        def get(self,name):
+                            if name!=rights.REGISTRY_NAME:raise ValueError('LOCAL_POLICY_SCOPE')
+                            return raw
+                    registered=rights.private_registration(LocalPolicy(),datetime.now(timezone.utc))
+                    # Legacy verifier returns only the market/summary pins;
+                    # read quota pin from the same still-immutable marker.
+                    old.require(ps.digest(ps.source(marker))==pin,'ORIGINAL_SNAPSHOT_CHANGED')
+                    qp=source/'personal-quota.sqlite';qpin=json.loads(marker.read_bytes())['hashes'][qp.name]
+                    shutil.copyfile(ps.source(s/qp.name),qp);qp.chmod(0o600)
+                    ps.verify_immutable_backup(qp,qpin);old.require(backup.integrity(qp),'SQLITE_INTEGRITY_FAILED')
+                    hashes[qp.name]=qpin
+                    with closing(sqlite3.connect(dst.as_uri()+'?mode=ro',uri=True)) as db,closing(sqlite3.connect(qp.as_uri()+'?mode=ro',uri=True)) as q:
+                        admitted=tuple(rights.admitted_assets(db,q,registered))+tuple(crypto.admitted_assets(db,registered,datetime.now(timezone.utc)))
+                    policy_status='VALID_LOCAL_GRANT'
+                except (ValueError,TypeError,KeyError,OSError,sqlite3.Error) as exc:
+                    policy_reason=str(exc) if isinstance(exc,ValueError) and re.fullmatch('[A-Z0-9_]+',str(exc)) else type(exc).__name__
+                    registered=None;admitted=();policy_status='INVALID_OR_EXPIRED_LOCAL_GRANT'
+            scan_assets=tuple(ALLOWED)+admitted
             with patch.object(socket.socket,'connect',denied),patch.object(socket.socket,'connect_ex',denied),patch.object(socket,'create_connection',denied),patch.object(socket,'getaddrinfo',denied):
-                r=core.run(source,ALLOWED,runroot/'report')
+                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}))
             ps.verify_immutable_backup(dst,hashes[old.DB])
         old.require(attempts==0,'NETWORK_ACCESS_ATTEMPTED')
         old.require(r['status']=='PRIVATE_PERSONAL_REPORT_WRITTEN' and r['M5']=='LOCKED' and r['publication']=='BLOCKED_PRIVATE_ONLY','CORE_RUN_NOT_READY')
         old.require(ps.digest(ps.source(marker))==pin and all(ps.digest(ps.source(s/k))==v for k,v in hashes.items()),'ORIGINAL_SNAPSHOT_CHANGED')
-        result={'status':'MAC_OFFLINE_BACKUP_REPORT_READY','source_mode':'BACKUP_FALLBACK_NOT_LIVE','snapshot_marker_day':a.day,'snapshot_report_day':prev.get('day'),'source_status':prev['status'],'actual_scopes':len(r['scopes']),'required_scopes':2*len(ALLOWED),'errors_count':len(r['errors']),'coverage_status':'PARTIAL' if r['errors'] or len(r['scopes'])!=2*len(ALLOWED) else 'BASE_12_SCOPES_COMPLETE','expansion':'NOT_RUN_NO_LOCAL_GRANT','expansion_assets_not_run':sorted(EXPANSION),'actual_latest_market_verified':False,'broker_context':'OWNER_BROKER_CONTEXT_NOT_COPIED','formal_net_RR':r['formal_net_RR'],'private_report_file_count':r['private_report_file_count'],'source_snapshot_unchanged':True,'market_API_calls':0,'Drive_calls':0,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','private_report_path':str(runroot/'report'/'paired-report.zh.html'),'execution_seconds':time.monotonic()-started}
+        result={'status':'MAC_OFFLINE_BACKUP_REPORT_READY','source_mode':'BACKUP_FALLBACK_NOT_LIVE','snapshot_marker_day':a.day,'snapshot_report_day':prev.get('day'),'source_status':prev['status'],'actual_scopes':len(r['scopes']),'required_scopes':2*len(scan_assets),'errors_count':len(r['errors']),'coverage_status':'PARTIAL' if r['errors'] or len(r['scopes'])!=2*len(scan_assets) else ('BASE_12_SCOPES_COMPLETE' if not admitted else 'LOCALLY_AUTHORIZED_SCOPES_COMPLETE'),'expansion':policy_status,'expansion_reason':policy_reason,'expansion_assets_admitted':list(admitted),'expansion_assets_not_run':sorted(set(EXPANSION)-set(admitted)),'actual_latest_market_verified':False,'broker_context':'OWNER_BROKER_CONTEXT_NOT_COPIED','formal_net_RR':r['formal_net_RR'],'private_report_file_count':r['private_report_file_count'],'source_snapshot_unchanged':True,'market_API_calls':0,'Drive_calls':0,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','private_report_path':str(runroot/'report'/'paired-report.zh.html'),'execution_seconds':time.monotonic()-started}
         backup.write(runroot/'offline-receipt.json',backup.canonical(result));print(json.dumps(result,sort_keys=True));return 0
     except Exception as e:
         reason=str(e) if isinstance(e,ValueError) and re.fullmatch('[A-Z0-9_]+',str(e)) else type(e).__name__
-        print(json.dumps({'status':'MAC_OFFLINE_BACKUP_REPORT_BLOCKED','reason':reason,'network_attempts':attempts,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','execution_seconds':time.monotonic()-started}));return 3
+        print(json.dumps({'status':'MAC_OFFLINE_BACKUP_REPORT_BLOCKED','reason':reason,'expansion':policy_status,'expansion_reason':policy_reason,'network_attempts':attempts,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','execution_seconds':time.monotonic()-started}));return 3
 if __name__=='__main__':raise SystemExit(main())

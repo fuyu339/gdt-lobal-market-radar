@@ -262,13 +262,16 @@ def pull(state,store,database):
     need(DBNAME.fullmatch(database),'DB_NAME')
     with locked(state):
         backup=private(state/'backups'); day_label=day(); marker=backup/('day-'+day_label+'-'+database+'.json')
-        damaged_marker=False; prior=None
+        damaged_marker=False; prior=None;prior_ready=False
         if marker.exists():
             m=json.loads(source(marker).read_bytes())
             need(type(m.get('directory')) is str and m['directory'].startswith('snapshot-') and STAMP.fullmatch(m['directory'][9:]),'LOCAL_BACKUP_MARKER')
             if _local_snapshot_matches(backup/m['directory'],m['hashes'],m['databases']):
-                if database!='current-product.sqlite' or _personal_report_ready(backup/m['directory'],m,day_label):
-                    return {'status':'ALREADY_BACKED_UP_TODAY'}
+                if database!='current-product.sqlite':return {'status':'ALREADY_BACKED_UP_TODAY'}
+                # A complete report does not freeze its data generation:
+                # same-day legitimate post-report collection can publish
+                # a newer manifest while report bytes stay unchanged.
+                prior_ready=_personal_report_ready(backup/m['directory'],m,day_label)
                 need(type(m.get('manifest')) is str and m['manifest'].startswith(PREFIX+'manifest-'+m['directory'][9:]+'-')
                      and HEX.fullmatch(m['manifest'].rsplit('-',1)[-1]),'LOCAL_BACKUP_MARKER')
                 prior=m
@@ -278,7 +281,7 @@ def pull(state,store,database):
         name,m=entry
         if prior is not None:
             if name==prior['manifest']:
-                return {'status':'MAC_BACKUP_AWAITING_CURRENT_REPORT'}
+                return {'status':'ALREADY_BACKED_UP_TODAY' if prior_ready else 'MAC_BACKUP_AWAITING_CURRENT_REPORT'}
             # A temporarily stale remote listing is not loss or permission to
             # point the local day marker at an older generation.
             need(m['created']>prior['directory'][9:],'CLOUD_GENERATION_REGRESSED_OR_CONFLICT')

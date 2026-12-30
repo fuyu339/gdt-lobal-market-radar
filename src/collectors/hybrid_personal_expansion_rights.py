@@ -42,7 +42,7 @@ def validate_grant(raw,now):
     from . import hybrid_personal_crypto as crypto
     for a,s in obj['scopes'].items():
         if a in crypto.ASSETS:
-            if s!=crypto.scope_spec(a):raise ValueError('EXPANSION_CRYPTO_RIGHTS_SCOPE')
+            if not crypto.scope_ok(a,s):raise ValueError('EXPANSION_CRYPTO_RIGHTS_SCOPE')
             continue
         if a not in ASSETS or s!={'symbol':ASSETS[a],'periods':['D1','H4'],'private_history':True}:raise ValueError('EXPANSION_RIGHTS_SCOPE')
     return obj,pin
