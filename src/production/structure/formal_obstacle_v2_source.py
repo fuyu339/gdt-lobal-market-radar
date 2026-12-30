@@ -272,7 +272,7 @@ def _utc_nested_prefix_receipt(frames,cutoff,decision_at,instrument_id,source_id
     out["receipt_sha256"]=_sha(out)
     return out
 
-def _read_approved(request,asset,config,matrix,granted,market,decision):
+def _read_approved(request,asset,config,matrix,granted,market,decision,native_calendar=None):
     path=_safe_db_path(request.db_path,create=False)
     _require(path is not None,"APPROVED_DATABASE_UNAVAILABLE")
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as db:
@@ -300,6 +300,12 @@ def _read_approved(request,asset,config,matrix,granted,market,decision):
         # Exact source contract: a UTC crypto label cannot authorize a
         # different provider, archive or venue's bar calendar.
         source=next(iter(source_ids));contract=_source_calendar_contract(asset,source,config[1])
+        schedule=None
+        if native_calendar is not None:
+            from .formal_native_fx_calendar import parse_registered
+            schedule=parse_registered(native_calendar,asset=asset,source_id=source,config=config,matrix=matrix,
+                                       snapshot_id=request.snapshot_id,market=market,decision=decision)
+            contract=schedule['contract']
         _require(contract is not None,"SOURCE_SPECIFIC_CALENDAR_RESOLVER_NOT_IMPLEMENTED")
         frames={}
         for tf in periods:
@@ -331,13 +337,20 @@ def _read_approved(request,asset,config,matrix,granted,market,decision):
                 raw.append(v)
             f=pd.DataFrame(raw);f.index=pd.DatetimeIndex([_utc(v["bar_end"]) for v in raw])
             _require(f.index.is_unique and f.index.is_monotonic_increasing,tf+"_DUPLICATE_OR_NONMONOTONIC_BAR")
-            expected=_source_calendar_expected_starts(f,tf,market,asset,source,config[1])
+            if schedule is None:
+                expected=_source_calendar_expected_starts(f,tf,market,asset,source,config[1])
+            else:
+                from .formal_native_fx_calendar import expected_starts
+                expected=expected_starts(f,tf,schedule)
             _,bad,q=validate_bars(raw,decision.to_pydatetime(),expected_starts=expected)
             _require(not bad and q["continuity_verified"],tf+"_INDEPENDENT_OHLC_CALENDAR_VALIDATION_FAILED")
             frames[tf]=f
+    if schedule is not None:
+        from .formal_native_fx_calendar import exact_h4_nesting
+        _require(exact_h4_nesting(frames,schedule),"NATIVE_FX_COMPLETE_H4_NESTING_UNVERIFIED")
     return frames,source
 
-def _approved_current_source(request,market,decision,stage):
+def _approved_current_source(request,market,decision,stage,*,native_calendar=None):
     """One exact source/rights boundary for both initial and event scans."""
     config=load_config();matrix=load_matrix()
     matches=[a for a in config[0]["instruments"] if a["instrument_id"]==request.instrument_id]
@@ -352,9 +365,13 @@ def _approved_current_source(request,market,decision,stage):
     stage("PRIVATE_SOURCE_SCOPE",verified=True,matrix_sha256=digest(matrix),source_ids=tuple(sorted(allowed)))
     granted={r.source_id for r in authorizations if r.matrix_producer_ready}
     _require(bool(granted),"SOURCE_MATRIX_QUALITY_INTAKE_GATE_UNVERIFIED")
-    calendar_contracts={source:c for source in granted if (c:=_source_calendar_contract(asset,source,config[1])) is not None}
+    if native_calendar is None:
+        calendar_contracts={source:c for source in granted if (c:=_source_calendar_contract(asset,source,config[1])) is not None}
+    else:
+        from .formal_native_fx_calendar import canonical_contract
+        calendar_contracts={source:c for source in granted if (c:=canonical_contract(asset,source,config[1])) is not None}
     _require(bool(calendar_contracts),"SOURCE_SPECIFIC_CALENDAR_RESOLVER_NOT_IMPLEMENTED")
     stage("SOURCE_CALENDAR_ADAPTER_SCOPE",adapter_scope_verified=True,actual_calendar_verified=False,
           source_contract_sha256=tuple((source,_sha(c)) for source,c in sorted(calendar_contracts.items())))
-    frames,source=_read_approved(request,asset,config,matrix,granted,market,decision)
+    frames,source=_read_approved(request,asset,config,matrix,granted,market,decision,**({} if native_calendar is None else {'native_calendar':native_calendar}))
     return frames,source,calendar_contracts[source]

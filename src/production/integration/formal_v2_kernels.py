@@ -48,7 +48,7 @@ def _actual_readback(u,frames,clock,db_path,registry_scope):
 
 
 
-def _actual_current_source(r,frames,db_path,source_snapshot_id,market,as_of):
+def _actual_current_source(r,frames,db_path,source_snapshot_id,market,as_of,native_calendar=None):
     """Bind later/current bars too, not just the frozen signal prefix."""
     from src.production.structure.formal_obstacle_v2_source import ActualAttentionRequest,_approved_current_source
     try:
@@ -56,7 +56,7 @@ def _actual_current_source(r,frames,db_path,source_snapshot_id,market,as_of):
         if market>cutoff or cutoff>pd.Timestamp.now(tz='UTC'):
             raise ValueError('V2_ACTUAL_CURRENT_MARKET_OR_DECISION_INVALID')
         request=ActualAttentionRequest(db_path,source_snapshot_id or r.snapshot_id,r.instrument_id,r.execution_timeframe,market,cutoff)
-        approved,_,_=_approved_current_source(request,market,cutoff,lambda *a,**k:None)
+        approved,_,_=_approved_current_source(request,market,cutoff,lambda *a,**k:None,**({} if native_calendar is None else {'native_calendar':native_calendar}))
         if (set(approved)!=set(frames) or any(not f.equals(approved[k]) for k,f in frames.items())):
             raise ValueError('V2_ACTUAL_CURRENT_SOURCE_FRAME_MISMATCH')
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,OSError,sqlite3.Error):
@@ -96,7 +96,7 @@ def _origin(u,zone_id,version,bounds,role,stars,period,freeze_at):
     x=next((v for v in u.members if v.stable_id==zone_id),None)
     if (x is None or x.version!=version or x.bounds!=bounds or x.role!=role or x.stars!=stars or x.period!=period or _time(x.known_at)>_time(freeze_at)):raise ValueError('V2_FROZEN_ORIGIN_PAYLOAD_MISMATCH')
 
-def run_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quote_archive,timed_cost,synthetic=False,db_path=None,registry_scope=None,current_source_snapshot_id=None):
+def run_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quote_archive,timed_cost,synthetic=False,db_path=None,registry_scope=None,current_source_snapshot_id=None,native_calendar=None):
     """Feed all V2 legal §29.1 obstacle types to genuine typed PA adapter."""
     try:
         r,t=_root(u,frames,synthetic);_quote(quote_archive,timed_cost,synthetic)
@@ -119,7 +119,7 @@ def run_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quo
             _actual_readback(u,frames,historical.signal_clock,db_path,registry_scope)
             if historical.obstacle_set_verified is not True or tuple(historical.obstacles)!=obs:
                 raise ValueError('V2_ACTUAL_TYPED_ARCHIVE_NOT_EXACT_ADMITTED_SET')
-            _actual_current_source(r,frames,db_path,current_source_snapshot_id,max(frame.index[-1] for frame in frames.values()),as_of)
+            _actual_current_source(r,frames,db_path,current_source_snapshot_id,max(frame.index[-1] for frame in frames.values()),as_of,native_calendar)
             h=historical
         result=evaluate_pa_adapter(frames,asset,r.snapshot_id,signal_idx,direction,context,h,as_of=as_of,synthetic_fixture=synthetic,quote_archive=quote_archive,timed_cost=timed_cost,
                     market_as_of=None if synthetic else max(frame.index[-1] for frame in frames.values()))
@@ -128,7 +128,7 @@ def run_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quo
         return _completed(u,result,synthetic,paths,len(obs))
     except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError,sqlite3.Error,OSError)as ex:return _blocked(str(ex)if ex.__class__ is ValueError else 'V2_PA_INPUT_MALFORMED')
 
-def run_g_v2(u,frames,request,*,synthetic=False,db_path=None,registry_scope=None,current_source_snapshot_id=None):
+def run_g_v2(u,frames,request,*,synthetic=False,db_path=None,registry_scope=None,current_source_snapshot_id=None,native_calendar=None):
     """Feed V2 archive to G; independently map role-effective close/index."""
     try:
         r,t=_root(u,frames,synthetic)
@@ -163,7 +163,7 @@ def run_g_v2(u,frames,request,*,synthetic=False,db_path=None,registry_scope=None
             if not isinstance(request.approved_structure_frames,dict) or any(k not in request.approved_structure_frames
                     or not v.equals(request.approved_structure_frames[k]) for k,v in frames.items() if k!=f.timeframe):
                 raise ValueError('V2_ACTUAL_G_STRUCTURE_FRAMES_NOT_EXACT')
-            _actual_current_source(r,frames,db_path,current_source_snapshot_id,request.market_as_of,request.cutoff)
+            _actual_current_source(r,frames,db_path,current_source_snapshot_id,request.market_as_of,request.cutoff,native_calendar)
         result=run_g_adapter(request)
         from .g_adapter import decision_plan_from_g_event
         plans=[decision_plan_from_g_event(e,evidence=result.evidence) for e in result.events.values()]

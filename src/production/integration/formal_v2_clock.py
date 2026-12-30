@@ -22,6 +22,7 @@ class V2SnapshotClockEvidence:
     independent_review_bytes:bytes
     independently_registered_review_sha256:str
     source_snapshot_id:str|None=None
+    native_calendar:object|None=None
 
 @dataclass(frozen=True)
 class V2Zone:
@@ -109,6 +110,11 @@ def _parse_review(c):
     needed={'schema','universe_digest','registry_scope','source_snapshot_id','registry_member_binding_sha256','reviewed_at',
             'actual_clock_reference','chronology','methods','members','exclusions','fusions',
             'higher_retracement','higher_structure_verified','higher_context_reference'}
+    if c.native_calendar is not None:
+        from src.production.structure.formal_native_fx_calendar import NativeFXCalendarEvidence
+        if type(c.native_calendar)is not NativeFXCalendarEvidence or x.get('native_calendar_sha256')!=c.native_calendar.independently_registered_sha256:
+            raise ValueError('V2_NATIVE_CALENDAR_REVIEW_PIN_MISMATCH')
+        needed.add('native_calendar_sha256')
     if (set(x)!=needed or x['schema']!='GDT_V2_INDEPENDENT_FORMAL_REVIEW_V1' or x['universe_digest']!=u.proof_digest
         or x['registry_scope']!=c.registry_scope or x['source_snapshot_id']!=(c.source_snapshot_id or r.snapshot_id) or not isinstance(x['source_snapshot_id'],str) or not x['source_snapshot_id'] or _time(x['reviewed_at'])!=_time(r.actual_verified_at)
         or not _reference(x['actual_clock_reference'])):raise ValueError('V2_INDEPENDENT_REVIEW_SCOPE_OR_CLOCK_INVALID')
@@ -150,7 +156,7 @@ def verify_actual_clock(c,frames,*,snapshot_id,instrument_id,timeframe,market_as
         if set(frames)!=set(PERIODS):return None
         used={k:f.loc[f.index<=market] for k,f in frames.items()}
         if historical_prefix_digests(used,market)!=dict(r.prefix_digests) or _availability_digests(used,market,deadline)!=dict(r.availability_digests):return None
-        reviewed=read_actual_v2_registry(u,db_path=c.db_path,registry=c.registry,registry_scope=c.registry_scope,source_snapshot_id=x['source_snapshot_id'])
+        reviewed=read_actual_v2_registry(u,db_path=c.db_path,registry=c.registry,registry_scope=c.registry_scope,source_snapshot_id=x['source_snapshot_id'],**({} if c.native_calendar is None else {'native_calendar':c.native_calendar}))
         if not all(reviewed.get(k)is True for k in ('source_verified','prefix_verified','candidate_registry_verified',
              'independent_methods_recomputed','typed_raw_identity_verified','typed_roles_reconciled')):return None
         if reviewed.get('registry_member_binding_sha256')!=x['registry_member_binding_sha256']:return None
@@ -158,7 +164,7 @@ def verify_actual_clock(c,frames,*,snapshot_id,instrument_id,timeframe,market_as
         # which the candidate registry cannot independently assert. Source is
         # read again to confirm the specific admitted native price prefix.
         q=ActualAttentionRequest(c.db_path,x['source_snapshot_id'],r.instrument_id,r.execution_timeframe,market,deadline)
-        approved,_,_=_approved_current_source(q,market,deadline,lambda *a,**k:None)
+        approved,_,_=_approved_current_source(q,market,deadline,lambda *a,**k:None,**({} if c.native_calendar is None else {'native_calendar':c.native_calendar}))
         if historical_prefix_digests(approved,market)!=dict(r.prefix_digests):return None
         asset=next(a for a in load_config()[0]['instruments'] if a['instrument_id']==instrument_id)
         d=build_market_snapshot(approved,market,asset_class=asset['asset_class'],data_qualified=True,execution_tf=timeframe)
