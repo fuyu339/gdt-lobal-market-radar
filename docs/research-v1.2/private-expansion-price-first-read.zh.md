@@ -11,3 +11,7 @@
 专用私人Drive中唯一精确名称 `GDT-production-v1-expansion-policy.json` 是用户在独立审核实际供应商权益后才登记的操作配置，不属于公开Git或Secrets。只读接入既有私有folder/auth；软件不会生成、自动批准或修改登记。配置schema `GDT_PRIVATE_EXPANSION_REGISTRATION_V1`，含标准Base64的四个私有对象 grant_b64、provider_evidence_b64、retention_evidence_b64、review_evidence_b64。grant字段参见 `hybrid_personal_expansion_rights.validate_grant`；provider、retention必须是合法可保管实际凭证，review为独立审查明确 APPROVED_PRIVATE_PRICE_AND_RETENTION 的精确账户、范围、到期及证据摘要绑定，其schema参见 private_registration。摘要证明内容一致，不证明外部权利文件本身真实性；必须先由监管独立审核。在现有证据不足时不创建该配置。无需逐资产重复批准：同一已审核真实grant可一次覆盖七资产。
 
 私有登记不存在、损坏、过期或权限不明时，旧12资产照常运行，新增标的NOT_RUN。首次有限页仍由同一既有workflow手动选择 price_batch=1/2/3，不能与metadata、恢复、initial seed混用；严格只在统一候选审核部署且真实私有配置登记后执行。保留健康日报，不重放已尝试首读；下一日只接入当前授权有效、已验证同账户、元数据及D1/H4两期现有真实capture原始响应与规范化逐行一致的资产。同一SQLite账本与已有native concurrency锁；旧12优先，新7最多14页，合计最多38页+usage，遵守共享额度及有限等待；不确定窗口重叠禁止重放。正常生产日报与回读报告显示已接入/NOT_RUN，证据及结果保持私人。历史授权换代需要明确复核旧capture在新许可下的合法留存，不自动提升旧记录。科学M5、六扩样与G30不受影响。真实运行、实际权利登记、Drive及部署仍NOT_RUN。
+
+## 正常日报后的自动余额推进
+
+正式日常入口自动执行：先原12及已合规接入资产的正常扫描、评分、中文日报和私人Drive备份；报告成功回读后才在同一每日/生产锁与免费额度账本内自动推进已登记资产的元数据及首次D1/H4。最多三个固定metadata批次及三个首次读取批次，全部阶段预算仍按原8/min、800/day及本地保守预留/有限等待，每阶段立即保存，报告内容及日状态不改。实际元数据高档、未知、额度不足或失败停止相应后续工作；没有注册不消耗额外额度。实际完成的捕获仅下一次正式日报纳入正常扫描，不重生成同日报。正常日报先完成且不增加逐批人工dispatch。无真实许可时仍NOT_RUN，不能把账号Basic或metadata验通过当成行情权利。G30、六扩样、M5及ETF冻结不变。后续资产须先从冻结目录确认身份、确证数据源/账户合法权限，再扩充固定批次与准入范围；当前其他冻结资产的实际数据源权益未证，不注册、不探价，不编造资产。生产ba0尚未替换、本轮真实API/Drive调用0。

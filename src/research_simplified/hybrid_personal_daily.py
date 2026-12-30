@@ -82,13 +82,19 @@ def restore_v2_from_snapshot(snapshot,destination):
         backup.write(destination/name,raw)
     return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
 
-def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False):
+def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False):
     """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
 
     Only GitHub's single production concurrency group may call cloud mode.
     Local daily lock covers this sequence; shared production.lock covers DB mutations.
     """
     now=now or datetime.now(UTC)
+    if advance_registered_expansion:
+        original_getter=credential_getter
+        cached=[]
+        def credential_getter():
+            if not cached:cached.append(original_getter())
+            return cached[0]
     state=backup.private(Path(state));data=backup.private(state/'data');reports=backup.private(state/'reports')
     day=_stamp(now)
     result={'status':'NOT_RUN','day':day,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','capture':None,'report':None,'backup':None}
@@ -140,11 +146,18 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
                 _set(data,day,'BACKUP_FAILED')
                 raise
         result['status']='PRIVATE_DAILY_COMPLETE' if ready else 'PRIVATE_DATA_SAVED_REPORT_NOT_RUN'
+        # Advance the optional roster only AFTER the healthy report is backed
+        # up. Existing report/score/day DB are kept byte-identical. A failed
+        # optional stage cannot invalidate the report.
+        if ready and advance_registered_expansion and registered is not None:
+            from .hybrid_personal_expansion_after_report import advance
+            try:result['after_report_expansion']=advance(state,store,data,report_files,credential_getter,registered,capture,database=DATA,extra_databases=EXTRA)
+            except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}
         return result
 
 def run_expanded(state,store,credential_getter,**kwargs):
     """Private twelve-asset extension; no remote workflow activation here."""
-    return run(state,store,credential_getter,assets=collector.ALLOWED,capture=collector.collect_batches,enable_registered_expansion=True,**kwargs)
+    return run(state,store,credential_getter,assets=collector.ALLOWED,capture=collector.collect_batches,enable_registered_expansion=True,advance_registered_expansion=True,**kwargs)
 
 def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect_batches,price_rights=None,registered_price=False):
     """Manual bounded discovery; never replaces or recomputes a healthy report."""
