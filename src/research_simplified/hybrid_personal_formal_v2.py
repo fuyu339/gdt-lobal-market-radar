@@ -90,7 +90,7 @@ def _unknown(status,reason=None):
     return {'schema':'GDT_PRIVATE_FORMAL_V2_DAILY_EXECUTION_V1','status':status,
       'reason':reason or status,'lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED',
       'publication':'BLOCKED_PRIVATE_ONLY','formal_net_RR':'UNKNOWN',
-      'formal_path_count':0,'actual_verified_path_count':0,'classified_path_counts':{},
+      'formal_path_count':0,'actual_verified_path_count':0,'actual_fully_eligible_path_count':0,'classified_path_counts':{},
       'formal_path_results':[],'formal_market_inventory_complete':False,
       'formal_A_board_complete':False,'actual_latest_market_verified':False}
 
@@ -98,6 +98,57 @@ def _iso(x):
     t=datetime.fromisoformat(str(x).replace('Z','+00:00'))
     _need(t.tzinfo is not None,'FORMAL_V2_DECISION_CLOCK')
     return t.astimezone(UTC)
+
+def _original_decision(ev,result,key,path,*,synthetic):
+    """Run the original full decision gate on the same in-process adapter plan.
+
+    The RR receipt is a gate-only proof. This separate result can never turn
+    RR>=1.5 alone into eligibility, join unrelated candidates, or rank an
+    incomplete market inventory. Keep the underlying RR receipt untouched.
+    """
+    from src.production.decisions import assess_plan
+    from src.production.integration.formal_rr_join import verify_join_for_plan
+    kr=result.get('kernel_result')
+    default={'status':'FULL_DECISION_UNAVAILABLE','formal_trade_eligible':None,
+             'formal_score':None,'synthetic_strategy_eligible':None,'synthetic_strategy_score':None}
+    try:
+        if ev.strategy=='PA':
+            plans=kr.get('observed_plans',()) if isinstance(kr,dict) else ()
+        else:
+            from src.production.integration.g_adapter import decision_plan_from_g_event
+            plans=[decision_plan_from_g_event(e,evidence=kr.evidence) for e in kr.events.values()] if kr is not None else ()
+        match=[p for p in plans if p.get('path_id')==key]
+        if len(match)!=1:return default
+        plan=match[0];r=ev.universe.root
+        _need(plan.get('snapshot_id')==r.snapshot_id and plan.get('instrument_id')==r.instrument_id
+              and plan.get('timeframe')==r.execution_timeframe,'FORMAL_V2_FULL_DECISION_SCOPE_MISMATCH')
+        join=verify_join_for_plan(plan,allow_synthetic=synthetic)
+        if join.get('receipt_verified') is not True:return default
+        if synthetic:
+            _need(plan.get('synthetic_fixture') is True and path.get('formal_net_RR') is None
+                  and join.get('synthetic_classification')==path.get('synthetic_classification'),'FORMAL_V2_FULL_DECISION_LANE_MISMATCH')
+        else:
+            _need(result.get('source_authority_verified') is True and plan.get('synthetic_fixture') is not True
+                  and join.get('classification')==path.get('classification')
+                  and plan.get('formal_path_rr_evidence',{}).get('receipt_sha256')==path.get('receipt_sha256')
+                  and plan.get('event_id')==path.get('event_id'),'FORMAL_V2_FULL_DECISION_LANE_MISMATCH')
+        # Actual input asset was independently loaded from approved source by
+        # the typed transport. Logical event scope is distinct from the actual
+        # current database snapshot; the adapter verified that binding above.
+        a={**ev.asset,'snapshot_id':r.snapshot_id}
+        decision=assess_plan(a,plan,require_scope=True,allow_synthetic=synthetic)
+        if synthetic:
+            return {**default,'status':'SYNTHETIC_FULL_DECISION_ONLY',
+                    'synthetic_strategy_eligible':decision.get('eligible'),'synthetic_strategy_score':decision.get('score')}
+        # Fail closed if the original consumer somehow ceased to agree that
+        # this exact path had the verified formal RR receipt.
+        if decision.get('formal_path_rr_receipt_verified') is not True:return default
+        eligible=decision.get('eligible')
+        _need(eligible is None or type(eligible)is bool,'FORMAL_V2_FULL_DECISION_INVALID')
+        return {**default,'status':'ACTUAL_FULL_DECISION_AS_OF_ONLY',
+                'formal_trade_eligible':eligible,'formal_score':decision.get('score'),'formal_grade':decision.get('grade'),
+                'reason_codes':list(decision.get('reasons',()))}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError):return default
 
 def execute_materialized(ev,*,assets,analysis_at,synthetic=False):
     """Same production dispatcher for real input and explicit isolated fixture.
@@ -145,10 +196,11 @@ def execute_materialized(ev,*,assets,analysis_at,synthetic=False):
         # event ID. No promotion of a path's RR gate into other qualification gates.
         rows.append({'path_id':key,'instrument_id':r.instrument_id,'timeframe':r.execution_timeframe,
           'snapshot_id':r.snapshot_id,'strategy':strategy,'pool':pool,'decision_at':_iso(decision).isoformat(),
-          'historical_or_current_as_of_only':True,'evidence':q})
+          'historical_or_current_as_of_only':True,'evidence':q,'original_decision':_original_decision(ev,result,key,q,synthetic=synthetic)})
     out['formal_path_results']=rows;out['formal_path_count']=len(rows)
     out['classified_path_counts']=dict(Counter(x['evidence']['classification'] for x in rows))
     out['actual_verified_path_count']=sum(x['evidence'].get('formal_net_RR') is not None for x in rows) if not synthetic else 0
+    out['actual_fully_eligible_path_count']=sum(x['original_decision'].get('formal_trade_eligible') is True for x in rows) if not synthetic else 0
     if synthetic:
         out['status']='FORMAL_V2_SYNTHETIC_REHEARSAL_ONLY'
         out['lane']='SYNTHETIC_ONLY';out['source_authority_verified']=False
@@ -189,6 +241,7 @@ def evaluate(directory,*,assets,analysis_at,input_status=None):
         paths=[row for k,row in distinct.items() if k not in conflicts]
         result.update(formal_path_results=paths,formal_path_count=len(paths),
             actual_verified_path_count=sum(row['evidence'].get('formal_net_RR') is not None for row in paths),
+            actual_fully_eligible_path_count=sum(row['original_decision'].get('formal_trade_eligible') is True for row in paths),
             classified_path_counts=dict(Counter(row['evidence']['classification'] for row in paths)),
             request_count=len(results),request_results=results,request_reason_counts=dict(reasons),
             conflicting_path_identity_count=len(conflicts))
@@ -202,7 +255,7 @@ def evaluate(directory,*,assets,analysis_at,input_status=None):
 def safe_summary(result):
     """Status/count only; no quote, cost, candidate identity, private data hash."""
     return {k:result[k] for k in ('status','formal_net_RR','formal_path_count','actual_verified_path_count',
-            'classified_path_counts','formal_market_inventory_complete','formal_A_board_complete')}
+            'classified_path_counts','actual_fully_eligible_path_count','formal_market_inventory_complete','formal_A_board_complete')}
 
 def main(argv=None):
     """Standalone owner-held actual formal V2 calculation, no cloud or API."""

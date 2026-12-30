@@ -49,6 +49,13 @@ class FormalV2Daily(unittest.TestCase):
             self.assertEqual(match['synthetic_classification'],'QUALIFIED');self.assertGreaterEqual(match['synthetic_net_RR'],1.5)
             self.assertIsNone(match['formal_net_RR']);self.assertFalse(result['source_authority_verified'])
             self.assertEqual(result['actual_verified_path_count'],0)
+            full=next(x['original_decision'] for x in result['formal_path_results'] if x['path_id']==wanted)
+            self.assertIsNone(full['formal_trade_eligible']);self.assertEqual(result['actual_fully_eligible_path_count'],0)
+            # One synthetic PA case passes original decision arithmetic. G1's
+            # verified RR alone is not enough for the separate full decision.
+            if wanted=='E1':self.assertTrue(full['synthetic_strategy_eligible']);self.assertEqual(full['synthetic_strategy_score'],89.0)
+            else:self.assertIsNone(full['synthetic_strategy_eligible'])
+            print('ORIGINAL_FULL_DECISION_SYNTHETIC_ONLY',wanted,full['synthetic_strategy_eligible'],full['synthetic_strategy_score'],flush=True)
             with self.assertRaisesRegex(ValueError,'FORMAL_V2_PREPARED_LANE_MISMATCH'):
                 formal.execute_materialized(prepared,assets=(a['instrument_id'],),analysis_at=formal._iso(decision),synthetic=False)
             print('ACTUAL_ENTRY_SYNTHETIC_ONLY',wanted,match['synthetic_net_RR'],flush=True)
@@ -58,6 +65,8 @@ class FormalV2Daily(unittest.TestCase):
         neg=next(x['evidence'] for x in result['formal_path_results'] if x['path_id']=='E1')
         self.assertEqual(neg['synthetic_classification'],'PROVED_NEGATIVE');self.assertLess(neg['synthetic_net_RR'],1.5)
         self.assertIsNone(neg['formal_net_RR']);self.assertEqual(result['actual_verified_path_count'],0)
+        full=next(x['original_decision'] for x in result['formal_path_results'] if x['path_id']=='E1')
+        self.assertIsNone(full['formal_trade_eligible']);self.assertIsNot(full['synthetic_strategy_eligible'],True)
         print('ACTUAL_ENTRY_SYNTHETIC_ONLY_NEGATIVE',neg['synthetic_net_RR'],flush=True)
 
     def test_missing_unpinned_and_synthetic_evidence_fail_closed(self):
