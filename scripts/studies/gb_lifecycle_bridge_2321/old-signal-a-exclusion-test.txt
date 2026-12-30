@@ -1,0 +1,11 @@
+2026-12-30T13:39:07.506315776Z
+Python 3.12.16
+test_old_generic_unknown_flags_cannot_be_used_as_original_signal_proof (test_old_signal_a_exclusion_v2.TestOldSignalExclusion.test_old_generic_unknown_flags_cannot_be_used_as_original_signal_proof) ... ok
+test_original_pa_and_g_old_signals_not_current (test_old_signal_a_exclusion_v2.TestOldSignalExclusion.test_original_pa_and_g_old_signals_not_current) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.041s
+
+OK
+2026-12-30T13:39:08.046183557Z
+exit=0
