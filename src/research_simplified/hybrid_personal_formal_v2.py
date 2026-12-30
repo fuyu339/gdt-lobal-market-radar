@@ -18,8 +18,9 @@ TRUST_NAME=backup.PREFIX+'formal-v2-review-pins.json'
 SCHEMA='GDT_PRIVATE_FORMAL_V2_INPUT_MANIFEST_V1'
 FOLDER='formal-v2'
 PACKET='request.json'
-REQUIRED={'source.sqlite','registry.sqlite',PACKET}
-NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request\.json|review-[A-Za-z0-9_-]{1,72}\.json)\Z')
+REQUIRED={'source.sqlite','registry.sqlite'}
+REQUEST_NAME=re.compile(r'request(?:-[A-Za-z0-9_-]{1,72})?\.json\Z')
+NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json)\Z')
 REASON=re.compile(r'[A-Z0-9_:,]{1,160}\Z')
 UTC=timezone.utc
 
@@ -44,7 +45,7 @@ def _validate_manifest(raw):
     m=_load(raw)
     _need(type(m)is dict and set(m)=={'schema','files'} and m['schema']==SCHEMA and type(m['files'])is dict,'FORMAL_V2_MANIFEST_SHAPE')
     files=m['files']
-    _need(REQUIRED<=set(files) and len(files)<=64 and all(NAME.fullmatch(n) for n in files),'FORMAL_V2_MANIFEST_FILE_SCOPE')
+    _need(REQUIRED<=set(files) and any(REQUEST_NAME.fullmatch(n) for n in files) and all(NAME.fullmatch(n) for n in files),'FORMAL_V2_MANIFEST_FILE_SCOPE')
     for info in files.values():
         _need(type(info)is dict and set(info)=={'bytes','sha256','segments'} and type(info['bytes'])is int and info['bytes']>0
               and type(info['sha256'])is str and backup.HEX.fullmatch(info['sha256']) and type(info['segments'])is list and info['segments'],'FORMAL_V2_MANIFEST_FILE')
@@ -160,10 +161,41 @@ def execute_materialized(ev,*,assets,analysis_at,synthetic=False):
 def evaluate(directory,*,assets,analysis_at,input_status=None):
     """Actual private daily entry. Not having valid full evidence is normal."""
     if directory is None:return _unknown(input_status or 'FORMAL_V2_EVIDENCE_NOT_REGISTERED')
+    result=_unknown('FORMAL_V2_EVIDENCE_INCOMPLETE_UNKNOWN')
     try:
-        from src.production.integration.formal_v2_transport import load_actual_evidence
-        with load_actual_evidence(Path(directory),PACKET,analysis_at=analysis_at,assets=set(assets)) as ev:
-            return execute_materialized(ev,assets=assets,analysis_at=analysis_at,synthetic=False)
+        from src.production.integration.formal_v2_transport import load_actual_evidence,private_dir,_read,TRUST_SCHEMA
+        root=private_dir(Path(directory))
+        trust=_read(root,'trust.json',1024*1024)
+        parsed=_load(trust)
+        _need(type(parsed)is dict and set(parsed)=={'schema','requests'} and parsed['schema']==TRUST_SCHEMA
+              and type(parsed['requests'])is dict and parsed['requests'] and
+              all(REQUEST_NAME.fullmatch(n) for n in parsed['requests']),'FORMAL_V2_TRUSTED_REQUESTS_INVALID')
+        results=[];reasons=Counter();distinct={};conflicts=set()
+        for name in sorted(parsed['requests']):
+            try:
+                with load_actual_evidence(root,name,trust_bytes=trust,analysis_at=analysis_at,assets=set(assets)) as ev:
+                    one=execute_materialized(ev,assets=assets,analysis_at=analysis_at,synthetic=False)
+            except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error) as e:
+                one=_unknown('FORMAL_V2_EVIDENCE_INCOMPLETE_UNKNOWN',_reason(e))
+            reasons[one['reason']]+=1
+            results.append({'status':one['status'],'reason':one['reason'],'formal_path_count':one['formal_path_count']})
+            for row in one['formal_path_results']:
+                p=row['evidence']
+                # Only independent, same actual path identity may deduplicate.
+                # Conflicting receipts are UNKNOWN; no order-dependent winner.
+                k=(row['instrument_id'],row['snapshot_id'],row['timeframe'],p.get('event_id'),row['path_id'])
+                if k in distinct and distinct[k]!=row:conflicts.add(k)
+                else:distinct[k]=row
+        paths=[row for k,row in distinct.items() if k not in conflicts]
+        result.update(formal_path_results=paths,formal_path_count=len(paths),
+            actual_verified_path_count=sum(row['evidence'].get('formal_net_RR') is not None for row in paths),
+            classified_path_counts=dict(Counter(row['evidence']['classification'] for row in paths)),
+            request_count=len(results),request_results=results,request_reason_counts=dict(reasons),
+            conflicting_path_identity_count=len(conflicts))
+        if result['actual_verified_path_count']:
+            result.update(status='FORMAL_V2_VERIFIED_PATHS_PARTIAL',reason='FORMAL_V2_VERIFIED_RR_PATHS_NOT_COMPLETE_MARKET_INVENTORY',
+                          formal_net_RR='VERIFIED_PATH_RESULTS_PARTIAL')
+        return result
     except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error) as e:
         return _unknown('FORMAL_V2_EVIDENCE_INCOMPLETE_UNKNOWN',_reason(e))
 
