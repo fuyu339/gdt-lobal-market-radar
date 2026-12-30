@@ -40,6 +40,8 @@ class V2VerifiedGenesisCurrentContexts:
     terminal_event_ids:tuple
     pending_methods:tuple
     canonical_slot_states:tuple
+    requirement_scope:dict
+    source_prefix_digests:dict
 
 @dataclass(frozen=True)
 class V2CanonicalSlotState:
@@ -56,6 +58,9 @@ class V2CanonicalSlotState:
     kind:str
     canonical_event_id:str|None
     last_closed_at:str
+    rule:str
+    direction:str
+    zone_freeze_proof_id:str|None
 
 @dataclass(frozen=True)
 class V2VerifiedGenesisAssetEvaluation:
@@ -89,7 +94,7 @@ def _canonical_states(req,review,local):
     for r in review['rows']:
         s=by[r['slot_id']]
         states.append(V2CanonicalSlotState(s.slot_id,s.method,s.timeframe,s.cutoff,s.prior_as_of,s.prior_evidence_id,
-            s.signal_evidence_id,s.zone_id,s.zone_version,r['kind'],r.get('canonical_event_id'),r['last_bar']))
+            s.signal_evidence_id,s.zone_id,s.zone_version,r['kind'],r.get('canonical_event_id'),r['last_bar'],s.rule,s.direction,s.zone_freeze_proof_id))
     states=tuple(sorted(states,key=lambda s:s.slot_id))
     _need(len(states)==len(by)==len({s.slot_id for s in states}),'V2_GENESIS_STATE_SLOT_MEMBERSHIP_MISMATCH')
     _need(_digest(sorted([[s.slot_id,s.kind,s.canonical_event_id,s.last_closed_at] for s in states]))==local.event_state_sha256,
@@ -172,7 +177,7 @@ def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_h
         full=V2VerifiedGenesisCurrentContexts('ACTUAL_REVIEW_ONLY',asset['instrument_id'],snapshot_id,
             _iso(c),_iso(genesis_request.market_as_of),genesis_request.snapshot_id,rules_hash,genesis_evidence.independently_registered_sha256,
             req['requirements_sha256'],local.event_state_sha256,freshness_evidence.independently_registered_sha256,
-            proof,contexts,local.active_event_ids,local.terminal_event_ids,pending,_canonical_states(req,review,local))
+            proof,contexts,local.active_event_ids,local.terminal_event_ids,pending,_canonical_states(req,review,local),scope,prefix)
         return {'status':'ACTUAL_V2_COMPLETE_GENESIS_CURRENT_CONTEXTS','verified_contexts':full,
             'initial_active_seed_verified':True,'actual_current_inventory_complete':True,'formal_exhaustive':True,
             'live_inventory_ready':True,'formal_A_board_complete':False, # ranking separate
@@ -302,6 +307,7 @@ def evaluate_actual_v2_genesis_current_pool(entries,*,authorized_assets,cutoff,r
             _need(type(ev.proof)is V2VerifiedGenesisCurrentContexts and ev.proof.source_lane=='ACTUAL_REVIEW_ONLY'
                 and ev.proof.instrument_id==aid and _utc(ev.proof.decision_at)==c and ev.asset_decision.get('eligible') in (True,False),
                 'V2_GENESIS_POOL_ACTUAL_CURRENT_PROOF_MISMATCH')
+            assess_verified_v2_genesis_evaluation(ev,bases[aid],c)
             rows[aid]=ev
         pools={}
         for pool in ('global','etf'):
@@ -324,3 +330,80 @@ def evaluate_actual_v2_genesis_current_pool(entries,*,authorized_assets,cutoff,r
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:
         out=_blocked(str(ex) if type(ex)is ValueError and str(ex).isascii() and str(ex).replace('_','').isalnum() else 'V2_GENESIS_POOL_CONTRACT_REJECTED')
         return {**out,'actual_evaluations':(), 'pools':{p:{'status':'NOT_RUN_EVIDENCE_INCOMPLETE','entries':None} for p in ('global','etf')}}
+
+def assess_verified_v2_genesis_evaluation(item,canonical_base,cutoff):
+    """Same-process producer -> A board consumer, original decision only.
+
+    This is not a serialized input verifier. The only actual callers are the
+    fixed current producer/evaluator and its board consumer. Recheck all
+    exact immutable proof bindings and original plan decisions, just as the
+    existing V1 board recomputes assessments from its typed runner result.
+    The independent actual source and slot computations remain in the raw
+    evaluator; this function neither invokes them again nor marks V1 replay.
+    """
+    from .runner import CandidateInventory,VerifiedAssetContexts
+    from src.production.__main__ import rule_hash
+    from src.production.decisions import combine_asset
+    import re
+    _need(type(item)is V2VerifiedGenesisAssetEvaluation and type(item.proof)is V2VerifiedGenesisCurrentContexts,
+          'V2_GENESIS_CONSUMER_EXACT_TYPED_ACTUAL_EVALUATION_REQUIRED')
+    p=item.proof;a=item.asset;c=_utc(cutoff);scope=p.requirement_scope
+    sha=lambda v:isinstance(v,str) and re.fullmatch(r'[a-f0-9]{64}',v) is not None
+    _need(isinstance(a,dict) and all(a.get(k)==v for k,v in canonical_base.items())
+          and p.instrument_id==a['instrument_id'] and p.snapshot_id==a.get('snapshot_id')
+          and p.source_lane=='ACTUAL_REVIEW_ONLY' and p.rules_hash==rule_hash()
+          and _utc(p.decision_at)==c and _utc(p.market_as_of)<=c
+          and isinstance(p.source_snapshot_id,str) and bool(p.source_snapshot_id)
+          and scope.get('instrument_id')==p.instrument_id and scope.get('snapshot_id')==p.snapshot_id
+          and scope.get('rules_hash')==p.rules_hash and _utc(scope.get('cutoff'))==c and
+          scope.get('official_genesis_review_sha256')==p.official_genesis_review_sha256
+          and all(sha(v) for v in (p.official_genesis_review_sha256,p.complete_slot_requirements_sha256,
+                p.event_state_sha256,p.current_freshness_review_sha256,p.proof_sha256)),
+          'V2_GENESIS_CONSUMER_ACTUAL_CURRENT_SCOPE_MISMATCH')
+    ctx=p.contexts
+    _need(type(ctx)is VerifiedAssetContexts and ctx.first_run_replay is None and ctx.runtime_inventory_proof is None,
+          'V2_GENESIS_CONSUMER_V2_ORIGINAL_CONTEXT_REQUIRED')
+    states=p.canonical_slot_states
+    _need(type(states)is tuple and all(type(s)is V2CanonicalSlotState and s.kind in ('NO_BIRTH','TERMINAL','PENDING','CURRENT')
+              and s.method in ('PA','G') and s.direction in ('long','short')
+              and s.timeframe in a['required_execution'] and _utc(s.prior_as_of)<_utc(s.signal_at)<=_utc(s.last_closed_at)<=c
+              and (s.kind=='NO_BIRTH')==(s.canonical_event_id is None) for s in states)
+          and len({s.slot_id for s in states})==len(states),'V2_GENESIS_CONSUMER_CANONICAL_SLOT_SCOPE_INVALID')
+    event_ids=[s.canonical_event_id for s in states if s.canonical_event_id is not None]
+    active=tuple(sorted(s.canonical_event_id for s in states if s.kind in ('PENDING','CURRENT')))
+    terminal=tuple(sorted(s.canonical_event_id for s in states if s.kind=='TERMINAL'))
+    _need(len(event_ids)==len(set(event_ids)) and active==p.active_event_ids and terminal==p.terminal_event_ids
+          and _digest(sorted([[s.slot_id,s.kind,s.canonical_event_id,s.last_closed_at] for s in states]))==p.event_state_sha256
+          and tuple(sorted({s.method for s in states if s.kind=='PENDING'}))==p.pending_methods,
+          'V2_GENESIS_CONSUMER_CANONICAL_EVENT_PROOF_MISMATCH')
+    for method,inv,candidates in (('PA',ctx.pa_inventory,ctx.pa_candidates),('G',ctx.g_inventory,ctx.g_candidates)):
+        _need(type(inv)is CandidateInventory and inv.method==method and inv.instrument_id==p.instrument_id
+              and inv.snapshot_id==p.snapshot_id and _utc(inv.cutoff)==c and inv.rules_hash==p.rules_hash
+              and inv.evidence_id==p.proof_sha256 and inv.exhaustive_verified is True
+              and inv.all_candidates_enumerated is True and inv.point_in_time_revisions_verified is True
+              and tuple(inv.candidate_ids)==tuple(x.candidate_id for x in candidates)
+              and set(inv.candidate_ids)=={s.canonical_event_id for s in states if s.kind=='CURRENT' and s.method==method}
+              and set(inv.covered_timeframes)==set(a['required_execution']) and inv.prefix_digests==p.source_prefix_digests,
+              'V2_GENESIS_CONSUMER_CURRENT_ORIGINAL_INVENTORY_MISMATCH')
+    proof_check=_digest({'scope':scope,'historical_requirements_sha256':p.complete_slot_requirements_sha256,
+        'event_state_sha256':p.event_state_sha256,'freshness_sha256':p.current_freshness_review_sha256,
+        'prefix_digests':p.source_prefix_digests,'active':active,'terminal':terminal,
+        'pa_candidates':[q.candidate_id for q in ctx.pa_candidates],'g_candidates':[q.candidate_id for q in ctx.g_candidates]})
+    _need(proof_check==p.proof_sha256,'V2_GENESIS_CONSUMER_COMPLETE_PROOF_DIGEST_MISMATCH')
+    plans=item.formal_plans
+    _need(type(plans)is tuple and all(type(q)is dict and q.get('instrument_id')==p.instrument_id and
+          q.get('snapshot_id')==p.snapshot_id and q.get('symbol')==a['symbol'] and q.get('method') in ('PA','G')
+          and q.get('timeframe') in a['required_execution'] and q.get('synthetic_fixture') is False
+          and _utc(q.get('analysis_cutoff'))==c and q.get('event_id') and q.get('path_id') for q in plans),
+          'V2_GENESIS_CONSUMER_ORIGINAL_PLAN_SCOPE_MISMATCH')
+    ids=[(q['method'],q['event_id'],q['timeframe'],q['path_id']) for q in plans]
+    _need(len(ids)==len(set(ids)) and type(item.method_states)is dict and set(item.method_states)=={'pa_status','g_status'}
+          and all(v in ('ELIGIBLE','INSUFFICIENT','NO_SIGNAL') for v in item.method_states.values())
+          and all(item.method_states[m+'_status']!='NO_SIGNAL' or not any(q['method']==m.upper() for q in plans) for m in ('pa','g')),
+          'V2_GENESIS_CONSUMER_ORIGINAL_METHOD_OR_PLAN_INVENTORY_MISMATCH')
+    combined=combine_asset({**a,**item.method_states,'pa_analysis_completed':True,'g_analysis_completed':True},plans)
+    _need(combined.get('eligible') in (True,False) and all(q.get('eligible') in (True,False) and
+          (q.get('eligible') is not True or q.get('formal_path_rr_receipt_verified') is True and
+            _utc((q.get('formal_path_rr_evidence')or{}).get('actual_known_at'))==c) for q in combined['plans'])
+          and combined==item.asset_decision,'V2_GENESIS_CONSUMER_ORIGINAL_FROZEN_ASSESSMENT_MISMATCH')
+    return combined

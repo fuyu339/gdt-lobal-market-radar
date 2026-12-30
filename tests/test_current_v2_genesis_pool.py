@@ -61,3 +61,23 @@ class TestCurrentV2GenesisPool(unittest.TestCase):
         r['plans'][0].pop('formal_path_rr_evidence');r['formal_path_rr_evidence']={}
         with self.assertRaisesRegex(ValueError,'PA_PATH_RECEIPT_MISMATCH'):_original_pa_plans(r)
         print('ORIGINAL_PA_E1_PATH_RECEIPT_INDEX_BINDING_MISSING_OR_MISMATCH_REJECTED')
+
+    def test_consumer_requires_actual_typed_lane_and_exact_current_clock(self):
+        from src.production.integration.current_v2_genesis_contexts import (
+            assess_verified_v2_genesis_evaluation,V2VerifiedGenesisCurrentContexts,V2VerifiedGenesisAssetEvaluation)
+        from src.production.integration.runner import VerifiedAssetContexts
+        from datetime import datetime,timezone,timedelta
+        a=next(x for x in rows() if x['instrument_id']=='G15');c=datetime(2026,1,1,tzinfo=timezone.utc)
+        p=V2VerifiedGenesisCurrentContexts('SYNTHETIC_ONLY',a['instrument_id'],'fixture',c.isoformat(),c.isoformat(),
+            'synthetic-source',rule_hash(),H,H,H,H,H,VerifiedAssetContexts(),(),(),(),(),{}, {})
+        e=V2VerifiedGenesisAssetEvaluation(p,{**a,'snapshot_id':'fixture'},{'pa_status':'NO_SIGNAL','g_status':'NO_SIGNAL'},(),{})
+        with self.assertRaisesRegex(ValueError,'EXACT_TYPED_ACTUAL_EVALUATION_REQUIRED'):
+            assess_verified_v2_genesis_evaluation({'proof':p},a,c)
+        with self.assertRaisesRegex(ValueError,'ACTUAL_CURRENT_SCOPE_MISMATCH'):
+            assess_verified_v2_genesis_evaluation(e,a,c)
+        # Even a typed result claiming the actual lane cannot disguise an
+        # earlier closed decision as current; its independently accepted
+        # scope would still be missing.
+        with self.assertRaisesRegex(ValueError,'ACTUAL_CURRENT_SCOPE_MISMATCH'):
+            assess_verified_v2_genesis_evaluation(replace(e,proof=replace(p,source_lane='ACTUAL_REVIEW_ONLY')),a,c+timedelta(days=1))
+        print('CURRENT_CONSUMER_NO_DETACHED_SYNTHETIC_OR_STALE_ACTUAL_CLAIM')
