@@ -23,10 +23,15 @@ def _history_after_report(state,store,data,report_files,credential_getter,regist
             windows={a:rights.metadata_window(q,a,batch) for batch,items in collector.EXPANSION_BATCHES.items() for a,_ in items if a in admitted}
             pending=next(gap_plans(db,admitted,latest,stamp,personal_expansion=True,windows=windows),None)
         if pending is None:return
-    outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',history_backfill=True,**({'registered_expansion':registered} if registered else {}))
-    if outcome['status']!='HISTORY_NO_UNATTEMPTED_GAP':
+    # Several bounded batches may use real remaining capacity. Every
+    # accepted/attempted batch is persisted; stop on no work, quota/error or
+    # the existing finite per-job bound. No unbounded retries.
+    for _ in range(10):
+        outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',history_backfill=True,**({'registered_expansion':registered} if registered else {}))
+        if outcome['status']=='HISTORY_NO_UNATTEMPTED_GAP':break
         stages.append({'batch':'history','stage':'unattempted_history_gap','status':outcome['status'],'requests':outcome['actual_requests']})
         with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+        if (outcome['status'] not in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL') or not outcome['actual_requests'] or not outcome.get('deferred_pages')):break
 
 
 def advance(state,store,data,report_files,credential_getter,registered,capture,*,database,extra_databases):

@@ -79,3 +79,32 @@ class HistoryGap(unittest.TestCase):
         self.assertEqual(b.latest(h.store,daily.DATA)[1],before)
         with closing(sqlite3.connect(h.root/'second'/'data'/daily.DATA)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM rows WHERE source_label='2026-12-23'").fetchone()[0],1)
+    def test_more_than_one_bounded_batch_uses_remaining_quota(self):
+        from unittest.mock import patch
+        from datetime import date
+        from src.collectors import hybrid_personal_collector as c
+        from src.research_simplified import hybrid_personal_daily as daily,hybrid_simple_backup as b,hybrid_personal_expansion_after_report as ar
+        with TemporaryDirectory() as td:
+            root=Path(td);state=b.private(root/'state');data=b.private(state/'data');reports=b.private(state/'reports')
+            f=Fake();last=date(2026,12,25);start=last-timedelta(days=52)
+            with closing(owner._open_database(data,False)) as db,db:
+                db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)',('prefix','G18','D1',intake.MINIMUM['D1'],(start-timedelta(days=1)).isoformat(),'a','x','y','ATTEMPTED'))
+                for i in range(0,52,2):
+                    label=(start+timedelta(days=i)).isoformat()
+                    db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)',(f'unknown{i}','G18','D1',label,label,'a','x','y','ATTEMPTED'))
+                p=intake.plan('G18','D1',last.isoformat(),last.isoformat(),now=f.t)
+                raw,t=f.send('/time_series',p['request'],'SYNTHETIC_FIXTURE_ONLY');r,rows,bad=intake.validate_response(raw,p,t)
+                db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)',('last','G18','D1',last.isoformat(),last.isoformat(),p['plan_sha256'],t.isoformat(),'y','CAPTURED'))
+                db.execute('INSERT INTO captures VALUES(?,?,?)',('last',json.dumps(r),raw));db.executemany('INSERT INTO rows VALUES(?,?,?,?,?,?)',[('last',*x) for x in rows])
+            with closing(sqlite3.connect(data/daily.EXTRA[0])) as q:q.execute('CREATE TABLE debits(id INTEGER PRIMARY KEY,start_utc TEXT NOT NULL,kind TEXT NOT NULL,outcome TEXT NOT NULL)')
+            (data/daily.EXTRA[0]).chmod(0o600)
+            with closing(daily._day_db(data)):pass
+            f.calls=[];report=reports/'report.json';b.write(report,b'{"synthetic":true}')
+            stages=[];store=b.LocalStore(root/'remote')
+            with patch.object(c,'now',f.now),patch.object(c.time,'sleep',f.wait),patch.object(c,'_send',f.send):
+                ar._history_after_report(state,store,data,[report],lambda:'SYNTHETIC_FIXTURE_ONLY',None,c.collect_batches,stages,database=daily.DATA,extra_databases=daily.EXTRA)
+            price=[(p['start_date'],p['end_date']) for _,route,p in f.calls if route=='/time_series']
+            self.assertEqual(len(stages),2)
+            self.assertEqual(len(price),26);self.assertEqual(len(set(price)),26)
+            self.assertEqual(set(price),{((start+timedelta(days=i)).isoformat(),(start+timedelta(days=i)).isoformat())for i in range(1,52,2)})
+            self.assertEqual(sum(route=='/api_usage'for _,route,_ in f.calls),2)
