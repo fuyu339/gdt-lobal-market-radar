@@ -203,3 +203,28 @@ def safe_summary(result):
     """Status/count only; no quote, cost, candidate identity, private data hash."""
     return {k:result[k] for k in ('status','formal_net_RR','formal_path_count','actual_verified_path_count',
             'classified_path_counts','formal_market_inventory_complete','formal_A_board_complete')}
+
+def main(argv=None):
+    """Standalone owner-held actual formal V2 calculation, no cloud or API."""
+    import argparse
+    from src.collectors import hybrid_personal_collector as collector,hybrid_personal_expansion_rights as rights,hybrid_personal_crypto as crypto
+    from src.production.integration.formal_v2_transport import private_dir
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--evidence-dir',required=True,type=Path)
+    p.add_argument('--asset',action='append',required=True,choices=tuple(collector.ALLOWED)+tuple(rights.ASSETS)+tuple(crypto.ASSETS))
+    p.add_argument('--output',required=True,type=Path,help='New private JSON result; never overwrites.')
+    a=p.parse_args(argv)
+    try:
+        _need(len(set(a.asset))==len(a.asset),'FORMAL_V2_DUPLICATE_ASSET_SCOPE')
+        # Do not create directories or files in a public repository or
+        # overwrite a prior result. Use a caller-owned existing private folder.
+        parent=private_dir(a.output.parent)
+        _need(a.output==parent/a.output.name and a.output.suffix=='.json','FORMAL_V2_PRIVATE_OUTPUT')
+        result=evaluate(a.evidence_dir,assets=a.asset,analysis_at=datetime.now(UTC))
+        backup.write(a.output,backup.canonical(result))
+        print(json.dumps({'status':result['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True))
+        return 0 if result['actual_verified_path_count'] else 3
+    except (ValueError,OSError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error):
+        print(json.dumps({'status':'FORMAL_V2_BLOCKED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 3
+
+if __name__=='__main__':raise SystemExit(main())
