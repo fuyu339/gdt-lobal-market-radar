@@ -1,0 +1,201 @@
+"""Narrow original G-R technical birth/first-transition V2 adapter.
+
+Actual execution quotes necessarily follow signal/confirmation; never insert
+later quotes at birth. This bridge cannot certify the full current inventory.
+"""
+from dataclasses import asdict
+from math import isfinite
+import sqlite3
+import pandas as pd
+from src.production.integration.historical_inventory import CandidateSlot,_digest,_iso
+from src.production.g import FrozenZone,Obstacle,GEvent,replay_g
+from src.production.lifecycle import DEFAULT_TTL,make_event,advance_event
+
+def _need(ok,reason):
+    if not ok:raise ValueError(reason)
+
+def _blocked(reason,synthetic):
+    return {'status':'UNKNOWN','reason':reason,'lane':'SYNTHETIC_ONLY' if synthetic else 'ACTUAL_HISTORICAL_TECHNICAL_ONLY',
+            'M5':'LOCKED','formal_trade_eligible':None,'formal_net_RR':None,'actual_fill':None,
+            'actual_source_verified':False,'historical_exhaustive':False,'live_inventory_ready':False,'event':None}
+
+def _slot_scope(slot,bars,zone):
+    _need(type(slot)is CandidateSlot and slot.method=='G' and slot.rule in ('G1','G2')
+          and slot.direction==('long' if slot.rule=='G1' else 'short'),'G_REVERSE_SLOT_SCOPE_REQUIRED')
+    i=slot.signal_idx
+    _need(type(i)is int and i>=30 and i<len(bars) and slot.pattern_start_idx==i and zone.frozen_idx==i-1,
+          'G_REVERSE_SLOT_SIGNAL_OR_FREEZE_INDEX_INVALID')
+    _need(isinstance(bars.index,pd.DatetimeIndex) and bars.index.tz is not None and bars.index.is_unique
+          and bars.index.is_monotonic_increasing and _iso(bars.index[i])==slot.cutoff and _iso(bars.index[i-1])==slot.prior_as_of,
+          'G_REVERSE_SLOT_ACTUAL_CLOSE_MISMATCH')
+    _need((zone.zone_id,zone.version,zone.role)==(slot.zone_id,slot.zone_version,'support' if slot.rule=='G1' else 'resistance'),
+          'G_REVERSE_SLOT_FROZEN_ZONE_MISMATCH')
+    payload=[slot.method,slot.instrument_id,slot.snapshot_id,slot.timeframe,slot.cutoff,slot.rules_hash,slot.direction,
+             slot.rule,slot.prior_as_of,slot.zone_id,slot.zone_version]
+    _need(slot.slot_id==_digest(payload),'G_REVERSE_SLOT_ID_MISMATCH')
+
+def _technical_birth(slot,bars,zone,obstacles,symbol,tick_size,*,synthetic):
+    _slot_scope(slot,bars,zone)
+    _need(type(tick_size) in (float,int) and isfinite(tick_size) and tick_size>0,'G_REVERSE_TICK_UNVERIFIED')
+    _need(type(zone)is FrozenZone and all(type(o)is Obstacle and o.evidence_verified is True and o.available_idx<=slot.signal_idx for o in obstacles),
+          'G_REVERSE_OBSTACLE_ARCHIVE_UNVERIFIED')
+    g=replay_g(bars.iloc[:slot.signal_idx+1],zone,obstacles,instrument=symbol,timeframe=slot.timeframe,tick_size=tick_size,
+               history_complete=True,obstacles_complete=True)[slot.rule]
+    _need(type(g)is GEvent and (g.path,g.direction,g.zone_id,g.zone_version)==(slot.rule,slot.direction,slot.zone_id,slot.zone_version),
+          'G_REVERSE_TECHNICAL_ADAPTER_IDENTITY_MISMATCH')
+    base={**_blocked('G_REVERSE_BIRTH_SCOPE_ONLY_NO_FULL_INVENTORY',synthetic),
+          'actual_source_verified':not synthetic,'slot_id':slot.slot_id,'technical_adapter_status':g.status,
+          'technical_adapter_sha256':_digest(asdict(g))}
+    if ((g.signal_idx is None and g.status in ('WATCH','EXPIRED') and all(g.gates.get(k)is True for k in ('history','timeframe','zone')))
+        or (g.signal_idx==slot.signal_idx and g.status=='INVALID' and g.gates.get('trigger') is False
+            and all(g.gates.get(k)is True for k in ('history','timeframe','zone')))):
+        return {**base,'status':'NO_BIRTH_TECHNICALLY_VERIFIED','reason':'G_REVERSE_FROZEN_TRIGGER_ABSENT_OR_FAILED'}
+    _need(g.signal_idx==slot.signal_idx and g.confirmation_idx is None and g.status=='WAIT_CONFIRM'
+          and all(g.gates.get(k)is True for k in ('history','timeframe','zone','trigger','target')),
+          'G_REVERSE_SIGNAL_OR_COMPLETE_FROZEN_PROTECTION_UNVERIFIED')
+    identity=f'{symbol}|{slot.timeframe}|{slot.zone_id}|{slot.rule}|{slot.direction}|{g.signal_time}'
+    _need(g.event_id==identity and _iso(g.signal_time)==slot.cutoff and g.target_obstacle and g.target_geometry,
+          'G_REVERSE_CANONICAL_RUNTIME_EVENT_MISMATCH')
+    _need(type(g.stop) in (int,float) and type(g.target) in (int,float)
+          and isfinite(g.stop) and isfinite(g.target) and min(g.stop,g.target)>0
+          and (g.stop<g.target if slot.direction=='long' else g.target<g.stop),'G_REVERSE_FROZEN_BOUNDARIES_INVALID')
+    frozen={'entry':None,'entry_style':None,'stop':g.stop,'target':g.target,
+            'zone_version':zone.version,'zone_lower':zone.lower,'zone_upper':zone.upper,
+            'target_obstacle':g.target_obstacle,'target_geometry':g.target_geometry,
+            'runtime_event_id':g.event_id,'signal_idx':g.signal_idx,'slot_id':slot.slot_id}
+    event=make_event(instrument=slot.instrument_id,timeframe=slot.timeframe,zone_id=slot.zone_id,
+          strategy=slot.rule,direction=slot.direction,signal_time=slot.cutoff,frozen=frozen,
+          ttl=DEFAULT_TTL['GR_WAIT_CONFIRM'],status='WAIT_CONFIRM')
+    return {**base,'status':'TECHNICAL_BIRTH_DERIVED','event':event,'canonical_event_id':event['event_id'],
+            'runtime_event_id':g.event_id,'birth_binding_sha256':_digest(event)}
+
+def _first_transition(slot,bars,zone,obstacles,symbol,tick_size,*,synthetic):
+    birth=_technical_birth(slot,bars,zone,obstacles,symbol,tick_size,synthetic=synthetic)
+    _need(birth['status']=='TECHNICAL_BIRTH_DERIVED','G_REVERSE_TECHNICAL_BIRTH_NOT_AVAILABLE')
+    j=slot.signal_idx+1
+    _need(j==len(bars)-1,'G_REVERSE_FIRST_TRANSITION_EXACT_NEXT_PREFIX_REQUIRED')
+    g=replay_g(bars,zone,obstacles,instrument=symbol,timeframe=slot.timeframe,tick_size=tick_size,
+               history_complete=True,obstacles_complete=True)[slot.rule]
+    _need((g.signal_idx,g.event_id,g.stop,g.target)==(slot.signal_idx,birth['runtime_event_id'],
+          birth['event']['frozen']['stop'],birth['event']['frozen']['target']),'G_REVERSE_FROZEN_PLAN_CHANGED')
+    _need('PATH_UNKNOWN' not in g.flags,'G_REVERSE_AMBIGUOUS_BOUNDARY_PATH')
+    if g.confirmation_idx==j:
+        expected='CONFIRMED';flags={'strategy_confirmation_verified':True}
+    elif g.confirmation_idx is None and g.status in ('WAIT_CONFIRM','INVALID','MISSED','EXPIRED'):
+        expected=g.status;flags={'invalidated':True} if g.status=='INVALID' else {}
+    else:raise ValueError('G_REVERSE_TRANSITION_STATE_UNSUPPORTED')
+    bar={k:float(bars.iloc[j][k]) for k in ('open','high','low','close')}
+    bar.update(bar_end=_iso(bars.index[j]),is_closed=True,**flags)
+    advanced=advance_event(birth['event'],[bar])
+    _need(advanced['status']==expected,'G_REVERSE_ORIGINAL_LIFECYCLE_DISAGREES_WITH_FROZEN_KERNEL')
+    return {**birth,'status':'TECHNICAL_FIRST_TRANSITION_VERIFIED','event':advanced,
+            'reason':'G_REVERSE_PRE_ENTRY_ONLY_NO_QUOTE_OR_FULL_INVENTORY',
+            'technical_adapter_status':g.status,'transition_at':bar['bar_end'],'verified_flags':flags,
+            'transition_binding_sha256':_digest({'birth':birth['birth_binding_sha256'],'event':advanced,'bar':bar})}
+
+def rehearse_g_reversal(slot,bars,zone,obstacles,*,symbol,tick_size,first_transition=False):
+    """Isolated fixture, no actual authority."""
+    try:
+        fn=_first_transition if first_transition else _technical_birth
+        return fn(slot,bars,zone,obstacles,symbol,tick_size,synthetic=True)
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError) as ex:return _blocked(str(ex),True)
+
+def _require_new_prior_version(slot,m,prior_decision):
+    """Older/revised raw versions need earlier lifecycle proof; no refreeze."""
+    prior=pd.Timestamp(slot.prior_as_of);known=pd.Timestamp(m.known_at);decision=pd.Timestamp(prior_decision)
+    _need(m.stable_id==slot.zone_id and m.version==slot.zone_version==1 and m.conversion is None
+          and known.tz is not None and prior.tz is not None and decision.tz is not None
+          and prior<=known<=decision,'G_ORIGINAL_PRIOR_ZONE_LIFECYCLE_SEED_UNPROVED')
+
+def derive_actual_g_reversal(slot,frames,prior_clock,signal_clock,*,next_clock=None):
+    """Re-read actual V2 prior/signal/optional next clocks; no detached result."""
+    from src.production.integration.formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
+    from src.production.structure.formal_replay import build_g_zone_archive,build_g_obstacle_archive
+    from src.production.data.pipeline import load_config
+    try:
+        _need(type(slot)is CandidateSlot and slot.method=='G' and slot.rule in ('G1','G2'),'G_REVERSE_SLOT_SCOPE_REQUIRED')
+        _need(type(prior_clock)is V2SnapshotClockEvidence and type(signal_clock)is V2SnapshotClockEvidence,'G_REVERSE_ACTUAL_CLOCKS_REQUIRED')
+        bars=frames[slot.timeframe];i=slot.signal_idx
+        _need(type(i)is int and i>=30 and i<len(bars) and 'bar_start' in bars,'G_REVERSE_ACTUAL_EXECUTION_FRAME_REQUIRED')
+        opts={'snapshot_id':slot.snapshot_id,'instrument_id':slot.instrument_id,'timeframe':slot.timeframe}
+        p=verify_actual_clock(prior_clock,frames,**opts,market_as_of=slot.prior_as_of,latest_decision_at=bars.iloc[i]['bar_start'])
+        s=verify_actual_clock(signal_clock,frames,**opts,market_as_of=slot.cutoff,latest_decision_at=signal_clock.decision_at)
+        _need(p is not None and s is not None and p.universe.root.rules_hash==s.universe.root.rules_hash==slot.rules_hash,
+              'G_REVERSE_ACTUAL_PRIOR_OR_SIGNAL_CLOCK_UNVERIFIED')
+        _need(p.evidence_reference==slot.prior_evidence_id and s.evidence_reference==slot.signal_evidence_id
+              and p.prefix_digests==dict(slot.prior_prefix_digests) and s.prefix_digests==dict(slot.signal_prefix_digests),
+              'G_REVERSE_ACTUAL_SLOT_CATALOG_PROOF_MISMATCH')
+        member=next((m for m in p.universe.members if m.stable_id==slot.zone_id),None)
+        _need(member is not None,'G_ORIGINAL_PRIOR_ZONE_MEMBER_MISSING')
+        _require_new_prior_version(slot,member,prior_clock.decision_at)
+        prior=build_g_zone_archive(p,bars,slot.zone_id);obs=build_g_obstacle_archive(s,bars)
+        _need(prior.proof_id==slot.zone_freeze_proof_id and obs.signal_index==i,'G_REVERSE_ACTUAL_ZONE_OR_OBSTACLE_ARCHIVE_MISMATCH')
+        assets=[a for a in load_config()[0]['instruments'] if a['instrument_id']==slot.instrument_id]
+        _need(len(assets)==1 and slot.timeframe in assets[0].get('required_execution',()),'G_REVERSE_CANONICAL_ASSET_SCOPE')
+        a=assets[0];symbol=a['symbol'];tick=a['tick_size']
+        if next_clock is None:return _technical_birth(slot,bars,prior.zone,obs.obstacles,symbol,tick,synthetic=False)
+        j=i+1
+        _need(type(next_clock)is V2SnapshotClockEvidence and j==len(bars)-1,'G_REVERSE_NEXT_ACTUAL_CLOCK_REQUIRED')
+        ns=verify_actual_clock(next_clock,frames,**opts,market_as_of=bars.index[j],latest_decision_at=next_clock.decision_at)
+        _need(ns is not None and ns.universe.root.rules_hash==slot.rules_hash,'G_REVERSE_NEXT_ACTUAL_CLOCK_UNVERIFIED')
+        return _first_transition(slot,bars,prior.zone,obs.obstacles,symbol,tick,synthetic=False)
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError,OSError,sqlite3.Error) as ex:return _blocked(str(ex),False)
+
+def _match_original_replay(slot,birth,step,later=None,next_step=None):
+    """Compare original recovery fields, not a standalone complete replay."""
+    from src.production.lifecycle.recovery import frozen_birth_binding
+    _need(isinstance(step,dict) and (step.get('instrument_id'),step.get('timeframe'),_iso(step.get('as_of')),step.get('rules_hash'))==
+          (slot.instrument_id,slot.timeframe,slot.cutoff,slot.rules_hash),'G_REVERSE_ORIGINAL_REPLAY_SLOT_SCOPE_MISMATCH')
+    _need(isinstance(step.get('births'),list),'G_REVERSE_ORIGINAL_REPLAY_BIRTHS_REQUIRED')
+    matched=[]
+    for item in step['births']:
+        _need(isinstance(item,dict) and isinstance(item.get('event'),dict),'G_REVERSE_ORIGINAL_REPLAY_BIRTH_INVALID')
+        e=item['event']
+        if (e.get('zone_id'),e.get('strategy'),e.get('direction'),_iso(e.get('signal_time')))==(slot.zone_id,slot.rule,slot.direction,slot.cutoff):
+            matched.append(item)
+    if birth['status']=='NO_BIRTH_TECHNICALLY_VERIFIED':
+        _need(not matched,'G_REVERSE_REPLAY_BIRTH_CONTRADICTS_NEGATIVE_SLOT')
+        return {**birth,'slot_replay_binding_verified':True,'replay_mapping_status':'NO_ORIGINAL_BIRTH_EXPECTED'}
+    _need(birth['status']=='TECHNICAL_BIRTH_DERIVED' and len(matched)==1,'G_REVERSE_ORIGINAL_REPLAY_BIRTH_MISSING_OR_DUPLICATE')
+    rec=matched[0];event=birth['event'];method=(step.get('strategy_evaluations') or {}).get('G') or {}
+    _need(rec['event']==event and rec.get('frozen_birth_binding_sha256')==frozen_birth_binding(rec,step)
+          and event['event_id'] in method.get('expected_birth_event_ids',[]) and rec.get('strategy_evidence_id')==method.get('evidence_id')
+          and rec.get('frozen_evidence_verified') is True,'G_REVERSE_ORIGINAL_REPLAY_BIRTH_PAYLOAD_MISMATCH')
+    _need(_iso(rec.get('event_snapshot_as_of'))==slot.cutoff and _iso(rec.get('frozen_snapshot_as_of'))==slot.prior_as_of
+          and _iso(rec.get('zone_frozen_at'))==slot.prior_as_of and _iso(rec.get('target_evidence_as_of'))==slot.cutoff
+          and rec.get('frozen_evidence_id')==slot.prior_evidence_id and rec.get('frozen_snapshot_id')==slot.snapshot_id
+          and slot.prior_prefix_digests.get(slot.timeframe) is not None
+          and rec.get('frozen_prefix_sha256')==slot.prior_prefix_digests.get(slot.timeframe),
+          'G_REVERSE_ORIGINAL_REPLAY_CAUSAL_FREEZE_MISMATCH')
+    out={**birth,'slot_replay_binding_verified':True,'replay_mapping_status':'EXACT_ORIGINAL_BIRTH_BOUND',
+         'original_frozen_birth_binding_sha256':rec['frozen_birth_binding_sha256']}
+    if later is None:return out
+    _need(later['status']=='TECHNICAL_FIRST_TRANSITION_VERIFIED' and isinstance(next_step,dict)
+          and (next_step.get('instrument_id'),next_step.get('timeframe'),_iso(next_step.get('as_of')),next_step.get('rules_hash'))==
+              (slot.instrument_id,slot.timeframe,later['transition_at'],slot.rules_hash),
+          'G_REVERSE_ORIGINAL_REPLAY_TRANSITION_SCOPE_MISMATCH')
+    matches=[v for v in next_step.get('active_event_transitions',()) if isinstance(v,dict) and v.get('event_id')==event['event_id']]
+    _need(len(matches)==1,'G_REVERSE_ORIGINAL_REPLAY_TRANSITION_MISSING_OR_DUPLICATE')
+    tr=matches[0]
+    _need(tr.get('version')==event['version'] and tr.get('verified')is True
+          and _iso(tr.get('as_of'))==later['transition_at'] and tr.get('snapshot_id')==next_step.get('snapshot_id')
+          and tr.get('frozen_birth_binding_sha256')==rec['frozen_birth_binding_sha256']
+          and tr.get('verified_flags')==later['verified_flags'],
+          'G_REVERSE_ORIGINAL_REPLAY_TRANSITION_PAYLOAD_MISMATCH')
+    return {**out,'replay_mapping_status':'EXACT_ORIGINAL_BIRTH_AND_FIRST_TRANSITION_BOUND',
+            'first_transition':later,'original_transition_binding_sha256':_digest(tr)}
+
+def audit_actual_gr_replay_mapping(slot,frames,prior_clock,signal_clock,*,step,next_clock=None,next_step=None):
+    try:
+        _need((next_clock is None)==(next_step is None),'G_REVERSE_ORIGINAL_REPLAY_TRANSITION_PAIR_REQUIRED')
+        birth=derive_actual_g_reversal(slot,frames,prior_clock,signal_clock)
+        later=derive_actual_g_reversal(slot,frames,prior_clock,signal_clock,next_clock=next_clock) if next_clock is not None else None
+        return _match_original_replay(slot,birth,step,later,next_step)
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError) as ex:return _blocked(str(ex),False)
+
+def rehearse_gr_replay_mapping(slot,bars,zone,obstacles,*,symbol,tick_size,step,next_step=None):
+    try:
+        birth=rehearse_g_reversal(slot,bars,zone,obstacles,symbol=symbol,tick_size=tick_size)
+        later=rehearse_g_reversal(slot,bars,zone,obstacles,symbol=symbol,tick_size=tick_size,first_transition=True) if next_step is not None else None
+        return _match_original_replay(slot,birth,step,later,next_step)
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError) as ex:return _blocked(str(ex),True)
