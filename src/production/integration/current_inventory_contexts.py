@@ -244,6 +244,11 @@ def audit_actual_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,c
         return {'status':'NOT_RUN','reason':'V2_ACTUAL_REQUIREMENTS_UNVERIFIED','details':req.get('reasons',[]),
                 'actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
                 'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED'}
+    return _audit_recomputed_actual_requirements(req,frames,asset,cutoff,catalog_clocks,slot_inputs)
+
+def _audit_recomputed_actual_requirements(req,frames,asset,cutoff,catalog_clocks,slot_inputs):
+    # Private: both public actual sources rederive their requirement mapping
+    # independently before entering the same original slot execution.
     c=_utc(cutoff);slots=req['slots'];by={};expected={s.slot_id for s in slots}
     if type(slot_inputs)is not tuple:
         return {**_aggregate(req,[],synthetic=False),'status':'NOT_RUN','technical_slot_coverage_complete':False,
@@ -427,6 +432,14 @@ def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synth
     if req.get('synthetic_requirements_rehearsed')is not True:
         return {'status':'NOT_RUN','actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
                 'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED','reasons':req.get('reasons',[])}
+    return _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests)
+
+def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests):
+    from src.production.g import FrozenZone,Obstacle,replay_g
+    from src.production.pa import PAContext,evaluate_pa
+    from src.production.structure.formal_obstacle_v2 import _rows
+    from .historical_lifecycle_v2 import rehearse_g_reversal
+    from .gb_lifecycle_phase_v2 import replay_phase_v2
     rows=[];synthetic_gr_requests={} if synthetic_gr_requests is None else synthetic_gr_requests
     if not isinstance(synthetic_gr_requests,Mapping) or set(synthetic_gr_requests)-{s.slot_id for s in req['slots'] if s.rule in ('G1','G2')}:
         return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
