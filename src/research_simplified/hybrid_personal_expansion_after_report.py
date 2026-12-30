@@ -10,16 +10,16 @@ from . import hybrid_simple_backup as backup
 
 
 def advance(state,store,data,report_files,credential_getter,registered,capture,*,database,extra_databases):
-    """At most 3 metadata batches and 3 first-read batches, each backed up.
+    """Bounded catalog/FX directory and registered FX first-read batches, each backed up.
 
     Called only with the existing daily lock held and healthy report already
     independently uploaded/read back. Actual provider quota is checked per
     batch. Optional failures do not invalidate that published private report.
     """
     stages=[]
-    # Directory/earliest metadata was separately authorized for exactly these
-    # seven symbols. No price or grant assumed; no other roster is discovered.
-    # Complete metadata first even when no lawful price registration exists.
+    # Original three FX batches retain directory/earliest tests. The additional
+    # fixed catalog batch permits only exact directory lookups, not prices.
+    # Complete pending metadata even when no lawful price registration exists.
     for batch,items in collector.METADATA_BATCHES.items():
         group=tuple(a for a,_ in items)
         with closing(sqlite3.connect((data/'personal-quota.sqlite').as_uri()+'?mode=ro',uri=True)) as q:
