@@ -71,7 +71,7 @@ def locked(path):
         yield
     finally:os.close(fd)
 
-def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None):
+def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None):
     """Only ordinary private current product, no scientific holdout or publication.
     Call inside single cloud owner. All requests counted before send; no retry
     on any unknown outcome. Existing exact snapshots aren't downloaded again.
@@ -82,6 +82,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     if type(max_price_requests) is not int or not 0<=max_price_requests<=((38 if registered_expansion is not None else 24) if _batch else 4):raise ValueError('PERSONAL_REQUEST_CAP')
     if _batch and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
     if metadata_batch is not None and (not _batch or metadata_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_METADATA_SCOPE')
+    if metadata_assets is not None and (metadata_batch is None or not metadata_assets or not set(metadata_assets)<=set(a for a,_ in EXPANSION_BATCHES[metadata_batch])):raise ValueError('PERSONAL_METADATA_SCOPE')
     if price_batch is not None and (not _batch or metadata_batch is not None or price_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_EXPANSION_SCOPE')
     if price_batch is not None or registered_expansion is not None:
         from . import hybrid_personal_expansion_rights as rights
@@ -147,7 +148,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             return raw,received
         def metadata_pending():
             if metadata_batch is None:return []
-            return [(a,s) for a,s in EXPANSION_BATCHES[metadata_batch] if not q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(a,)).fetchone()]
+            return [(a,s) for a,s in EXPANSION_BATCHES[metadata_batch] if (metadata_assets is None or a in metadata_assets) and not q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(a,)).fetchone()]
         def capture_metadata(key,targets):
             # Same ordinary writer, same debit gate and credential. No new
             # asset OHLC allowed, even when directory/earliest are verified.
@@ -301,7 +302,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     return result
 
 
-def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None):
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None):
     """Candidate daily collector for the twelve approved non-M5 assets.
     One writer, one usage probe if work exists, disjoint groups of up to two
     assets/four pages, at most 24 price requests. Wait at most four minutes
@@ -309,4 +310,4 @@ def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),lega
     """
     return collect(root,assets=assets,credential_getter=credential_getter,
         old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
-        max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion)
+        max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion,metadata_assets=metadata_assets)
