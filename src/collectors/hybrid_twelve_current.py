@@ -87,8 +87,11 @@ def _h4_completion_floor(start):
                (local+timedelta(hours=4)).astimezone(UTC))
 
 
-def plan(asset, period, start, end, *, now=None):
-    if asset not in ASSETS or period not in MINIMUM:
+def plan(asset, period, start, end, *, now=None, personal_expansion=False):
+    symbols=ASSETS
+    if personal_expansion:
+        from .hybrid_personal_expansion_rights import ASSETS as symbols
+    if asset not in symbols or period not in MINIMUM:
         raise ValueError('PRODUCT_ASSET_PERIOD_STOP')
     t=datetime.now(UTC) if now is None else now
     if t.tzinfo is None:raise ValueError('ACTUAL_CLOCK_REQUIRED')
@@ -102,16 +105,17 @@ def plan(asset, period, start, end, *, now=None):
             raise ValueError('PRODUCT_DAILY_COMPLETION_OR_PAGE_SIZE_STOP')
     elif _h4_completion_floor(hi)>guard or (hi-lo)>timedelta(hours=4*999):
         raise ValueError('PRODUCT_H4_COMPLETION_OR_PAGE_SIZE_STOP')
-    args={'symbol':ASSETS[asset], 'interval':'1day' if period=='D1' else '4h',
+    args={'symbol':symbols[asset], 'interval':'1day' if period=='D1' else '4h',
           'start_date':start,'end_date':end,'outputsize':'1000','order':'ASC'}
     if period=='H4': args['timezone']='UTC'
-    p={'schema':'GDT_HYBRID_TWELVE_PLAN_V1','asset':asset,'symbol':ASSETS[asset],
+    p={'schema':'GDT_HYBRID_TWELVE_PLAN_V1','asset':asset,'symbol':symbols[asset],
        'period':period,'provider':PROVIDER,'request':args,'planned_at_utc':t.isoformat(),
        'source_clock':'PROVIDER_NOMINAL_DAILY' if period=='D1' else 'PROVIDER_UTC_START_SYDNEY_WALL_PHASE3',
        'rights_verified_for_custody':False,'coordinated_account_lease_verified':False,
        'historical_publication_proved':False,'M5':'LOCKED','purpose':'PRIVATE_CURRENT_PRODUCT_ONLY',
        'requests':0, 'publication':'BLOCKED_PRIVATE_ONLY',
        'status':'PLAN_VALID_NETWORK_BLOCKED_ACCOUNT_COORDINATOR_NOT_REGISTERED'}
+    if personal_expansion:p['personal_expansion']=True
     p['plan_sha256']=sha256(json.dumps(p,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     return p
 
@@ -134,7 +138,7 @@ def validate_response(raw, request_plan, received_at):
     if received_at.tzinfo is None:raise ValueError('CAPTURE_CLOCK_STOP')
     captured=received_at.astimezone(UTC)
     p=request_plan; tf=p['period']; req=p['request']
-    rebuilt=plan(p['asset'],tf,req['start_date'],req['end_date'], now=datetime.fromisoformat(p['planned_at_utc']))
+    rebuilt=plan(p['asset'],tf,req['start_date'],req['end_date'], now=datetime.fromisoformat(p['planned_at_utc']),personal_expansion=p.get('personal_expansion') is True)
     if rebuilt!=p or captured<datetime.fromisoformat(p['planned_at_utc']):raise ValueError('PLAN_OR_CAPTURE_BINDING_STOP')
     body=json.loads(raw,object_pairs_hook=_unique,parse_int=str,parse_float=str,
                     parse_constant=lambda _: (_ for _ in ()).throw(ValueError('JSON_CONSTANT_STOP')))

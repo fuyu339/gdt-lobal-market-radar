@@ -39,7 +39,7 @@ def _send(path,params,key):
     except (OSError,TimeoutError,urllib.error.URLError,urllib.error.HTTPError):
         raise ValueError('PERSONAL_NETWORK_OR_HTTP_STOP') from None
 
-def plans(assets,stamp,latest=None):
+def plans(assets,stamp,latest=None,*,personal_expansion=False):
     from src.research_simplified.hybrid_source_tail import expected_label
     latest=latest or {}
     for asset in assets:
@@ -59,7 +59,7 @@ def plans(assets,stamp,latest=None):
                 # phase is validated in intake; one second excludes last label.
                 if period=='D1':lo=max(lo,(datetime.fromisoformat(prior)+timedelta(days=1)).date().isoformat())
                 else:lo=max(lo,(datetime.strptime(prior,intake.H4_FMT)+timedelta(seconds=1)).strftime(intake.H4_FMT))
-            if lo<=hi:yield intake.plan(asset,period,lo,hi,now=stamp)
+            if lo<=hi:yield intake.plan(asset,period,lo,hi,now=stamp,personal_expansion=personal_expansion)
 
 @contextlib.contextmanager
 def locked(path):
@@ -71,7 +71,7 @@ def locked(path):
         yield
     finally:os.close(fd)
 
-def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None):
+def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None):
     """Only ordinary private current product, no scientific holdout or publication.
     Call inside single cloud owner. All requests counted before send; no retry
     on any unknown outcome. Existing exact snapshots aren't downloaded again.
@@ -82,6 +82,10 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     if type(max_price_requests) is not int or not 0<=max_price_requests<=(24 if _batch else 4):raise ValueError('PERSONAL_REQUEST_CAP')
     if _batch and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
     if metadata_batch is not None and (not _batch or metadata_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_METADATA_SCOPE')
+    if price_batch is not None and (not _batch or metadata_batch is not None or price_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_EXPANSION_SCOPE')
+    if price_batch is not None:
+        from . import hybrid_personal_expansion_rights as rights
+        grant,grant_pin=rights.load(expansion_rights,now())
     result={'schema':'GDT_PERSONAL_COLLECTION_SAFE_V1','status':'NOT_RUN','M5':'LOCKED','prior_unknown_debit_retained':PRIOR_UNKNOWN,'actual_requests':0,'confirmed_http_200':0,'pages':[],'batch_groups':[],'quota_wait_seconds':0,'deferred_pages':0}
     started=now()
     with contextlib.ExitStack() as stack:
@@ -125,6 +129,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                 time.sleep(remaining)
         def request(path,params,key):
             t=gate()
+            if price_batch is not None and path=='/time_series' and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
             cur=q.execute('INSERT INTO debits(start_utc,kind,outcome) VALUES(?,?,?)',(t.isoformat(),path,'ATTEMPTED'));q.commit()
             result['actual_requests']+=1
             raw,received=_send(path,params,key)
@@ -169,10 +174,22 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             # captures/uncertain attempts before consuming any price allowance.
             groups=[] if metadata_batch is not None else ([tuple(assets[i:i+2]) for i in range(0,len(assets),2)] if _batch else [tuple(assets)])
             pending=[]
+            if price_batch is not None:
+                windows={a:rights.metadata_window(q,a,price_batch) for a,_ in EXPANSION_BATCHES[price_batch] if a in grant['scopes']}
+                targets=tuple(a for a,w in windows.items() if w is not None)
+                if not targets:
+                    result['status']='EXPANSION_NO_VERIFIED_SCOPE';return result
+                groups=[targets]
             stamp=now()
             for group in groups:
                 selected=[]
-                for p in plans(group,stamp,latest):
+                for p in plans(group,stamp,latest,personal_expansion=price_batch is not None):
+                    if price_batch is not None:
+                        lower=max(p['request']['start_date'],windows[p['asset']][p['period']]);upper=p['request']['end_date']
+                        if lower>upper:continue
+                        p=intake.plan(p['asset'],p['period'],lower,upper,now=stamp,personal_expansion=True)
+                    if price_batch is not None and db.execute('SELECT 1 FROM attempts WHERE asset=? AND period=?',(p['asset'],p['period'])).fetchone():
+                        result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXISTING_SCOPE_NO_REPLAY'});continue
                     if db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(owner._scope(p),)).fetchone():
                         result['pages'].append({'asset':p['asset'],'period':p['period'],'status':'EXISTING_SCOPE_NO_REPLAY'});continue
                     # A provider may return a valid page whose last available
@@ -187,13 +204,15 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                     selected.append(p)
                 if selected:result['batch_groups'].append({'assets':list(group),'planned_pages':len(selected)})
                 pending.extend(selected)
+            if price_batch is not None:max_price_requests=min(max_price_requests,2*len(EXPANSION_BATCHES[price_batch]))
             result['deferred_pages']=max(0,len(pending)-max_price_requests)
             pending=pending[:max_price_requests]
             metadata_targets=metadata_pending()
             if not pending and not metadata_targets:
-                result['status']='METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE')
+                result['status']='EXPANSION_FIRST_READ_NO_REPLAY' if price_batch is not None else ('METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'))
                 return result
             key=credential_getter()
+            if price_batch is not None:rights.match_account(grant,key)
             raw,t=request('/api_usage',{},key)
             provider_usage=usage(json.loads(raw),t)
             provider_seen_at=now()
@@ -204,8 +223,10 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                 return result
             for idx,p in enumerate(pending):
                 sid=owner._scope(p);req=p['request']
+                if price_batch is not None and not rights.utc(grant['valid_from_utc'])<=now()<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
                 # Do not mark a never-sent scope on a known quota defer.
-                gate()
+                t=gate()
+                if price_batch is not None and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
                 with db:
                     db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)',(sid,p['asset'],p['period'],req['start_date'],req['end_date'],p['plan_sha256'],now().isoformat(),sha256(sid.encode()).hexdigest(),'ATTEMPTED'))
                 raw,t=request('/time_series',req,key)
@@ -229,6 +250,8 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                     accepted_rows_sha256=owner._digest(rows),invalid_labels_sha256=owner._digest(bad),
                     historical_scientific_use='FORBIDDEN',personal_scope='GDT_USER_20261230_PRIVATE_PERSONAL',
                     actual_network_verified=True,source_owner_registered=False)
+                if price_batch is not None:
+                    receipt.update(expansion_rights_sha256=grant_pin,expansion_provider_entitlement_sha256=grant['provider_entitlement_evidence_sha256'],private_only=True)
                 with db:
                     db.execute('INSERT INTO captures VALUES(?,?,?)',(sid,owner._json(receipt),raw))
                     db.executemany('INSERT INTO rows VALUES(?,?,?,?,?,?)',[(sid,*r) for r in rows])
@@ -240,14 +263,14 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             if _batch and 'pending' in locals():
                 result['deferred_pages']+=sum(not db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(owner._scope(p),)).fetchone() for p in pending)
             code=str(e) if isinstance(e,ValueError) else ''
-            result['status']=code if code in {'PERSONAL_MINUTE_QUOTA_DEFER','PERSONAL_LOCAL_QUOTA_STOP','PERSONAL_PROVIDER_QUOTA_STOP','PERSONAL_NETWORK_SCOPE_STOP','PERSONAL_HTTP_STOP','PERSONAL_RESPONSE_STOP','PERSONAL_NETWORK_OR_HTTP_STOP','PROBE_PLAN_OR_QUOTA_UNVERIFIED','RESPONSE_STATUS_STOP','RESPONSE_ASSET_OR_INTERVAL_STOP','OUTPUT_TIMEZONE_CONFLICT','H4_SOURCE_PHASE_UNPROVED'} else 'PERSONAL_CAPTURE_STOP'
+            result['status']=code if code in {'PERSONAL_MINUTE_QUOTA_DEFER','PERSONAL_LOCAL_QUOTA_STOP','PERSONAL_PROVIDER_QUOTA_STOP','PERSONAL_NETWORK_SCOPE_STOP','PERSONAL_HTTP_STOP','PERSONAL_RESPONSE_STOP','PERSONAL_NETWORK_OR_HTTP_STOP','PROBE_PLAN_OR_QUOTA_UNVERIFIED','RESPONSE_STATUS_STOP','RESPONSE_ASSET_OR_INTERVAL_STOP','OUTPUT_TIMEZONE_CONFLICT','H4_SOURCE_PHASE_UNPROVED','EXPANSION_RIGHTS_ACCOUNT_MISMATCH','EXPANSION_RIGHTS_EXPIRED'} else 'PERSONAL_CAPTURE_STOP'
         finally:
             result['started_at_utc']=started.isoformat();result['finished_at_utc']=now().isoformat()
             result['db_integrity']=db.execute('PRAGMA quick_check').fetchone()[0]
     return result
 
 
-def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None):
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None):
     """Candidate daily collector for the twelve approved non-M5 assets.
     One writer, one usage probe if work exists, disjoint groups of up to two
     assets/four pages, at most 24 price requests. Wait at most four minutes
@@ -255,4 +278,4 @@ def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),lega
     """
     return collect(root,assets=assets,credential_getter=credential_getter,
         old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
-        max_price_requests=2*len(assets),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch)
+        max_price_requests=2*len(assets),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights)
