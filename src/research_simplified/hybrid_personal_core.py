@@ -300,6 +300,18 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     formal_execution['formal_A_board_complete']=a_status['formal_A_board_complete']
     formal_execution['formal_market_inventory_complete']=a_status['formal_market_inventory_complete']
     built['formal_A_board']=a_status
+    # Independent current Attention is deliberately separate from trade/RR,
+    # complete A inventory, and the B score. No current reviewed input means
+    # UNKNOWN, rather than an asserted empty or lower-valued attention board.
+    attention={'coverage':'UNKNOWN','global_attention':[],'etf_attention':[],'verified_asset_count':0,
+               'requested_input_asset_count':len(assets),'publication':'BLOCKED_PRIVATE_ONLY','formal_trade_eligible':None}
+    if formal_v2_directory is not None:
+        try:
+            from src.production.integration.current_attention_producer import produce_private_current_attention
+            attention=produce_private_current_attention(formal_v2_directory,assets=assets,analysis_at=analysis_at)
+        except (ValueError,TypeError,KeyError,AttributeError,OSError,sqlite3.Error,ImportError):pass
+    built['independent_attention']=attention
+    built['safe_summary']['independent_attention']={k:attention.get(k) for k in ('coverage','verified_asset_count','requested_input_asset_count')}
     built['formal_v2_execution']=formal_execution
     built['safe_summary']['formal_v2_execution']=formal.safe_summary(formal_execution)
     built['safe_summary']['formal_A_board']={p:{k:a_status['pools'][p][k] for k in ('status','displayed_assets','verified_assets','required_assets','target_assets','uncovered_target_assets') if k in a_status['pools'][p]} for p in ('global','etf')}

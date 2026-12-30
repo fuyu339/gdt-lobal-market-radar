@@ -416,6 +416,18 @@ def _render_lines(d,*,formal_board=None):
                 t.append('<td>'+esc(None if v is None else (v['symbol'],v['strategy'],base.METHOD_NAMES[v['strategy']],v['direction'],v['score_lower'],v['direction_conflict']))+'</td>')
             yield from ['<tr>'+''.join(t)+'</tr>']
         yield from ['</table><p>没有显示项不等于全市场没有机会；未计算范围仍未知。</p>']
+    independent=d.get('independent_attention')
+    if isinstance(independent,dict):
+        yield '<h2>独立当前Attention关注机会（不以正式净RR或A榜资格为前置）</h2><p>已独立验证范围：'+esc(independent.get('coverage'))+'；已验资产 '+esc(independent.get('verified_asset_count'))+'；本次请求范围 '+esc(independent.get('requested_input_asset_count'))+'。证据不完整不等于没有关注机会；不以B分数替代原Attention。</p>'
+        for pool,title in (('global','全球市场'),('etf','ETF')):
+            yield '<h3>'+title+' Attention TOP10（原独立规则，仅实际已验范围）</h3>'
+            rows=independent.get(pool+'_attention',())
+            if not rows:yield '<p>没有展示项；未证范围保持UNKNOWN，不等于全市场无机会。</p>'
+            for row in rows:
+                yield '<pre>'+esc({k:row.get(k) for k in ('instrument_id','symbol','attention','structure_state','zone_stars')})+'</pre>'
+        for row in independent.get('per_asset',()):
+            if row.get('status')=='ACTUAL_PARTIAL_ATTENTION_COMPONENTS':
+                yield '<pre>'+esc({'资产':row.get('instrument_id'),'证据':'部分已验原周期C/T/R，非完整Attention排名','分项':row.get('period_scores'),'未证原因':row.get('reason')})+'</pre>'
     formal=d.get('formal_v2_execution')
     if isinstance(formal,dict):
         yield '<h2>正式V2路径实际计算与证据状态（独立于B榜）</h2><p>'+esc(formal['status'])+'；正式净RR：'+esc(formal['formal_net_RR'])+'；此处仅展示原冻结正式适配器计算的路径证据，不等于全市场A榜覆盖、完整交易资格或实际成交。没有完整证据时保留UNKNOWN；条件毛RR、参考净RR及B榜正常输出。</p>'

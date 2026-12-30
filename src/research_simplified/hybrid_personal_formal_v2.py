@@ -16,12 +16,14 @@ from . import hybrid_simple_backup as backup
 MANIFEST_NAME=backup.PREFIX+'formal-v2-input-manifest.json'
 TRUST_NAME=backup.PREFIX+'formal-v2-review-pins.json'
 CURRENT_TRUST_NAME=backup.PREFIX+'formal-v2-current-inventory-review-pins.json'
+ATTENTION_TRUST_NAME=backup.PREFIX+'formal-v2-attention-review-pins.json'
 SCHEMA='GDT_PRIVATE_FORMAL_V2_INPUT_MANIFEST_V1'
 FOLDER='formal-v2'
 PACKET='request.json'
 REQUIRED={'source.sqlite','registry.sqlite'}
 REQUEST_NAME=re.compile(r'request(?:-[A-Za-z0-9_-]{1,72})?\.json\Z')
-NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json|calendar-[A-Za-z0-9_-]{1,72}\.json|freshness-[AGR][0-9]{2}\.json)\Z')
+ATTENTION_NAME=re.compile(r'attention-[AGR][0-9]{2}\.json\Z')
+NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json|calendar-[A-Za-z0-9_-]{1,72}\.json|freshness-[AGR][0-9]{2}\.json|attention-[AGR][0-9]{2}\.json)\Z')
 REASON=re.compile(r'[A-Z0-9_:,]{1,160}\Z')
 UTC=timezone.utc
 
@@ -46,7 +48,7 @@ def _validate_manifest(raw):
     m=_load(raw)
     _need(type(m)is dict and set(m)=={'schema','files'} and m['schema']==SCHEMA and type(m['files'])is dict,'FORMAL_V2_MANIFEST_SHAPE')
     files=m['files']
-    _need(REQUIRED<=set(files) and any(REQUEST_NAME.fullmatch(n) for n in files) and all(NAME.fullmatch(n) for n in files),'FORMAL_V2_MANIFEST_FILE_SCOPE')
+    _need(REQUIRED<=set(files) and any(REQUEST_NAME.fullmatch(n) or ATTENTION_NAME.fullmatch(n) for n in files) and all(NAME.fullmatch(n) for n in files),'FORMAL_V2_MANIFEST_FILE_SCOPE')
     for info in files.values():
         _need(type(info)is dict and set(info)=={'bytes','sha256','segments'} and type(info['bytes'])is int and info['bytes']>0
               and type(info['sha256'])is str and backup.HEX.fullmatch(info['sha256']) and type(info['segments'])is list and info['segments'],'FORMAL_V2_MANIFEST_FILE')
@@ -71,14 +73,26 @@ def stage_store(state,store):
         if not names:status='FORMAL_V2_EVIDENCE_NOT_REGISTERED';directory=None
         else:
             _need(names==[MANIFEST_NAME],'FORMAL_V2_MANIFEST_AMBIGUOUS')
-            _need(store.names(TRUST_NAME)==[TRUST_NAME],'FORMAL_V2_SEPARATE_REVIEW_PINS_MISSING')
             m=_validate_manifest(store.get(MANIFEST_NAME))
-            trust=store.get(TRUST_NAME)
-            _load(trust) # independent typed trust parser is invoked downstream by the transport
+            has_paths=any(REQUEST_NAME.fullmatch(n) for n in m['files'])
+            has_attention=any(ATTENTION_NAME.fullmatch(n) for n in m['files'])
+            # Independent Attention data does not need a trade quote packet.
+            # One missing/unavailable registration cannot invalidate the
+            # other separately registered lane or authorize it by default.
+            def registered(name,present):
+                try:
+                    if present and store.names(name)==[name]:
+                        raw=store.get(name);_load(raw);return raw
+                except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
+                return None
+            trust=registered(TRUST_NAME,has_paths)
+            attention_trust=registered(ATTENTION_TRUST_NAME,has_attention)
+            _need(trust is not None or attention_trust is not None,'FORMAL_V2_SEPARATE_REVIEW_PINS_MISSING')
             tmp=tempfile.TemporaryDirectory(prefix='formal-v2-input-',dir=backup.private(Path(state)))
             directory=backup.private(Path(tmp.name))
             for name in sorted(m['files']):backup.reconstruct(store,m,name,directory/name)
-            backup.write(directory/'trust.json',trust)
+            if trust is not None:backup.write(directory/'trust.json',trust)
+            if attention_trust is not None:backup.write(directory/'attention-trust.json',attention_trust)
             # Optional independent current review registration is distinct
             # from all uploaded request/manifest files. Absent or invalid
             # current review cannot block ordinary per-path/B reporting.
