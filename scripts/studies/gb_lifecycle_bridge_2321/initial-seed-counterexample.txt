@@ -1,0 +1,5 @@
+2026-12-30T13:04:10.939814948Z
+Python 3.12.16
+SYNTHETIC_COUNTEREXAMPLE: unresolved state survives 32 complete bars; no empty-seed proof
+2026-12-30T13:04:11.010428533Z
+exit=0
