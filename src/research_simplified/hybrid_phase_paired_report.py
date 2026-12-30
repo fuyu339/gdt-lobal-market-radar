@@ -362,7 +362,9 @@ def private_board_status(d):
     opportunities, or change the existing reliable-lower board selection.
     """
     if d.get('lane')!='PRIVATE_CURRENT_PRODUCT':return None
-    return {pool:{'A_formal':{'status':'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None},
+    formal=d.get('formal_v2_execution') or {}
+    actual_pools={x.get('pool') for x in formal.get('formal_path_results',()) if formal.get('lane')=='PRIVATE_CURRENT_PRODUCT' and x['evidence'].get('formal_net_RR') is not None}
+    return {pool:{'A_formal':{'status':'PARTIAL_FORMAL_PATHS_NOT_UNIVERSE' if pool in actual_pools else 'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None},
         'B_basic_candidate':{'status':d['pool_coverage'][pool]['ranking_status'],
             'coverage':d['pool_coverage'][pool]['coverage'],'displayed_assets':len(d['boards']['new'][pool]),
             'science_scope':'PRIVATE_BASIC_CANDIDATES_NOT_ORIGINAL_OQ_VALIDATION'}}
@@ -383,7 +385,8 @@ def _render_lines(d):
     for pool,title in (('global','全球市场'),('etf','ETF')):
         if states is not None:
             b=states[pool]['B_basic_candidate']
-            yield '<h2>'+title+' A/B榜验收状态</h2><p>A榜（正式机会）：NOT_RUN 证据不足，不能解释为零机会。B榜（当前私人基础候选，非原OQ科学验证）：'+esc(b['status'])+'；覆盖 '+esc(b['coverage'])+'；展示资产 '+esc(b['displayed_assets'])+'。下表仅新版可靠下界为B基础候选排名，其他为同批版本对照；PA、G1/G2、G3/G4、G5/G6才是四套独立阶段评分，不是四列历史版本。</p>'
+            a_status='NOT_RUN 证据不足，不能解释为零机会。' if states[pool]['A_formal']['status']=='NOT_RUN_EVIDENCE_INCOMPLETE' else esc(states[pool]['A_formal']['status'])+' 未完成全市场正式资格，不能解释为零机会。'
+            yield '<h2>'+title+' A/B榜验收状态</h2><p>A榜（正式机会）：'+a_status+'B榜（当前私人基础候选，非原OQ科学验证）：'+esc(b['status'])+'；覆盖 '+esc(b['coverage'])+'；展示资产 '+esc(b['displayed_assets'])+'。下表仅新版可靠下界为B基础候选排名，其他为同批版本对照；PA、G1/G2、G3/G4、G5/G6才是四套独立阶段评分，不是四列历史版本。</p>'
         yield from ['<h2>'+title+'</h2><p>实际扫描覆盖与缺口：'+esc(d['pool_coverage'][pool])+'</p>',
             '<table border="1"><tr><th>原评分 TOP10（同批基准）</th>'+('<th>阶段评分1.0（仅对照）</th>' if len(modes)>=3 else '')+('<th>阶段评分1.1（仅对照）</th>' if len(modes)==4 else '')+'<th>新版阶段评分 TOP10（探索）</th></tr>']
         for i in range(max([len(d['boards'][m][pool]) for m in modes]+[1])):
@@ -393,6 +396,14 @@ def _render_lines(d):
                 t.append('<td>'+esc(None if v is None else (v['symbol'],v['strategy'],base.METHOD_NAMES[v['strategy']],v['direction'],v['score_lower'],v['direction_conflict']))+'</td>')
             yield from ['<tr>'+''.join(t)+'</tr>']
         yield from ['</table><p>没有显示项不等于全市场没有机会；未计算范围仍未知。</p>']
+    formal=d.get('formal_v2_execution')
+    if isinstance(formal,dict):
+        yield '<h2>正式V2路径实际计算与证据状态（独立于B榜）</h2><p>'+esc(formal['status'])+'；正式净RR：'+esc(formal['formal_net_RR'])+'；此处仅展示原冻结正式适配器计算的路径证据，不等于全市场A榜覆盖、完整交易资格或实际成交。没有完整证据时保留UNKNOWN；条件毛RR、参考净RR及B榜正常输出。</p>'
+        if formal.get('formal_path_results'):
+            for row in formal['formal_path_results']:
+                yield '<pre>'+esc(row)+'</pre>'
+        else:
+            yield '<p>本轮没有已准入的完整实际正式路径证据：'+esc(formal.get('reason'))+'。</p>'
     yield from ['<h2>同候选实际评分及风险解释（含未入榜）</h2>']
     for r in d['pair_rows']:
         c=r['detail'];new=r['new']

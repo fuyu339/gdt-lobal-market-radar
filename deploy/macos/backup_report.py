@@ -73,7 +73,8 @@ def main(argv=None):
                     bc=broker_load(policy_dir,now=broker_clock)
                 except (ValueError,OSError):bc=('OWNER_BROKER_CONTEXT_INVALID',{})
             with patch.object(socket.socket,'connect',denied),patch.object(socket.socket,'connect_ex',denied),patch.object(socket,'create_connection',denied),patch.object(socket,'getaddrinfo',denied):
-                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}))
+                formal_dir=state/'formal-v2'
+                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}),**({'formal_v2_directory':formal_dir} if formal_dir.exists() or formal_dir.is_symlink() else {}))
             ps.verify_immutable_backup(dst,hashes[old.DB])
         old.require(attempts==0,'NETWORK_ACCESS_ATTEMPTED')
         old.require(r['status']=='PRIVATE_PERSONAL_REPORT_WRITTEN' and r['M5']=='LOCKED' and r['publication']=='BLOCKED_PRIVATE_ONLY','CORE_RUN_NOT_READY')

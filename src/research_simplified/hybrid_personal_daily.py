@@ -211,7 +211,11 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             result['broker_reference_status']=bc[0]
             if bc[0]!='OWNER_BROKER_CONTEXT_MISSING':scan_opts.update(broker_context=bc,analysis_at=broker_clock)
             if result.get('reference_context',{}).get('kind')=='REFERENCE_ONLY':scan_opts['reference_context']=result['reference_context']
-            d=scan(data,scan_assets,output,**scan_opts)
+            from .hybrid_personal_formal_v2 import stage_store
+            with stage_store(state,store) as (formal_status,formal_directory):
+                if formal_status!='FORMAL_V2_EVIDENCE_NOT_REGISTERED':
+                    scan_opts.update(formal_v2_input_status=formal_status,formal_v2_directory=formal_directory)
+                d=scan(data,scan_assets,output,**scan_opts)
             scan_elapsed=time.perf_counter()-scan_started
             result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors','formal_gap_summary','runtime_metrics')}
             ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
