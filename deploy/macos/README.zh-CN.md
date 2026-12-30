@@ -42,3 +42,14 @@ tail -n 5 "$HOME/GDT-Radar/runtime/mac-backup.log"
 新设备才需要 `bash deploy/macos/install.command`；现有Mac不重装。普通升级用经过审核的Git Bundle，在独立目录核验精确SHA及 `git fsck --strict`；旧版本保持。 `update.command` 仅核验bundle，不自动覆盖。 `backup.command` 和 `restore.command` 是独立本地SQLite备份工具，只向新的目标恢复，不覆盖已有文件。 `uninstall.command` 不自动删除私人库、有效备份或凭据。
 
 旧的 `--current`、`--batch` 和 `--synthetic-demo` 为冻结研究入口，不代表普通个人生产，不用它们替代上述真实备份日报入口。合成演示永远不是行情。私人日常结果只在私人目录/专用私人Drive保存；公开Pages仅允许已经证实可公开的状态信息。
+
+### 查看日报之后的新增采集与覆盖（只读）
+
+在现有有效备份上查看最近合法续采阶段、供应商已观察额度、每资产/周期已保管的去重K线标签数量、失败及未运行原因：
+
+```bash
+"$HOME/GDT-Radar/runtime/venv/bin/python" -B deploy/macos/coverage_status.py \
+  --state "$HOME/GDT-Radar/runtime" --day YYYY-MM-DD
+```
+
+不访问行情、Drive或凭据，不计算日报，不移动备份。当天日报的原始覆盖与后续新增的存量计数分列；阶段有效页行数和库内去重标签数不是同一个量，存量不等正式源准入或科学资格。历史旧备份无新阶段收据时显示无记录，不能解释为已知0次采集。50条近期阶段记录为展示窗口，库中旧记录仍保留。

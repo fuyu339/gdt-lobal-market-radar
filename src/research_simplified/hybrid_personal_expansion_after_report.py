@@ -6,7 +6,12 @@ the report just committed. No separate workflow, account, or public output.
 from contextlib import closing
 import sqlite3,os
 from src.collectors import hybrid_personal_collector as collector,hybrid_personal_expansion_rights as rights
-from . import hybrid_simple_backup as backup
+from . import hybrid_simple_backup as backup,hybrid_personal_expansion_observations as observations
+
+def _persist(state,store,data,database,report_files,extra_databases,stage,outcome):
+    with backup.locked(state):
+        observations.record(data,stage,outcome)
+        backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
 
 
 def _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,*,database,extra_databases):
@@ -31,7 +36,7 @@ def _history_after_report(state,store,data,report_files,credential_getter,regist
         if outcome['status']=='HISTORY_NO_UNATTEMPTED_GAP':break
         stages.append({'batch':'history','stage':'unattempted_history_gap','status':outcome['status'],'requests':outcome['actual_requests']})
         if outcome.get('deferred_pages'):stages[-1]['deferred_pages']=outcome['deferred_pages']
-        with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+        _persist(state,store,data,database,report_files,extra_databases,stages[-1],outcome)
         if (outcome['status'] not in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL') or not outcome['actual_requests'] or not outcome.get('deferred_pages')):break
 
 
@@ -47,7 +52,7 @@ def _etf_after_report(state,store,data,report_files,credential_getter,capture,st
         out=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',metadata_batch=batch,metadata_assets=pending)
         stages.append({'batch':batch,'stage':'etf_identity_only','status':out['status'],'requests':out['actual_requests'],'etf_price':'BLOCKED_BASIC_PRO_PLUS'})
         if out['actual_requests'] or out['status']!='METADATA_NO_REPLAY':
-            with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+            _persist(state,store,data,database,report_files,extra_databases,stages[-1],out)
         break
 
 
@@ -73,7 +78,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
                             metadata_batch=batch,metadata_assets=pending)
             stages.append({'batch':batch,'stage':'metadata','status':outcome['status'],'requests':outcome['actual_requests']})
             if outcome['actual_requests'] or outcome['status']!='METADATA_NO_REPLAY':
-                with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+                _persist(state,store,data,database,report_files,extra_databases,stages[-1],outcome)
             if outcome['status'] not in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY') or any(x['status'] in ('DEFERRED_NO_REQUEST','ATTEMPTED_UNKNOWN_NO_REPLAY') for x in outcome.get('expansion_metadata',{}).get('status_by_asset',())):
                 return {'status':'OPTIONAL_EXPANSION_DEFERRED_REPORT_PRESERVED','stages':stages,'price_rights':'NOT_RUN'}
     if registered is None:
@@ -98,14 +103,14 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             stages.append({'batch':batch,'stage':'first_read','status':outcome['status'],'requests':outcome['actual_requests']})
             if outcome.get('deferred_pages'):stages[-1]['deferred_pages']=outcome['deferred_pages']
             if outcome['actual_requests'] or outcome['status'] not in ('METADATA_NO_REPLAY','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):
-                with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+                _persist(state,store,data,database,report_files,extra_databases,stages[-1],outcome)
             if outcome['status'] not in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):break
     from src.collectors import hybrid_personal_crypto as crypto
     if (not stages or stages[-1]['status'] in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE')) and any(a in grant['scopes'] for a in crypto.ASSETS):
         outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',crypto_price=True,registered_expansion=registered)
         if outcome['status']!='CRYPTO_NO_ADMITTED_OR_PENDING_SCOPE':
             stages.append({'batch':'crypto','stage':'first_read','status':outcome['status'],'requests':outcome['actual_requests']})
-            with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+            _persist(state,store,data,database,report_files,extra_databases,stages[-1],outcome)
     if not stages or stages[-1]['status'] in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE','PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION'):
         _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,database=database,extra_databases=extra_databases)
         _etf_after_report(state,store,data,report_files,credential_getter,capture,stages,database=database,extra_databases=extra_databases)
