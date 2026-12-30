@@ -13,6 +13,7 @@ MAX_BYTES=128*1024
 SUFFIX='-daily-view.zh.txt'
 PRIVATE_MARK='GDT私人中文日报'
 FIXTURE_MARK='GDT合成测试日报（不是实际行情）'
+BACKUP_MARK='GDT Mac本地备份参考日报（非云端实时日报）'
 A_READY={'CURRENT_FORMAL_A_COMPLETE','PARTIAL_VERIFIED_SCOPE'}
 def _text(x):
     if x is None:return 'UNKNOWN'
@@ -26,18 +27,27 @@ def _count_rows(rows):
     backup.need(type(rows)is list and len(rows)<=10,'DAILY_VIEW_TOP10_SCOPE')
     return rows
 
-def render(report,*,analysis_at,report_receipt_sha256,synthetic=False):
+def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day=None):
     lane='SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT'
     backup.need(report.get('lane')==lane and report.get('M5')=='LOCKED'
         and report.get('publication')=='BLOCKED_PRIVATE_ONLY'
         and backup.HEX.fullmatch(report_receipt_sha256),'DAILY_VIEW_PRIVATE_SCOPE')
     backup.need(analysis_at.tzinfo is not None,'DAILY_VIEW_CLOCK')
     local=analysis_at.astimezone(ZoneInfo('Australia/Adelaide'))
-    day=local.date().isoformat()
-    lines=[(FIXTURE_MARK if synthetic else PRIVATE_MARK)+' '+day,
+    # Logical production date is fixed by the daily transaction. If the
+    # report finishes after midnight, retain its run-date identity, while
+    # showing the exact actual analysis clock. A backup-reference report
+    # is never permitted to masquerade as a cloud current-day view.
+    day=local.date().isoformat() if report_day is None else report_day
+    backup.need(isinstance(day,str) and datetime.fromisoformat(day).date().isoformat()==day,'DAILY_VIEW_REPORT_DAY')
+    backup_ref=(report.get('report_source') or {}).get('mode')=='MAC_OFFLINE_BACKUP_REFERENCE'
+    mark=FIXTURE_MARK if synthetic else BACKUP_MARK if backup_ref else PRIVATE_MARK
+    lines=[mark+' '+day,
            'Adelaide分析时点：'+local.isoformat(),'完整私人日报回执SHA256：'+report_receipt_sha256,
            '仅本人登录私人Drive查看；非自动交易、非实际成交。正式净RR门槛≥1.5；缺证保持UNKNOWN。',
            '本文件只摘录同一批已计算及已排序结果，完整解释及V2分段原报告另有备份。']
+    if backup_ref:lines.append('备份标记日：'+_text(report['report_source'].get('backup_marker_day'))+'；本地无联网采集，不代表当前云端日报。')
+    if day!=local.date().isoformat():lines.append('日报归属日与实际分析日不同；保留真实分析时点，不将延迟视为实时。')
     freshness=report.get('formal_source_current_freshness')or{}
     counts=report.get('safe_summary')or{}
     lines+=['','行情覆盖：'+_line([('正式源当前状态',freshness.get('status')),('已验最新资产',freshness.get('verified_latest_asset_count')),
@@ -112,9 +122,9 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False):
     backup.need(0<len(raw)<=MAX_BYTES,'DAILY_VIEW_SIZE')
     return raw
 
-def write_view(report,output,*,analysis_at,report_receipt_sha256,synthetic=False):
+def write_view(report,output,*,analysis_at,report_receipt_sha256,synthetic=False,report_day=None):
     p=Path(output).with_name(Path(output).name+SUFFIX)
-    raw=render(report,analysis_at=analysis_at,report_receipt_sha256=report_receipt_sha256,synthetic=synthetic)
+    raw=render(report,analysis_at=analysis_at,report_receipt_sha256=report_receipt_sha256,synthetic=synthetic,report_day=report_day)
     backup.private(p.parent);backup.write(p,raw)
     backup.need(backup.source(p).read_bytes()==raw,'DAILY_VIEW_LOCAL_READBACK')
     return {'status':'PRIVATE_VIEW_PREPARED','file':p.name,'sha256':backup.sha(raw),'bytes':len(raw)}

@@ -278,7 +278,7 @@ def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None,
         except Exception as exc:attention['reason']='ATTENTION_RUNTIME_ERROR:'+type(exc).__name__.upper()
     return paths,board,attention
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None,backup_reference_day=None):
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None,backup_reference_day=None,report_day=None):
     started=time.perf_counter()
     if backup_reference_day is not None:
         from datetime import date
@@ -361,7 +361,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # outside the complete original report and separately backed up.
     try:
         from .hybrid_private_daily_view import write_view
-        daily_view=write_view(built,Path(output),analysis_at=analysis_at,report_receipt_sha256=saved['recovery_receipt_sha256'])
+        daily_view=write_view(built,Path(output),analysis_at=analysis_at,report_receipt_sha256=saved['recovery_receipt_sha256'],report_day=report_day if backup_reference_day is None else backup_reference_day)
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError):
         daily_view={'status':'PRIVATE_VIEW_NOT_PREPARED'}
     written=time.perf_counter()
