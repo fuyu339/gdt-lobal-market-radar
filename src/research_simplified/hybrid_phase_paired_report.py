@@ -355,7 +355,7 @@ def _early_g12_scenario_display(detail,plan):
     return 'G1/G2提前参考目标及毛RR（局部已知障碍情景；非正式止损、非全局目标、非成交）',plan['early_reference_target_scenarios']
 
 
-def private_board_status(d):
+def private_board_status(d,*,formal_board=None):
     """Status-only separation of private B candidates from unrun formal A.
 
     Do not call the original OQ B scientific ranking, infer A zero
@@ -364,14 +364,22 @@ def private_board_status(d):
     if d.get('lane')!='PRIVATE_CURRENT_PRODUCT':return None
     formal=d.get('formal_v2_execution') or {}
     actual_pools={x.get('pool') for x in formal.get('formal_path_results',()) if formal.get('lane')=='PRIVATE_CURRENT_PRODUCT' and x['evidence'].get('formal_net_RR') is not None}
-    return {pool:{'A_formal':{'status':'PARTIAL_FORMAL_PATHS_NOT_UNIVERSE' if pool in actual_pools else 'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None},
+    from .hybrid_personal_formal_a_board import _BoardResult
+    def formal_state(pool):
+        # A stored JSON report can reproduce its original bytes, not mint a
+        # new verified A board. This presentation receives only the in-memory
+        # consumer result from the current production call.
+        actual=formal_board.actual_pool(pool) if type(formal_board)is _BoardResult else None
+        if actual is not None:return {'status':actual['status'],'displayed_assets':actual['displayed_assets']}
+        return {'status':'PARTIAL_FORMAL_PATHS_NOT_UNIVERSE' if pool in actual_pools else 'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None}
+    return {pool:{'A_formal':formal_state(pool),
         'B_basic_candidate':{'status':d['pool_coverage'][pool]['ranking_status'],
             'coverage':d['pool_coverage'][pool]['coverage'],'displayed_assets':len(d['boards']['new'][pool]),
             'science_scope':'PRIVATE_BASIC_CANDIDATES_NOT_ORIGINAL_OQ_VALIDATION'}}
         for pool in ('global','etf')}
 
 
-def _render_lines(d):
+def _render_lines(d,*,formal_board=None):
     esc=lambda x:escape(base._text(x))
     yield from ['<!doctype html><html lang="zh"><meta charset="utf-8"><title>雷达阶段评分同批对照</title><body>',
        '<h1>全球关键位置雷达 — 阶段评分同批对照</h1>',
@@ -381,12 +389,23 @@ def _render_lines(d):
         yield from ['<p>经独立审核的阶段评分1.2（证据归属门禁）；当前同一证据上的原评分、1.0、1.1仅对照，不代表历史首次分数。定义 '+esc(d['stage_score_definition'])+'。仅1.2可靠下界作为新版排名。</p>']
     elif len(modes)==3:
         yield from ['<p>经独立审核的阶段评分1.1（当前条件性背景）；原评分、1.0仅比较，不替代旧日报或正式资格。定义 '+esc(d['stage_score_definition'])+'。本次新捕获同候选，未复算旧记录。</p>']
-    states=private_board_status(d)
+    states=private_board_status(d,formal_board=formal_board)
     for pool,title in (('global','全球市场'),('etf','ETF')):
         if states is not None:
             b=states[pool]['B_basic_candidate']
-            a_status='NOT_RUN 证据不足，不能解释为零机会。' if states[pool]['A_formal']['status']=='NOT_RUN_EVIDENCE_INCOMPLETE' else esc(states[pool]['A_formal']['status'])+' 未完成全市场正式资格，不能解释为零机会。'
+            ast=states[pool]['A_formal']
+            a_status=('当前完整正式库存，按冻结资格及相关性规则排名，展示 '+esc(ast['displayed_assets'])+' 项。' if ast['status']=='CURRENT_FORMAL_A_COMPLETE' else
+                      'NOT_RUN 证据不足，不能解释为零机会。' if ast['status']=='NOT_RUN_EVIDENCE_INCOMPLETE' else esc(ast['status'])+' 未完成全市场正式资格，不能解释为零机会。')
             yield '<h2>'+title+' A/B榜验收状态</h2><p>A榜（正式机会）：'+a_status+'B榜（当前私人基础候选，非原OQ科学验证）：'+esc(b['status'])+'；覆盖 '+esc(b['coverage'])+'；展示资产 '+esc(b['displayed_assets'])+'。下表仅新版可靠下界为B基础候选排名，其他为同批版本对照；PA、G1/G2、G3/G4、G5/G6才是四套独立阶段评分，不是四列历史版本。</p>'
+            if ast['status']=='CURRENT_FORMAL_A_COMPLETE':
+                actual=formal_board.actual_pool(pool)
+                yield '<h3>'+title+'正式A榜 TOP10（完整当前库存）</h3>'
+                if not actual['entries']:yield '<p>完整已验范围中无正式合格机会。</p>'
+                for row in actual['entries']:
+                    p=row['display_plan']
+                    yield '<pre>'+esc({'资产':row['instrument_id'],'方向':row['formal_direction'],'策略':row['method_label'],'评分':row['rank_score'],
+                        '当前正式入场/止损/目标/净RR':[p.get(k) for k in ('entry','stop','target','rr_net')],
+                        '事件':p.get('event_id'),'周期':p.get('timeframe'),'条件':p.get('common_facts')})+'</pre>'
         yield from ['<h2>'+title+'</h2><p>实际扫描覆盖与缺口：'+esc(d['pool_coverage'][pool])+'</p>',
             '<table border="1"><tr><th>原评分 TOP10（同批基准）</th>'+('<th>阶段评分1.0（仅对照）</th>' if len(modes)>=3 else '')+('<th>阶段评分1.1（仅对照）</th>' if len(modes)==4 else '')+'<th>新版阶段评分 TOP10（探索）</th></tr>']
         for i in range(max([len(d['boards'][m][pool]) for m in modes]+[1])):
@@ -654,8 +673,8 @@ def _render(d):
     return b''.join(_html_chunks(d))
 
 
-def _html_chunks(d):
-    for line in _render_lines(d):
+def _html_chunks(d,*,formal_board=None):
+    for line in _render_lines(d,formal_board=formal_board):
         yield (line+'\n').encode()
 
 
@@ -684,14 +703,14 @@ def _write_chunks(path,chunks):
     return digest.hexdigest(),size
 
 
-def _write(d,output):
+def _write(d,output,*,formal_board=None):
     p=base._output_parent(output)
     pin_path=p.with_name(p.name+'.receipt-pin.json')
     base._require(not pin_path.exists() and not pin_path.is_symlink(),'PAIR_RECOVERY_PIN_EXISTS')
     # Preserve exact bytes, full detail and receipt ordering. No cap change:
     # this writer historically allowed arbitrary artifact size; the archive
     # reader's independent 16MiB per-file gate remains unchanged.
-    files={'paired-report.json':_json_chunks(d),'paired-report.zh.html':_html_chunks(d),
+    files={'paired-report.json':_json_chunks(d),'paired-report.zh.html':_html_chunks(d,formal_board=formal_board),
            'safe-summary.json':_json_chunks(d['safe_summary'])}
     os.mkdir(p,mode=0o700)
     written={name:_write_chunks(p/name,data)for name,data in files.items()}

@@ -292,12 +292,21 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # Absence or rejected inputs cannot stop the ordinary private report.
     from . import hybrid_personal_formal_v2 as formal
     formal_execution=formal.evaluate(formal_v2_directory,assets=assets,analysis_at=analysis_at,input_status=formal_v2_input_status)
+    # Whole current A is a separate in-process consumer; path packets do
+    # not establish inventory completeness or current market validation.
+    from . import hybrid_personal_formal_a_board as a_board
+    current_a=a_board.production_current(formal_v2_directory,assets=assets,analysis_at=analysis_at)
+    a_status=current_a.serialized()
+    formal_execution['formal_A_board_complete']=a_status['formal_A_board_complete']
+    formal_execution['formal_market_inventory_complete']=a_status['formal_market_inventory_complete']
+    built['formal_A_board']=a_status
     built['formal_v2_execution']=formal_execution
     built['safe_summary']['formal_v2_execution']=formal.safe_summary(formal_execution)
+    built['safe_summary']['formal_A_board']={p:{k:a_status['pools'][p][k] for k in ('status','displayed_assets')} for p in ('global','etf')}
     formal_gaps['formal_v2_execution']=formal.safe_summary(formal_execution)
-    formal_gaps['A_B_board_status']=paired.private_board_status(built)
+    formal_gaps['A_B_board_status']=paired.private_board_status(built,formal_board=current_a)
     scored=time.perf_counter()
-    saved=paired._write(built,Path(output));safe=saved['safe_summary']
+    saved=paired._write(built,Path(output),formal_board=current_a);safe=saved['safe_summary']
     written=time.perf_counter()
     metrics={'analysis_cutoff_utc':analysis_at.isoformat(),'workers':workers,'peak_child_process_RSS_bytes':resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'scan_seconds':scanned-started,'score_rank_and_diagnostics_seconds':scored-scanned,'report_write_seconds':written-scored,'core_total_seconds':written-started,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'source_sqlite_bytes':db.stat().st_size,'logical_report_bytes':sum(p.stat().st_size for p in Path(output).iterdir() if p.is_file())}
     return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':formal_execution['formal_net_RR'],'formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
