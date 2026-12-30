@@ -1,7 +1,7 @@
 """Private paired-report archive, synthetic default; explicit private actual lane.
 
 Separate local API, no remote transport. Physical segments
-are uncompressed; logical reads stream original exact file bytes.
+default to uncompressed; optional independent zlib segments retain the same logical bytes.
 """
 from contextlib import contextmanager
 from hashlib import sha256
@@ -10,6 +10,7 @@ import io
 import os
 from pathlib import Path
 import stat
+import zlib
 
 from . import hybrid_phase_archive as phase
 from . import hybrid_report_archive as safe
@@ -141,10 +142,32 @@ def _segment_name(i):
     return f'{i:04d}.seg'
 
 
+def _physical(entry):
+    # Old V2 entries have exactly the original four fields. Compressed entries
+    # carry both stored and original hashes/lengths; do not infer encoding.
+    base_keys={'ordinal','name','bytes','sha256'}
+    if set(entry)==base_keys:return entry['bytes'],entry['sha256'],False
+    R(set(entry)==base_keys|{'encoding','stored_bytes','stored_sha256'}
+      and entry['encoding']=='zlib' and type(entry['stored_bytes']) is int
+      and 0<entry['stored_bytes']<entry['bytes']<=SEGMENT,'V2_SEGMENT_ENCODING')
+    _pin(entry['stored_sha256'])
+    return entry['stored_bytes'],entry['stored_sha256'],True
+
+
 def _read_segment(root, entry):
     data = safe._file(root / entry['name'])
-    R(0 < len(data) == entry['bytes'] <= SEGMENT
-      and sha256(data).hexdigest() == entry['sha256'], 'V2_SEGMENT_HASH_SIZE')
+    n,h,compressed=_physical(entry)
+    R(0 < len(data) == n <= SEGMENT and sha256(data).hexdigest() == h, 'V2_SEGMENT_HASH_SIZE')
+    if compressed:
+        # A segment can never decompress above its independently declared
+        # logical size (at most 8MiB). Reject trailing/multiple streams.
+        try:
+            dec=zlib.decompressobj()
+            data=dec.decompress(data,entry['bytes']+1)
+            R(dec.eof and not dec.unused_data and not dec.unconsumed_tail,'V2_COMPRESSED_STREAM')
+        except zlib.error as exc:
+            raise ValueError('V2_COMPRESSED_STREAM') from exc
+    R(len(data)==entry['bytes'] and sha256(data).hexdigest()==entry['sha256'],'V2_SEGMENT_HASH_SIZE')
     return data
 
 
@@ -175,7 +198,7 @@ def _manifest(root, pin, receipt_pin, synthetic=True):
               and e['name'] == _segment_name(count)
               and type(e['bytes']) is int and 0 < e['bytes'] <= SEGMENT,
               'V2_SEGMENT_ORDER')
-            _pin(e['sha256'])
+            _pin(e['sha256']);_physical(e)
             count += 1
             size += e['bytes']
             R(count <= MAX_COUNT, 'V2_SEGMENT_COUNT')
@@ -360,10 +383,11 @@ def restore_to(root, *, manifest_sha256, source_receipt_sha256, sink, synthetic=
     return result
 
 
-def archive(source, destination, *, source_receipt_sha256, synthetic=True):
+def archive(source, destination, *, source_receipt_sha256, synthetic=True, compress=False):
     """Resumable local staging, source pin required; private actual lane is explicit.
     Stage cannot be consumed as a committed output by this API.
     """
+    R(type(compress) is bool,'V2_COMPRESSION_OPTION')
     src = safe._dir(source)
     dest = Path(destination)
     parent = safe._dir(dest.parent)
@@ -398,6 +422,12 @@ def archive(source, destination, *, source_receipt_sha256, synthetic=True):
                     R(count < MAX_COUNT and total + len(data) <= TOTAL, 'V2_TOTAL_CAP')
                     entry = {'ordinal':count,'name':_segment_name(count),'bytes':len(data),
                              'sha256':sha256(data).hexdigest()}
+                    physical=data
+                    if compress:
+                        encoded=zlib.compress(data,level=3)
+                        if len(encoded)<len(data):
+                            physical=encoded
+                            entry.update(encoding='zlib',stored_bytes=len(physical),stored_sha256=sha256(physical).hexdigest())
                     p = stage / entry['name']
                     if p.exists():
                         R(_read_segment(stage, entry) == data, 'V2_RESUME_MISMATCH')
@@ -411,7 +441,7 @@ def archive(source, destination, *, source_receipt_sha256, synthetic=True):
                             R(stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid()
                               and stat.S_IMODE(s.st_mode) == 0o600 and s.st_nlink == 1, 'V2_TEMP_MODE')
                             tmp.unlink()
-                        _write(tmp, data)
+                        _write(tmp, physical)
                         os.rename(tmp,p)
                         _sync(stage)
                     h.update(data)
@@ -459,5 +489,5 @@ def verified_files(root, *, manifest_sha256, source_receipt_sha256, synthetic=Tr
     m = _manifest(p, manifest_sha256, source_receipt_sha256, synthetic)
     return [{'path':p/'manifest.json','sha256':manifest_sha256,
              'bytes':(p/'manifest.json').stat().st_size}] + [
-        {'path':p/e['name'],'sha256':e['sha256'],'bytes':e['bytes']}
+        {'path':p/e['name'],'sha256':_physical(e)[1],'bytes':_physical(e)[0]}
         for f in m['files'] for e in f['segments']]

@@ -80,6 +80,7 @@ jobs:
           NOMINAL: ${{ github.event.schedule }}
           INITIAL: ${{ inputs.initial_seed }}
           RECOVER: ${{ inputs.recover_private }}
+          GDT_PRIVATE_REPORT_COMPRESS: ${{ vars.GDT_PRIVATE_REPORT_COMPRESS }}
           CORE_WORKERS: ${{ vars.GDT_PERSONAL_CORE_WORKERS }}
           GDT_ENABLE_ETF_DIRECTORY: ${{ vars.GDT_ENABLE_ETF_DIRECTORY }}
           TREASURY_REFERENCE: ${{ vars.GDT_ENABLE_TREASURY_REFERENCE }}

@@ -58,7 +58,7 @@ def archive_for_backup(output,report):
     """Preserve original receipt and exact V2 logical file reconstruction in backup."""
     destination=output.with_name(output.name+'-v2')
     pin=report['private_report_receipt_sha256']
-    result=segments.archive(output,destination,source_receipt_sha256=pin,synthetic=False)
+    result=segments.archive(output,destination,source_receipt_sha256=pin,synthetic=False,**({'compress':True} if os.getenv('GDT_PRIVATE_REPORT_COMPRESS')=='true' else {}))
     verified=segments.verified_files(destination,manifest_sha256=result['manifest_sha256'],source_receipt_sha256=pin,synthetic=False)
     files=[x['path'] for x in verified]
     external=output.with_name(output.name+'-v2-pin.json')

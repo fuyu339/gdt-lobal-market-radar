@@ -115,7 +115,18 @@ class DriveStore:
     def put(self,name,raw):
         need(len(raw)<=CHUNK and name.startswith(PREFIX),'DRIVE_WRITE_SCOPE')
         rows=self._list(name,True)
-        if rows:need(self.get(name)==raw,'IMMUTABLE_CONFLICT');return
+        if rows:
+            # Reuse only exact content-addressed private chunks when the
+            # provider itself supplies matching size and SHA256. Avoid
+            # downloading the same unchanged data for each later batch.
+            # New writes and restore still read/verify every byte.
+            k=sha(raw)
+            if name in (PREFIX+'chunk-'+k,PREFIX+'recovery-chunk-'+k):
+                m=rows[0];checksum=m.get('sha256Checksum')
+                if checksum is not None:
+                    need(checksum==k and int(m['size'])==len(raw),'IMMUTABLE_CONFLICT')
+                    return
+            need(self.get(name)==raw,'IMMUTABLE_CONFLICT');return
         boundary=uuid.uuid4().hex
         meta=canonical({'name':name,'parents':[self.folder_id],'mimeType':'application/octet-stream'})
         b=boundary.encode()
