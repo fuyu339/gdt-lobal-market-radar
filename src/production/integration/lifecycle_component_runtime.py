@@ -57,6 +57,7 @@ def audit_lifecycle_components(requirements, frames, asset, catalogs, components
             if type(c) not in (PAComponentBinding, GBComponentBinding, GRConfirmedComponentBinding) or c.slot_id not in expected or c.slot_id in seen:
                 return blocked('LIFECYCLE_COMPONENT_SLOT_OUTSIDE_OR_DUPLICATED')
             seen.add(c.slot_id);s=expected[c.slot_id]
+            gb_observation=None;no_birth=False
             if type(c) is PAComponentBinding and s.method=='PA':
                 from .pa_inventory_component import recompute_pa_inventory_component
                 r=recompute_pa_inventory_component(frames,asset,s,catalogs,c.catalog_clocks,c.component,cutoff=cutoff,rules_hash=rules_hash)
@@ -66,7 +67,14 @@ def audit_lifecycle_components(requirements, frames, asset, catalogs, components
                 if c.prepared_requests is None:
                     from .gb_actual_phase_v2 import project_actual_gb
                     r=project_actual_gb(s,frames,c.clocks,latest_decision_at=cutoff)
-                    ok=r.get('status')=='ACTUAL_TECHNICAL_PHASE' and r.get('actual_clock_binding_verified') is True
+                    no_birth=(r.get('status')=='NO_BIRTH_TECHNICALLY_VERIFIED' and r.get('actual_clock_binding_verified') is True and r.get('technical_no_birth') is True)
+                    ok=no_birth or (r.get('status')=='ACTUAL_TECHNICAL_PHASE' and r.get('actual_clock_binding_verified') is True)
+                    if ok and not no_birth:
+                        # Same freshly verified projection, no second raw
+                        # calculation, no extra G5/G6 formal candidate.
+                        from .gb_observation_stage_v2 import _observe
+                        stage=_observe(r['phase_projection'],True)
+                        gb_observation=stage.get('status') if stage.get('actual_source_verified') is True else 'UNKNOWN'
                     kind='GB'
                 else:
                     # The explicit quote window cannot fall back to an
@@ -86,7 +94,8 @@ def audit_lifecycle_components(requirements, frames, asset, catalogs, components
             state=r.get('status')
             def safe(v):return v if isinstance(v,str) and v.isascii() and v.replace('_','').isalnum() else 'UNVERIFIED'
             rows.append({'slot_id':s.slot_id,'kind':kind,'technical_component_recomputed':bool(ok),
-                         'status':safe(state),'reason':safe(reason)})
+                         'status':safe(state),'reason':safe(reason),'technical_no_birth':bool(no_birth),
+                         'observation_status':safe(gb_observation) if gb_observation is not None else None})
         n=sum(x['technical_component_recomputed'] for x in rows)
         return {'status':'COMPONENTS_RECOMPUTED_ONLY' if n==len(rows) else 'PARTIAL_OR_UNKNOWN',
                 'reason':'COMPLETE_CURRENT_INVENTORY_REMAINS_SEPARATE','component_count':len(rows),
