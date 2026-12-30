@@ -74,6 +74,17 @@ class TestFormalV2ProductionEntry(unittest.TestCase):
         self.assertFalse(x['formal_paths']);self.assertIsNone(x['formal_net_RR'])
         print('V2_ACTUAL_ENTRY_MISSING_TYPED_CLOCK_REJECT')
 
+    def test_actual_current_source_sqlite_failure_retains_unknown(self):
+        import sqlite3
+        from unittest.mock import patch
+        from src.production.integration.formal_v2_kernels import _actual_current_source
+        u,f,a,i,c,h,cut,arc,cost=pa(100.45)
+        with patch('src.production.structure.formal_obstacle_v2_source._approved_current_source',
+                   side_effect=sqlite3.OperationalError('fixture source schema unavailable')) as read:
+            with self.assertRaisesRegex(ValueError,'V2_ACTUAL_CURRENT_SOURCE_READBACK_UNVERIFIED'):
+                _actual_current_source(u.root,f,None,'fixture',u.root.market_as_of,cut)
+            read.assert_called_once()
+        print('V2_CURRENT_SOURCE_SQLITE_ERROR_FAIL_CLOSED')
     def test_review_exact_rows_and_separate_source_pin(self):
         u,*_=pa(100.45)
         actual=replace(u,root=replace(u.root,lane='ACTUAL_REVIEW_ONLY'))

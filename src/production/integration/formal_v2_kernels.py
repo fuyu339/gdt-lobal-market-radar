@@ -7,6 +7,7 @@ alone is not historical clock authority. V1 is not widened; nonhorizontal actual
 independently reviewed actual V2 snapshot verifier.
 """
 from dataclasses import replace
+import sqlite3
 import pandas as pd
 from src.production.structure.formal_obstacle_v2 import Universe,PERIODS,verify,_rows,_time
 from src.production.structure.formal_replay import _availability_digests
@@ -58,7 +59,7 @@ def _actual_current_source(r,frames,db_path,source_snapshot_id,market,as_of):
         approved,_,_=_approved_current_source(request,market,cutoff,lambda *a,**k:None)
         if (set(approved)!=set(frames) or any(not f.equals(approved[k]) for k,f in frames.items())):
             raise ValueError('V2_ACTUAL_CURRENT_SOURCE_FRAME_MISMATCH')
-    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,OSError):
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,OSError,sqlite3.Error):
         raise ValueError('V2_ACTUAL_CURRENT_SOURCE_READBACK_UNVERIFIED') from None
 
 
@@ -125,7 +126,7 @@ def run_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quo
         paths=_verified_paths(result.get('observed_plans',()),synthetic)
         if not synthetic and not paths:return _blocked('V2_ACTUAL_PA_ADAPTER_EVIDENCE_INCOMPLETE')
         return _completed(u,result,synthetic,paths,len(obs))
-    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError)as ex:return _blocked(str(ex)if ex.__class__ is ValueError else 'V2_PA_INPUT_MALFORMED')
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError,sqlite3.Error,OSError)as ex:return _blocked(str(ex)if ex.__class__ is ValueError else 'V2_PA_INPUT_MALFORMED')
 
 def run_g_v2(u,frames,request,*,synthetic=False,db_path=None,registry_scope=None,current_source_snapshot_id=None):
     """Feed V2 archive to G; independently map role-effective close/index."""
@@ -169,7 +170,7 @@ def run_g_v2(u,frames,request,*,synthetic=False,db_path=None,registry_scope=None
         paths=_verified_paths(plans,synthetic)
         if not synthetic and not paths:return _blocked('V2_ACTUAL_G_ADAPTER_EVIDENCE_INCOMPLETE')
         return _completed(u,result,synthetic,paths,len(obs))
-    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError)as ex:return _blocked(str(ex)if ex.__class__ is ValueError else 'V2_G_INPUT_MALFORMED')
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError,sqlite3.Error,OSError)as ex:return _blocked(str(ex)if ex.__class__ is ValueError else 'V2_G_INPUT_MALFORMED')
 
 
 def run_synthetic_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quote_archive,timed_cost):

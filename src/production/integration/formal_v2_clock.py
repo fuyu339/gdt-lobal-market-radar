@@ -7,7 +7,7 @@ signature service. Every source/registry/role input is independently re-read.
 """
 from dataclasses import dataclass,asdict
 from hashlib import sha256
-import json,math
+import json,math,sqlite3
 import pandas as pd
 from src.production.structure.formal_obstacle_v2 import Universe,verify,_rows,_time,digest,PERIODS
 from src.production.pa import ObstacleEvidence
@@ -182,5 +182,5 @@ def verify_actual_clock(c,frames,*,snapshot_id,instrument_id,timeframe,market_as
         obs=tuple(ObstacleEvidence(i,*b,role,confirmed,created,True,True,s,'support_resistance'if k=='horizontal'else k)
                   for i,b,role,s,k,confirmed,created in _rows(u))
         return V2VerifiedSnapshot(u,c.independently_registered_review_sha256,tuple(zones),obs,directions,x['higher_retracement'],x['higher_structure_verified'])
-    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,StopIteration,OSError):
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,StopIteration,OSError,sqlite3.Error):
         return None
