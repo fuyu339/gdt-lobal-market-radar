@@ -109,3 +109,40 @@ def admitted_assets(db,q,registered):
             admitted.append(asset)
         except (ValueError,TypeError,KeyError,sqlite3.Error):continue
     return tuple(admitted)
+
+
+def prepare_registration(grant_path,provider_path,retention_path,review_path,output,*,now=None):
+    """Offline package only. Requires an already independently approved grant.
+
+    Never obtains approval, creates a reviewer attestation, accesses a secret,
+    or uploads a file. Check actual substantive rights independently first.
+    """
+    import os
+    paths=list(map(Path,(grant_path,provider_path,retention_path,review_path)))
+    evidence=[]
+    for p in paths:
+        owner._private_dir(p.parent);owner._private_file(p)
+        if not 0<p.stat().st_size<=1024*1024:raise ValueError('EXPANSION_EVIDENCE_SIZE')
+        evidence.append(p.read_bytes())
+    payload={'schema':'GDT_PRIVATE_EXPANSION_REGISTRATION_V1',**{k:base64.b64encode(v).decode() for k,v in zip(('grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64'),evidence)}}
+    raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
+    class ReadOnlyPackage:
+        def names(self,name):return [name]
+        def get(self,name):return raw
+    private_registration(ReadOnlyPackage(),now or datetime.now(timezone.utc))
+    target=Path(output);owner._private_dir(target.parent)
+    if target.name!=REGISTRY_NAME:raise ValueError('EXPANSION_REGISTRATION_NAME')
+    fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    return {'status':'PRIVATE_REGISTRATION_PACKAGE_READY_OFFLINE','authorization_created':False,'uploaded':False,'market_API_calls':0}
+
+
+if __name__=='__main__':
+    import argparse
+    p=argparse.ArgumentParser(description='Offline packing of previously reviewed legitimate private rights only.')
+    for name in ('grant','provider-evidence','retention-evidence','review-evidence','output'):p.add_argument('--'+name,required=True,type=Path)
+    a=p.parse_args()
+    try:
+        print(json.dumps(prepare_registration(a.grant,a.provider_evidence,a.retention_evidence,a.review_evidence,a.output)))
+    except (ValueError,TypeError,KeyError,OSError):
+        print(json.dumps({'status':'PRIVATE_REGISTRATION_PACKAGE_BLOCKED','uploaded':False}));raise SystemExit(3)

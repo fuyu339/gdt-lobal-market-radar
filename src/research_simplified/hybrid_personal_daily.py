@@ -150,7 +150,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         # Advance the optional roster only AFTER the healthy report is backed
         # up. Existing report/score/day DB are kept byte-identical. A failed
         # optional stage cannot invalidate the report.
-        if ready and advance_registered_expansion and registered is not None:
+        if ready and advance_registered_expansion:
             from .hybrid_personal_expansion_after_report import advance
             try:result['after_report_expansion']=advance(state,store,data,report_files,credential_getter,registered,capture,database=DATA,extra_databases=EXTRA)
             except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}

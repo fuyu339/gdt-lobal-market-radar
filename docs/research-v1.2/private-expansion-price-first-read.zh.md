@@ -15,3 +15,18 @@
 ## 正常日报后的自动余额推进
 
 正式日常入口自动执行：先原12及已合规接入资产的正常扫描、评分、中文日报和私人Drive备份；报告成功回读后才在同一每日/生产锁与免费额度账本内自动推进已登记资产的元数据及首次D1/H4。最多三个固定metadata批次及三个首次读取批次，全部阶段预算仍按原8/min、800/day及本地保守预留/有限等待，每阶段立即保存，报告内容及日状态不改。实际元数据高档、未知、额度不足或失败停止相应后续工作；没有注册不消耗额外额度。实际完成的捕获仅下一次正式日报纳入正常扫描，不重生成同日报。正常日报先完成且不增加逐批人工dispatch。无真实许可时仍NOT_RUN，不能把账号Basic或metadata验通过当成行情权利。G30、六扩样、M5及ETF冻结不变。后续资产须先从冻结目录确认身份、确证数据源/账户合法权限，再扩充固定批次与准入范围；当前其他冻结资产的实际数据源权益未证，不注册、不探价，不编造资产。生产ba0尚未替换、本轮真实API/Drive调用0。
+
+### 元数据单独授权及合法登记最短操作
+
+最新用户授权下，自动日报成功回读后，即使尚无行情价格注册，也可进行固定G31–37不含价格的元数据目录/最早标签验证；成功/已尝试记录不重放，同一免费额度。不含价格的元数据不等同账户权限，价格未登记保持NOT_RUN。全部metadata先完成，才考虑已独立审核且当前实际账户匹配的有限首次OHLC。其他资产无证权限不触碰。
+
+实际合法权利文件齐全并经独立监管审核明确批准前，不创建价格登记。已审过的四个文件（grant、实际供应商权益凭证、实际留存许可凭证、独立审核决定）应放入私有0700目录，每文件0600。软件不生成审核决定，不以示例凭证或虚构证明批准价格权限。只需一次本地离线封装，不调用网络/Drive、不需要新Secret：
+```bash
+python -B -m src.collectors.hybrid_personal_expansion_rights \
+  --grant "$HOME/GDT-Radar/private/rights/grant.json" \
+  --provider-evidence "$HOME/GDT-Radar/private/rights/provider" \
+  --retention-evidence "$HOME/GDT-Radar/private/rights/retention" \
+  --review-evidence "$HOME/GDT-Radar/private/rights/review.json" \
+  --output "$HOME/GDT-Radar/private/rights/GDT-production-v1-expansion-policy.json"
+```
+只有完全绑定才输出 PRIVATE_REGISTRATION_PACKAGE_READY_OFFLINE（不是生产授权或许可本身）；实际将该包安全存入既有专用私人Drive的唯一同名对象，须在真实独立审核及合法保管范围内由用户一次完成，绝不上传公开Git/Library。下一次已审核部署的正常云端程序自行读取登记并验证实际账户、Basic额度、元数据及首次capture；无需逐批人工dispatch。现真实权益凭证未知，不执行封装/上传。
