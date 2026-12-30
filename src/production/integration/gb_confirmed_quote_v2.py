@@ -32,7 +32,7 @@ def _blocked(r):
     return {'schema':'GDT_GB_CONFIRMED_QUOTE_V2','status':'UNKNOWN','reason':r,'M5':'LOCKED',
             'actual_source_verified':False,'formal_exhaustive':False,'formal_trade_eligible':None,
             'live_inventory_ready':False,'actual_fill':None,'actual_pnl':None,'closed_bar_receipts':[]}
-def _step(req,phase,n,previous,*,synthetic):
+def _step(req,phase,n,previous,*,synthetic,original_frozen_idx=None):
     ci=phase['confirmation_index'];bi=phase['breakout_index'];f=req.frame;b=f.bars;j=ci+n;q=req.quote
     frozen=phase['canonical_birth_v1']['frozen'];birth=phase['canonical_birth_v1']
     need(type(req)is GAdapterInput and req.synthetic_fixture is synthetic and req.path==birth['strategy']
@@ -40,7 +40,9 @@ def _step(req,phase,n,previous,*,synthetic):
          and len(b)==j+1 and 1<=n<=6 and q is not None and q.quote_archive is not None and q.timed_cost is not None,
          'GB_CONFIRMED_SCOPE_OR_TYPED_QUOTE_MISSING')
     z=req.zone.zone
-    need((z.zone_id,z.version,z.lower,z.upper,z.frozen_idx)==(birth['zone_id'],frozen['zone_version'],frozen['zone_lower'],frozen['zone_upper'],bi-1)
+    expected_freeze=bi-1 if original_frozen_idx is None else original_frozen_idx
+    need(type(expected_freeze)is int and 0<=expected_freeze<=bi-1,'GB_CONFIRMED_ORIGINAL_FREEZE_INDEX_INVALID')
+    need((z.zone_id,z.version,z.lower,z.upper,z.frozen_idx)==(birth['zone_id'],frozen['zone_version'],frozen['zone_lower'],frozen['zone_upper'],expected_freeze)
          and req.obstacles.complete is True and req.obstacles.signal_index==bi,'GB_CONFIRMED_ORIGINAL_ZONE_OR_OBSTACLE_SCOPE_MISMATCH')
     result=run_g_adapter(req);typed=result.evidence.get('typed_execution_archive') or {}
     need(result.status=='COMPLETE' and typed.get('quote_prefix_sha256') and typed.get('typed_full_quote_path_sha256')

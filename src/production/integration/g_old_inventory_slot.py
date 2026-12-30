@@ -52,9 +52,9 @@ def _earlier_accounted(slot,proof,previous_slots,previous_rows,asset):
     old=matches[0];row=previous_rows.get(old.slot_id)or{}
     return row.get('kind') in ('PENDING','CURRENT','TERMINAL') and row.get('canonical_event_id')==_canonical(old)
 
-def _verify_post_signal_roots(slot,frames,clocks,signal,c):
+def _verify_post_signal_roots(slot,frames,clocks,signal,c,*,end=None):
     f=frames[slot.timeframe];i=slot.signal_idx;previous=_utc(signal.decision_at)
-    for j in range(i+1,len(f)):
+    for j in range(i+1,len(f) if end is None else end+1):
         at=f.index[j];clock=clocks.get((slot.timeframe,_iso(at)))
         _need(type(clock)is V2SnapshotClockEvidence and clock.db_path==signal.db_path and clock.registry_scope==signal.registry_scope
               and clock.universe.root.rules_hash==slot.rules_hash,'OLD_G_GENESIS_POST_SIGNAL_ROOT_MISSING_OR_CUSTODY_CHANGED')
@@ -80,19 +80,38 @@ def audit_old_fixed_slot(slot,frames,asset,c,clocks,item,*,previous_slots,previo
         born=proof['event'];eid=_canonical(slot)
         if i==last and born.status in ('WAIT_CONFIRM','WAIT_RETEST'):
             return _row(slot,'PENDING','ORIGINAL_OLD_FIXED_G_FIRST_TRIGGER_LATEST_CLOSE',event_id=eid,last_bar=f.index[i])
-        # Full old-origin historical transition/terminal replay is not yet
-        # admitted by this narrow bridge. Do not infer terminal from age or
-        # latest geometry. Only complete current original native requests.
+        from .g_old_terminal import old_technical_phase,prove_actual_old_sixth
+        from src.production.lifecycle import TERMINAL
+        signal=old_clocks[slot.cutoff]
+        if born.status in ('MISSED','INVALID') and born.last_status_idx==i and 'PATH_UNKNOWN'not in born.flags:
+            return _row(slot,'TERMINAL','ORIGINAL_OLD_FIXED_G_TERMINAL_AT_BIRTH',event_id=eid,last_bar=f.index[i])
+        phase=old_technical_phase(slot,f,proof['zone_archive'].zone,proof['obstacle_archive'].obstacles,
+                                  symbol=proof['actual_symbol'],tick=proof['actual_tick_size'])
+        ci=phase['confirmation_index']
+        if ci is None:
+            end=phase['end'];_verify_post_signal_roots(slot,frames,clocks,signal,c,end=end)
+            if phase['status'] in TERMINAL:
+                return _row(slot,'TERMINAL','ORIGINAL_OLD_FIXED_G_PRECONFIRM_TERMINAL',event_id=eid,last_bar=f.index[end])
+            if phase['status'] in ('WAIT_CONFIRM','WAIT_RETEST') and end==last:
+                return _row(slot,'PENDING','ORIGINAL_OLD_FIXED_G_PRECONFIRM_PENDING',event_id=eid,last_bar=f.index[-1])
+            return _unknown(slot,'OLD_G_GENESIS_ORIGINAL_PRECONFIRM_PATH_UNVERIFIED')
+        if last>=ci+6:
+            _verify_post_signal_roots(slot,frames,clocks,signal,c,end=ci+6)
+            sixth=prove_actual_old_sixth(slot,frames,phase,proof,clocks,item.prepared_requests if item is not None else ())
+            _need(sixth.get('status')=='EXPIRED' and sixth.get('actual_source_verified')is True,'OLD_G_GENESIS_ORIGINAL_SIXTH_TERMINAL_UNVERIFIED')
+            return _row(slot,'TERMINAL','ORIGINAL_OLD_FIXED_G_TYPED_SIXTH_CLOSE',event_id=eid,last_bar=sixth['last_bar'])
+        # Current active slot still requires independently verified exact
+        # current quote/cost and native assessment, not a technical state.
         _need(item is not None and type(item.prepared)is PreparedRequest and item.freshness_evidence is not None,
               'OLD_G_GENESIS_COMPLETE_CURRENT_OR_HISTORICAL_EVENT_INPUT_MISSING')
-        signal=old_clocks[slot.cutoff]
         _verify_post_signal_roots(slot,frames,clocks,signal,c)
         p=item.prepared;q=p.request.quote
         from .historical_lifecycle_v2 import _clock_identity
         cc=q.confirmation_clock
         _need(type(cc)is V2SnapshotClockEvidence and _clock_identity(cc)==_clock_identity(clocks.get((slot.timeframe,_iso(cc.universe.root.market_as_of)))),
               'OLD_G_GENESIS_CONFIRMATION_CLOCK_MISMATCH')
-        ci=f.index.get_loc(_utc(cc.universe.root.market_as_of));expected=tuple(f.index[ci+1:last+1])
+        _need(ci==f.index.get_loc(_utc(cc.universe.root.market_as_of)),'OLD_G_GENESIS_NATIVE_CONFIRMATION_DISAGREES_WITH_TECHNICAL_PHASE')
+        expected=tuple(f.index[ci+1:last+1])
         _need(i<ci<=last and 0<=last-ci<6,'OLD_G_GENESIS_CONFIRMED_EVENT_NOT_CURRENT')
         steps=item.prepared_requests
         _need((not expected and not steps and slot.rule in ('G3','G4')) or
