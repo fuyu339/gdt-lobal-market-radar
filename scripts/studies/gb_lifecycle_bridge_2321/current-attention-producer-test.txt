@@ -1,0 +1,12 @@
+2026-12-30T13:26:51.272995101Z
+Python 3.12.16
+test_missing_owner_registration_and_frozen_scope (test_current_attention_producer.AttentionPacketTests.test_missing_owner_registration_and_frozen_scope) ... ok
+test_packet_exact_owner_pin_and_no_trade_fields (test_current_attention_producer.AttentionPacketTests.test_packet_exact_owner_pin_and_no_trade_fields) ... ok
+test_stale_synthetic_and_legacy_not_admitted (test_current_attention_producer.AttentionPacketTests.test_stale_synthetic_and_legacy_not_admitted) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.005s
+
+OK
+2026-12-30T13:26:51.865694350Z
+exit=0
