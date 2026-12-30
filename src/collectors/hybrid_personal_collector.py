@@ -106,6 +106,11 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
         if metadata_batch is not None:
             q.execute('CREATE TABLE IF NOT EXISTS expansion_metadata(asset TEXT PRIMARY KEY,batch TEXT NOT NULL,status TEXT NOT NULL,started_utc TEXT NOT NULL,receipt TEXT)')
         q.commit()
+        has_gap=q.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quota_recovery_gap'").fetchone() is not None
+        awaiting_gap=has_gap and q.execute("SELECT 1 FROM quota_recovery_gap WHERE state='AWAITING_PROVIDER_USAGE'").fetchone() is not None
+        if has_gap:
+            result['quota_history_gap']='UNRECONSTRUCTED_HISTORY_PRESERVED'
+            result['quota_recovery_state']='AWAITING_PROVIDER_USAGE' if awaiting_gap else 'PROVIDER_USAGE_REVERIFIED'
         db=stack.enter_context(contextlib.closing(owner._open_database(root,False)))
         previous=list(old_attempts)
         provider_usage=None
@@ -131,6 +136,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                 result['quota_wait_seconds']+=remaining
                 time.sleep(remaining)
         def request(path,params,key):
+            if awaiting_gap and path!='/api_usage' and provider_usage is None:raise ValueError('RECOVERY_PROVIDER_USAGE_REQUIRED')
             t=gate()
             if (price_batch is not None or registered_expansion is not None) and path=='/time_series' and params.get('symbol') in rights.ASSETS.values() and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
             cur=q.execute('INSERT INTO debits(start_utc,kind,outcome) VALUES(?,?,?)',(t.isoformat(),path,'ATTEMPTED'));q.commit()
@@ -227,7 +233,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             result['deferred_pages']=max(0,len(pending)-max_price_requests)
             pending=pending[:max_price_requests]
             metadata_targets=metadata_pending()
-            if not pending and not metadata_targets:
+            if not pending and not metadata_targets and not awaiting_gap:
                 result['status']='EXPANSION_FIRST_READ_NO_REPLAY' if price_batch is not None else ('METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'))
                 return result
             if key is None:key=credential_getter()
@@ -236,6 +242,12 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             provider_usage=usage(json.loads(raw),t)
             provider_seen_at=now()
             result['usage']=provider_usage
+            if awaiting_gap:
+                # The provider confirms today's quota, not lost historical
+                # scope identities. Preserve the gap record permanently.
+                with q:
+                    q.execute("UPDATE quota_recovery_gap SET state='PROVIDER_USAGE_REVERIFIED',verified_receipt=? WHERE state='AWAITING_PROVIDER_USAGE'",(owner._json(provider_usage),))
+                result['quota_recovery_state']='PROVIDER_USAGE_REVERIFIED'
             if metadata_batch is not None:
                 result['expansion_metadata']={'batch':metadata_batch,'price_reads':'NOT_RUN','status_by_asset':capture_metadata(key,metadata_targets)}
                 result['status']='METADATA_PASS_RECORDED'
@@ -282,7 +294,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             if _batch and 'pending' in locals():
                 result['deferred_pages']+=sum(not db.execute('SELECT 1 FROM attempts WHERE scope_id=?',(owner._scope(p),)).fetchone() for p in pending)
             code=str(e) if isinstance(e,ValueError) else ''
-            result['status']=code if code in {'PERSONAL_MINUTE_QUOTA_DEFER','PERSONAL_LOCAL_QUOTA_STOP','PERSONAL_PROVIDER_QUOTA_STOP','PERSONAL_NETWORK_SCOPE_STOP','PERSONAL_HTTP_STOP','PERSONAL_RESPONSE_STOP','PERSONAL_NETWORK_OR_HTTP_STOP','PROBE_PLAN_OR_QUOTA_UNVERIFIED','RESPONSE_STATUS_STOP','RESPONSE_ASSET_OR_INTERVAL_STOP','OUTPUT_TIMEZONE_CONFLICT','H4_SOURCE_PHASE_UNPROVED','EXPANSION_RIGHTS_ACCOUNT_MISMATCH','EXPANSION_RIGHTS_EXPIRED'} else 'PERSONAL_CAPTURE_STOP'
+            result['status']=code if code in {'PERSONAL_MINUTE_QUOTA_DEFER','PERSONAL_LOCAL_QUOTA_STOP','PERSONAL_PROVIDER_QUOTA_STOP','PERSONAL_NETWORK_SCOPE_STOP','PERSONAL_HTTP_STOP','PERSONAL_RESPONSE_STOP','PERSONAL_NETWORK_OR_HTTP_STOP','PROBE_PLAN_OR_QUOTA_UNVERIFIED','RESPONSE_STATUS_STOP','RESPONSE_ASSET_OR_INTERVAL_STOP','OUTPUT_TIMEZONE_CONFLICT','H4_SOURCE_PHASE_UNPROVED','EXPANSION_RIGHTS_ACCOUNT_MISMATCH','EXPANSION_RIGHTS_EXPIRED','RECOVERY_PROVIDER_USAGE_REQUIRED'} else 'PERSONAL_CAPTURE_STOP'
         finally:
             result['started_at_utc']=started.isoformat();result['finished_at_utc']=now().isoformat()
             result['db_integrity']=db.execute('PRAGMA quick_check').fetchone()[0]

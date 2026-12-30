@@ -6,6 +6,7 @@ No remote mutation of existing objects. Unknown availability never corruption.
 from datetime import datetime,timezone
 from pathlib import Path
 import argparse,json,os,re,sqlite3,subprocess,tempfile
+from contextlib import closing
 from . import hybrid_simple_backup as b
 
 PROPOSAL=b.PREFIX+'recovery-proposal-'
@@ -83,6 +84,34 @@ def stage(state,store,database,extra_databases,*,no_active_job):
         store.put(name,raw)
         return {'status':'MAC_RECOVERY_STAGED','proposal':name}
 
+def _record_missing_manifest_quota_gap(dest,proposal,source_manifest,*,at):
+    """Only complete personal production backups, never a substitute for
+    the lost quota ledger. Keep known debits and explicitly retain the gap.
+    The ordinary collector must obtain a verified provider usage response
+    before new price requests. No extra account credential or public record.
+    """
+    required={'current-product.sqlite','personal-quota.sqlite','daily-runs.sqlite'}
+    b.need({p.name for p in dest.iterdir()}==required,'MISSING_MANIFEST_RECOVERY_SCOPE')
+    prefix=b.PREFIX+'manifest-'
+    b.need(type(source_manifest)is str and source_manifest.startswith(prefix),'RECOVERY_SOURCE_MANIFEST')
+    stamp=source_manifest[len(prefix):].split('-',1)
+    b.need(len(stamp)==2 and b.STAMP.fullmatch(stamp[0]) and b.HEX.fullmatch(stamp[1]),'RECOVERY_SOURCE_MANIFEST')
+    source_at=datetime.strptime(stamp[0],'%Y%m%dT%H%M%S%fZ').replace(tzinfo=timezone.utc)
+    b.need(source_at<=at,'RECOVERY_SOURCE_MANIFEST_FUTURE')
+    with closing(sqlite3.connect((dest/'current-product.sqlite').as_uri()+'?mode=ro',uri=True)) as market:
+        b.need(dict(market.execute('SELECT k,v FROM identity'))=={'schema':'GDT_HYBRID_PRIVATE_CUSTODY_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},'RECOVERY_MARKET_IDENTITY')
+        b.need(market.execute('SELECT count(*) FROM captures').fetchone()[0]>0,'RECOVERY_MARKET_EMPTY')
+    with closing(sqlite3.connect((dest/'daily-runs.sqlite').as_uri()+'?mode=ro',uri=True)) as runs:
+        runs.execute('SELECT day,status FROM runs LIMIT 1').fetchall()
+    with closing(sqlite3.connect(dest/'personal-quota.sqlite')) as q:
+        q.execute('PRAGMA synchronous=FULL')
+        known=q.execute('SELECT id,start_utc,kind,outcome FROM debits ORDER BY id').fetchall()
+        b.need(all(datetime.fromisoformat(v[1]).tzinfo is not None and datetime.fromisoformat(v[1])<=at for v in known),'RECOVERY_QUOTA_CLOCK')
+        with q:
+            q.execute('CREATE TABLE IF NOT EXISTS quota_recovery_gap(proposal TEXT PRIMARY KEY,source_manifest TEXT NOT NULL,recorded_utc TEXT NOT NULL,known_debits INTEGER NOT NULL,state TEXT NOT NULL,verified_receipt TEXT)')
+            q.execute('INSERT INTO quota_recovery_gap VALUES(?,?,?,?,?,NULL)',(proposal,source_manifest,at.isoformat(),len(known),'AWAITING_PROVIDER_USAGE'))
+        b.need(q.execute('SELECT id,start_utc,kind,outcome FROM debits ORDER BY id').fetchall()==known,'RECOVERY_KNOWN_DEBITS_CHANGED')
+
 def receive(state,store,proposal,database,extra_databases):
     """Cloud-only, caller's workflow shares native production concurrency group.
     Preserve current valid DBs. Never roll back quota or day ledger to older
@@ -101,9 +130,13 @@ def receive(state,store,proposal,database,extra_databases):
         b.need(proposal==PROPOSAL+b.sha(raw) and m['schema']=='GDT_MAC_RECOVERY_PROPOSAL_V1'
                and m['database']==database and m['databases']==required and set(m['files'])==set(required),'RECOVERY_PROPOSAL_INVALID')
         b.need(current==m['observed'],'CLOUD_STATE_CHANGED')
-        # No known quota/day-ledger high-water mark after missing manifest:
-        # preserve proposal but block activation until provider/ledger reviewed.
-        b.need(current_m is not None,'PROVIDER_QUOTA_REVERIFICATION_REQUIRED')
+        # When the entire production manifest is conclusively absent, recover
+        # the checked personal backup without pretending that lost quota
+        # history was restored. Other domains and known damaged secondary
+        # ledgers continue to require exact digest parity.
+        missing=current_m is None
+        if missing:
+            b.need(current['state']=='ABSENT' and required==['current-product.sqlite','personal-quota.sqlite','daily-runs.sqlite'],'PROVIDER_QUOTA_REVERIFICATION_REQUIRED')
         result_files={}
         with tempfile.TemporaryDirectory(prefix='.recover-',dir=state) as tmp:
             for db in required:
@@ -112,12 +145,17 @@ def receive(state,store,proposal,database,extra_databases):
                 else:
                     chosen=m['files'][db]
                     b.need(chosen.get('chunk_prefix')==RECOVERY_CHUNK,'RECOVERY_CHUNK_PREFIX')
-                    if db!=database:
+                    if db!=database and not missing:
                         b.need(db in current_m['files'] and chosen['sha256']==current_m['files'][db]['sha256'],'PROVIDER_QUOTA_REVERIFICATION_REQUIRED')
                 p=Path(tmp)/db
                 b.reconstruct(store,{'files':{db:chosen}},db,p)
                 b.need(b.integrity(p),'RECOVERY_DB_INTEGRITY')
                 result_files[db]=chosen
+            if missing:
+                _record_missing_manifest_quota_gap(Path(tmp),proposal,m['source_manifest'],at=datetime.now(timezone.utc))
+                q=Path(tmp)/'personal-quota.sqlite'
+                b.need(b.integrity(q),'RECOVERY_QUOTA_INTEGRITY')
+                result_files['personal-quota.sqlite']=b.files_for(q,store)
             # Reconfirm current manifest before committing the new immutable
             # recovery manifest; production framework holds native group.
             second,_=inspect(store,database,required,state)
@@ -125,9 +163,10 @@ def receive(state,store,proposal,database,extra_databases):
             stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
             manifest={'schema':'GDT_SIMPLE_BACKUP_V1','created':stamp,'database':database,'databases':required,
                       'files':result_files,'recovered_from':proposal}
+            if missing:manifest['quota_history_gap']='UNRECONSTRUCTED_REQUIRES_PROVIDER_USAGE'
             payload=b.canonical(manifest);name=b.PREFIX+'manifest-'+stamp+'-'+b.sha(payload)
             store.put(name,payload)
-        return {'status':'CLOUD_RECOVERY_COMMITTED','manifest':name,'quota_rollback':False}
+        return {'status':'CLOUD_RECOVERY_COMMITTED','manifest':name,'quota_rollback':None if missing else False,'quota_history_gap':missing}
 
 def receive_latest(state,store,database,extra_databases):
     """Resolve candidate privately: public workflow input carries only a boolean.
