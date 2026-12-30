@@ -37,7 +37,7 @@ def _matches(p,slot,group,clocks):
     r=p.universe.root
     if ((r.lane,r.instrument_id,r.snapshot_id,r.execution_timeframe,r.rules_hash)!=
         ('ACTUAL_REVIEW_ONLY',slot.instrument_id,slot.snapshot_id,slot.timeframe,slot.rules_hash)
-        or p.asset!=group.asset or p.db_path!=group.primary.db_path or not p.current_source_snapshot_id
+        or p.asset!=group.asset or p.db_path!=(group.source_db_path if hasattr(group,'source_db_path') else group.primary.db_path) or not p.current_source_snapshot_id
         or _clock(r.market_as_of)!=_clock(slot.cutoff) or _decision(p)>_clock(group.decision_at)
         or set(p.frames)!=set(group.frames)):
         return False

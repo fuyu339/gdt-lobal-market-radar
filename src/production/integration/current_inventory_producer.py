@@ -45,10 +45,13 @@ def _current_trust(root,assets):
     _need(type(x)is dict and set(x)=={'schema','assets'} and x['schema']==SCHEMA and type(x['assets'])is dict,'FORMAL_A_CURRENT_TRUST_SHAPE')
     out={}
     for a,row in x['assets'].items():
-        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and set(row) in ({'file','sha256'},{'file','sha256','pa_slots'})
+        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and set(row) in ({'file','sha256'},{'file','sha256','pa_slots'},{'file','sha256','genesis'},{'file','sha256','pa_slots','genesis'})
               and row['file']==f'freshness-{a}.json' and NAME.fullmatch(row['file']) and SHA.fullmatch(row['sha256']),'FORMAL_A_CURRENT_TRUST_SCOPE')
         if 'pa_slots' in row:
             _need(type(row['pa_slots'])is dict and all(SHA.fullmatch(k) for k in row['pa_slots']), 'FORMAL_A_PA_SLOT_INDEX_SHAPE')
+        if 'genesis' in row:
+            from .current_genesis_input_loader import validate_genesis_registration
+            validate_genesis_registration(a,row['genesis'])
         if a in assets:out[a]=row
     return out
 
@@ -190,7 +193,7 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
                 pin=x['requests'][name]
                 if isinstance(pin,dict) and isinstance(pin.get('reviews'),dict) and set(pin['reviews'])=={'completion'}:continue
                 try:
-                    e=stack.enter_context(transport.load_actual_evidence(root,name,trust_bytes=trust,analysis_at=now,assets=set(pins)))
+                    e=stack.enter_context(transport.load_actual_evidence(root,name,trust_bytes=trust,analysis_at=now,assets=set(pins),raw_state_db=prior_state_db))
                     a=e.universe.root.instrument_id
                     if a in pins:
                         archive[a][name]=e
@@ -199,6 +202,22 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
             for a in sorted(assets):
                 try:
                     _need(a in pins,'FORMAL_A_CURRENT_TRUST_NOT_REGISTERED')
+                    if 'genesis' in pins[a]:
+                        from .current_genesis_input_loader import prepare_actual_genesis_scope
+                        source=prepare_actual_genesis_scope(root,a,pins[a],archive[a],analysis_at=now,stack=stack,state_db=prior_state_db)
+                        if source is not None:
+                            from .current_v2_genesis_contexts import evaluate_actual_v2_genesis_asset,V2VerifiedGenesisAssetEvaluation
+                            from src.production.__main__ import rule_hash
+                            g=evaluate_actual_v2_genesis_asset(source.frames,source.asset,snapshot_id=source.snapshot_id,cutoff=now,
+                                rules_hash=rule_hash(),
+                                genesis_request=source.genesis_request,genesis_evidence=source.genesis_evidence,
+                                freshness_evidence=source.freshness_evidence,catalog_clocks=source.catalog_clocks,slot_inputs=source.slot_inputs,
+                                slot_input_source=source.slot_input_source)
+                            ev=g.get('actual_evaluation')
+                            _need(g.get('status')=='ACTUAL_V2_GENESIS_ASSET_EVALUATED' and type(ev)is V2VerifiedGenesisAssetEvaluation,
+                                  g.get('reason') or 'FORMAL_A_ACTUAL_GENESIS_EVALUATION_UNVERIFIED')
+                            out.append(ev)
+                            continue
                     group=_group(candidates[a],now)
                     freshness=_freshness(group,root,pins[a])
                     scoped={n:e for n,e in archive[a].items() if e.asset==group.asset and e.db_path==group.primary.db_path
