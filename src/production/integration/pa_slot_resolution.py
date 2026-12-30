@@ -21,7 +21,7 @@ def resolve_pa_slot(birth,replays,adapter,frame,asset,slot,archive,context,*,dec
     birth/replays from authenticated packets. Active final path also needs
     the same original current adapter and typed quote receipt. Waiting at
     the signal is only known if complete original tape proves no post-
-    signal quote and no later closed candle has occurred.
+    signal quote or no executable touch, and no later close has occurred.
     """
     out={'status':'PA_TECHNICAL_SLOT_INCOMPLETE','technical_slot_complete':False,
          'slot_id':slot.slot_id,'canonical_pa_signal_event_id':birth.get('canonical_pa_signal_event_id'),
@@ -46,15 +46,16 @@ def resolve_pa_slot(birth,replays,adapter,frame,asset,slot,archive,context,*,dec
         if len(mapped)!=len(children) or set(mapped)-PATHS or 'E1' in mapped:
             return unknown_all('DUPLICATE_OR_FOREIGN_CHILD_SCOPE')
         p1=birth.get('pending_e1') or {};signal_known=_utc(p1.get('signal_known_at'))
-        no_quote=False;quote_hash=None
+        no_quote=False;quote_hash=None;signal_quote_suffix=None
         try:
             q=_quote_prefix(archive,asset,slot.timeframe,at,synthetic_fixture)
             if (end==sig and signal_known is not None and _utc(archive.complete_from)<=signal_known<=at
-                and not (q.index>signal_known).any() and not context.path_references
                 and context.quote is not None and context.quote.source==archive.source
                 and _utc(context.quote.observed_at)==q.index[-1]
                 and (context.quote.sell,context.quote.buy)==(float(q.bid.iloc[-1]),float(q.ask.iloc[-1]))):
-                no_quote=True;quote_hash=_hash([(str(t),float(r.bid),float(r.ask))for t,r in q.iterrows()])
+                signal_quote_suffix=q.loc[q.index>signal_known]
+                no_quote=signal_quote_suffix.empty and not context.path_references
+                quote_hash=_hash([(str(t),float(r.bid),float(r.ask))for t,r in q.iterrows()])
         except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError):
             pass
         data=adapter.get('result') or {};prov=adapter.get('provenance') or {}
@@ -87,6 +88,25 @@ def resolve_pa_slot(birth,replays,adapter,frame,asset,slot,archive,context,*,dec
             if r is None and no_quote:
                 states[name]={'state':'WAIT_ENTRY','reason':'EXACT_COMPLETE_ARCHIVE_NO_POST_SIGNAL_QUOTE',
                     'event_id':None if name=='E1' else expected,'quote_archive_sha256':quote_hash};continue
+            # E1 may be current in the same signal bucket while the
+            # other original siblings are still waiting. Only a complete
+            # quote archive proving neither entry nor either boundary
+            # has been touched can establish this pre-first-close wait.
+            if (r is None and name!='E1' and signal_quote_suffix is not None
+                and not signal_quote_suffix.empty and current_path(name,'WAIT_ENTRY')
+                and name not in context.path_references):
+                fz=mapped[name]['frozen'];p=current[name];long=slot.direction=='long'
+                side=signal_quote_suffix.ask if long else signal_quote_suffix.bid
+                entry= fz['entry'];stop=fz['stop'];target=fz['target']
+                untriggered=(side<entry).all() if (long==(fz['entry_style']=='breakout')) else (side>entry).all()
+                # Conservative both-side boundary proof avoids claiming a
+                # wait with ambiguous executable spread crossing.
+                unbounded=((signal_quote_suffix.bid>stop)&(signal_quote_suffix.ask<target)).all() if long else (
+                    (signal_quote_suffix.ask<stop)&(signal_quote_suffix.bid>target)).all()
+                if (untriggered and unbounded and (p.get('intended_entry'),p.get('stop'),p.get('target'))==(entry,stop,target)):
+                    states[name]={'state':'WAIT_ENTRY','reason':'EXACT_COMPLETE_POST_SIGNAL_ARCHIVE_NO_ENTRY_OR_BOUNDARY_TOUCH',
+                        'event_id':expected,'quote_archive_sha256':quote_hash,'observed_at':at.isoformat()}
+                    continue
             if not isinstance(r,dict):continue
             if name=='E1':
                 obs=r.get('observations')or[]

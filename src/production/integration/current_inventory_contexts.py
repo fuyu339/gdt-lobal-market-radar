@@ -422,7 +422,7 @@ def build_verified_current_contexts(group,requirements,*,asset,frames,analysis_a
             raise ValueError('FORMAL_A_CURRENT_EXACT_SLOT_LIFECYCLE_COVERAGE_UNVERIFIED')
     raise ValueError(seed_reason)
 
-def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots,synthetic_gr_requests=None):
+def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None):
     """Deterministic source-independent synthetic local scope exercise.
 
     No hand-entered slot outcomes: re-enumerate actual frozen pattern/role
@@ -438,9 +438,9 @@ def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synth
     if req.get('synthetic_requirements_rehearsed')is not True:
         return {'status':'NOT_RUN','actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
                 'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED','reasons':req.get('reasons',[])}
-    return _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests)
+    return _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs)
 
-def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests):
+def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs=None):
     from src.production.g import FrozenZone,Obstacle,replay_g
     from src.production.pa import PAContext,evaluate_pa
     from src.production.structure.formal_obstacle_v2 import _rows
@@ -450,13 +450,26 @@ def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshot
     if not isinstance(synthetic_gr_requests,Mapping) or set(synthetic_gr_requests)-{s.slot_id for s in req['slots'] if s.rule in ('G1','G2')}:
         return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
                 'reason':'SYNTHETIC_GR_EXTRA_OR_WRONG_SLOT_INPUT'}
+    synthetic_pa_inputs={} if synthetic_pa_inputs is None else synthetic_pa_inputs
+    if not isinstance(synthetic_pa_inputs,Mapping) or set(synthetic_pa_inputs)-{s.slot_id for s in req['slots'] if s.method=='PA' and s.zone_id is not None}:
+        return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
+                'reason':'SYNTHETIC_PA_EXTRA_OR_WRONG_SLOT_INPUT'}
     for s in req['slots']:
         try:
             f=frames[s.timeframe];i=s.signal_idx
             prior=synthetic_snapshots[(s.timeframe,s.prior_as_of)];signal=synthetic_snapshots[(s.timeframe,s.cutoff)]
             z=next((z for z in prior.zones if z.zone_id==s.zone_id),None)
             if s.method=='PA':
-                if z is not None:rows.append(_unknown(s,'SYNTHETIC_POSITIVE_PA_REQUIRES_ORIGINAL_TYPED_PATH_REPLAY'));continue
+                if z is not None:
+                    from .pa_genesis_synthetic import rehearse_synthetic_current_pa
+                    r=rehearse_synthetic_current_pa(s,frames,asset,cutoff,prior,signal,synthetic_pa_inputs.get(s.slot_id))
+                    if r.get('status')=='SYNTHETIC_PA_ALL_EIGHT_CURRENT_MAPPED':
+                        rows.append(_row(s,'CURRENT','SYNTHETIC_ORIGINAL_PA_TYPED_ALL_EIGHT_MAPPED',
+                            event_id=r['canonical_event_id'],candidate=r['candidate'],last_bar=f.index[-1]))
+                    elif r.get('status')=='SYNTHETIC_PA_ORIGINAL_TECHNICAL_NEGATIVE':
+                        rows.append(_row(s,'NO_BIRTH','ORIGINAL_PA_TECHNICAL_NEGATIVE',last_bar=s.cutoff))
+                    else:rows.append(_unknown(s,_clean_reason(r.get('reason'))))
+                    continue
                 r=evaluate_pa(f.iloc[:i+1],s.direction,i,None,signal.obstacles,PAContext(asset['symbol'],s.timeframe,
                     zone_set_verified=True,obstacles_verified=True,analysis_cutoff=signal.as_of),cutoff_idx=i,pattern_name=s.rule)
                 rows.append(_row(s,'NO_BIRTH','ORIGINAL_PA_COMPLETE_NO_ZONE_NEGATIVE',last_bar=s.cutoff) if

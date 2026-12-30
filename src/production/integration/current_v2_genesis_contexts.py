@@ -235,12 +235,12 @@ def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_h
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:
         return _blocked(str(ex) if type(ex)is ValueError and str(ex).isascii() and str(ex).replace('_','').isalnum() else 'V2_GENESIS_CURRENT_CONTEXT_CONTRACT_REJECTED')
 
-def rehearse_v2_genesis_context_scope(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None):
+def rehearse_v2_genesis_context_scope(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None):
     """Same original full-genesis demand/slot assembly, explicitly synthetic."""
     req=rehearse_v2_genesis_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
             official_inception_at=official_inception_at,market_as_of=market_as_of,synthetic_snapshots=synthetic_snapshots)
     if req.get('synthetic_requirements_rehearsed')is not True:return _blocked('V2_GENESIS_SYNTHETIC_REQUIREMENTS_UNVERIFIED')
-    review=_rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests)
+    review=_rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs)
     if review.get('technical_slot_coverage_complete')is not True:return _blocked('V2_GENESIS_SYNTHETIC_SLOT_SCOPE_INCOMPLETE')
     local=review['local_candidates']
     # The same original context constructor is exercised without granting
@@ -469,7 +469,7 @@ def assess_verified_v2_genesis_evaluation(item,canonical_base,cutoff):
           and combined==item.asset_decision,'V2_GENESIS_CONSUMER_ORIGINAL_FROZEN_ASSESSMENT_MISMATCH')
     return combined
 
-def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None):
+def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None):
     """Original end-to-end genesis requirements -> original adapters -> rank.
 
     All market authority, actual A status and entries remain absent. The
@@ -477,7 +477,7 @@ def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,offici
     """
     base=rehearse_v2_genesis_context_scope(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
          official_inception_at=official_inception_at,market_as_of=market_as_of,synthetic_snapshots=synthetic_snapshots,
-         synthetic_gr_requests=synthetic_gr_requests)
+         synthetic_gr_requests=synthetic_gr_requests,synthetic_pa_inputs=synthetic_pa_inputs)
     if base.get('status')!='SYNTHETIC_FULL_GENESIS_CONTEXT_SCOPE_REHEARSED_ONLY':return base
     try:
         from src.production.decisions import rank_boards
