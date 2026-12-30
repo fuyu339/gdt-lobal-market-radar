@@ -23,3 +23,5 @@ class TestV2PANegativeRuntime(TestCase):
         self.assertEqual(r['recomputed_components'],0);self.assertFalse(r['components'][0]['technical_no_birth']);self.assertFalse(r['live_inventory_ready'])
         part={'slot_id':s.slot_id,'status':'PARTIAL_V2_PA_COMPONENT_RECOMPUTED'};part['component_sha256']=_digest(part);r=consume(part)
         self.assertEqual(r['recomputed_components'],1);self.assertFalse(r['components'][0]['technical_no_birth']);self.assertFalse(r['formal_replay_verified'])
+        complete={'slot_id':s.slot_id,'status':'V2_PA_TECHNICAL_SLOT_ALL_EIGHT_RESOLVED','technical_slot_resolution':{'technical_slot_complete':True}};complete['component_sha256']=_digest(complete);r=consume(complete)
+        self.assertEqual(r['recomputed_components'],1);self.assertFalse(r['formal_exhaustive']);self.assertFalse(r['live_inventory_ready'])

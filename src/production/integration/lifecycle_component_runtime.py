@@ -67,7 +67,9 @@ def audit_lifecycle_components(requirements, frames, asset, catalogs, components
                     bound=(r.get('slot_id')==s.slot_id and r.get('component_sha256')==_digest({k:v for k,v in r.items() if k!='component_sha256'}))
                     no_birth=(bound and r.get('status')=='V2_PA_TECHNICAL_NEGATIVE_SLOT_RECOMPUTED' and r.get('signal_state')=='FALSE'
                               and r.get('canonical_pa_signal_event_id') is None and r.get('technical_paths')=={})
-                    ok=no_birth or (bound and r.get('status')=='PARTIAL_V2_PA_COMPONENT_RECOMPUTED')
+                    resolved=(r.get('technical_slot_resolution') or {}).get('technical_slot_complete') is True
+                    ok=no_birth or (bound and (r.get('status')=='PARTIAL_V2_PA_COMPONENT_RECOMPUTED' or
+                                              (r.get('status')=='V2_PA_TECHNICAL_SLOT_ALL_EIGHT_RESOLVED' and resolved)))
                     kind='PA_V2'
                 else:kind='PA'
             elif type(c) is GBComponentBinding and s.method=='G' and s.rule in ('G3','G4'):
