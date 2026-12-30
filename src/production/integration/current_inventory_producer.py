@@ -60,11 +60,20 @@ class _Group:
     requests:tuple
     primary:object
     frames:dict
+    source_snapshot_id:str|None=None
 
 def _decision(ev):
     return _clock(ev.as_of if ev.strategy=='PA' else ev.request.cutoff)
 def _market(ev):
-    return _clock(ev.frames[ev.universe.root.execution_timeframe].index[-1])
+    # Match actual kernel source readback contracts: PA uses the common
+    # approved prefix's latest close across all four periods; a G request
+    # carries its explicit approved source market cutoff. Never trim H4 to
+    # the D1 signal/execution close or infer the current quote time from it.
+    latest=max(_clock(frame.index[-1]) for frame in ev.frames.values())
+    if ev.strategy=='PA':return latest
+    cut=_clock(ev.request.market_as_of)
+    _need(latest<=cut,'FORMAL_A_CURRENT_SOURCE_MARKET_PREFIX_CONFLICT')
+    return cut
 
 def _group(requests,now):
     """Exact same-source decision batch. Different event roots are retained,
@@ -76,10 +85,14 @@ def _group(requests,now):
     first=requests[0];aid=first.universe.root.instrument_id
     _need(all(type(ev)is transport.PreparedRequest and ev.synthetic is False and ev.universe.root.lane=='ACTUAL_REVIEW_ONLY' and
         ev.universe.root.instrument_id==aid and ev.asset==first.asset and ev.db_path==first.db_path and
-        ev.current_source_snapshot_id==first.current_source_snapshot_id and ev.universe.root.rules_hash==first.universe.root.rules_hash and
+        ev.current_source_snapshot_id==first.current_source_snapshot_id and ev.universe.root.snapshot_id==first.universe.root.snapshot_id and
+        ev.universe.root.rules_hash==first.universe.root.rules_hash and
         _decision(ev)==now and _market(ev)<=now for ev in requests),'FORMAL_A_CURRENT_REQUEST_GROUP_CONFLICT')
-    snapshot=first.current_source_snapshot_id;rules=first.universe.root.rules_hash
-    _need(isinstance(snapshot,str) and bool(snapshot) and SHA.fullmatch(rules),'FORMAL_A_CURRENT_SOURCE_SCOPE')
+    # Logical audit/event snapshot identifies the original strategy runner;
+    # the physical approved DB snapshot is separately bound by every actual
+    # readback and used only for source/freshness. Never relabel either.
+    snapshot=first.universe.root.snapshot_id;source_snapshot=first.current_source_snapshot_id;rules=first.universe.root.rules_hash
+    _need(isinstance(snapshot,str) and bool(snapshot) and isinstance(source_snapshot,str) and bool(source_snapshot) and SHA.fullmatch(rules),'FORMAL_A_CURRENT_SOURCE_SCOPE')
     primary=max(requests,key=_market);market=_market(primary)
     _need(aid==primary.asset.get('instrument_id'),'FORMAL_A_CURRENT_SOURCE_SCOPE')
     for ev in requests:
@@ -89,7 +102,7 @@ def _group(requests,now):
         _need(all(len(ev.frames[tf])==len(f) for tf,f in prefix.items()) and
             historical_prefix_digests(prefix,t)==historical_prefix_digests(ev.frames,t) and
             _availability_digests(prefix,t,now)==_availability_digests(ev.frames,t,now),'FORMAL_A_CURRENT_PREFIX_CONFLICT')
-    return _Group(primary.asset,snapshot,rules,now,market,tuple(requests),primary,primary.frames)
+    return _Group(primary.asset,snapshot,rules,now,market,tuple(requests),primary,primary.frames,source_snapshot)
 
 def _catalog_clocks(group):
     """Only independently pinned typed clocks read by actual loader. A path
@@ -114,7 +127,7 @@ def _catalog_clocks(group):
             root=c.universe.root
             key=(root.execution_timeframe,_clock(root.market_as_of).isoformat())
             if key not in expected:continue
-            _need(root.instrument_id==group.asset['instrument_id'] and root.rules_hash==group.rules_hash and root.lane=='ACTUAL_REVIEW_ONLY','FORMAL_A_HISTORICAL_CATALOG_CLOCK_SCOPE')
+            _need(root.instrument_id==group.asset['instrument_id'] and root.snapshot_id==group.snapshot_id and root.rules_hash==group.rules_hash and root.lane=='ACTUAL_REVIEW_ONLY','FORMAL_A_HISTORICAL_CATALOG_CLOCK_SCOPE')
             if key in clocks:_need(binding(clocks[key])==binding(c),'FORMAL_A_HISTORICAL_CATALOG_CLOCK_CONFLICT')
             else:clocks[key]=c
     _need(set(clocks)==expected,'FORMAL_A_HISTORICAL_CATALOG_CLOCKS_INCOMPLETE')
@@ -124,7 +137,7 @@ def _freshness(group,root,pin):
     raw=transport._read(root,pin['file'],transport.MAX_REVIEW)
     _need(sha256(raw).hexdigest()==pin['sha256'],'FORMAL_A_CURRENT_FRESHNESS_PIN_MISMATCH')
     from src.production.structure.formal_current_freshness import CurrentFreshnessEvidence,verify_actual_current_freshness
-    e=group.primary;q=ActualAttentionRequest(e.db_path,group.snapshot_id,group.asset['instrument_id'],e.universe.root.execution_timeframe,group.market_as_of,group.decision_at)
+    e=group.primary;q=ActualAttentionRequest(e.db_path,group.source_snapshot_id,group.asset['instrument_id'],e.universe.root.execution_timeframe,group.market_as_of,group.decision_at)
     verdict=verify_actual_current_freshness(q,CurrentFreshnessEvidence(raw,pin['sha256']),native_calendar=e.native_calendar)
     if (verdict.get('source_authority_verified') is not True or verdict.get('actual_latest_market_verified') is not True or verdict.get('M5')!='LOCKED'):
         raise ValueError(verdict.get('status') or 'FORMAL_A_CURRENT_FRESHNESS_UNKNOWN')

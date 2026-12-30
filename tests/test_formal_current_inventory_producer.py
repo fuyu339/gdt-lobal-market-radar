@@ -69,6 +69,27 @@ class CurrentInventoryProducer(TestCase):
         print('COMPLETE_SYNTHETIC_ORIGINAL_RUNNER',got.runtime['asset_decision']['rank_score'],'NOT_ACTUAL')
         with self.assertRaisesRegex(ValueError,'FORMAL_A_CURRENT_ORIGINAL_RUNNER_INCOMPLETE'):p._run_verified(group,ctx)
         with self.assertRaisesRegex(ValueError,'FORMAL_A_CURRENT_VERIFIED_CONTEXT_REQUIRED'):p._run_verified(group,{'complete':True},synthetic=True)
+    def test_group_separates_logical_physical_snapshot_and_common_market_prefix(self):
+        packet,frames,asset=pa_packet();e=transport.materialize_synthetic(raw(packet),frames,asset)
+        # Group binding math only. This fixture cannot enter the actual
+        # source/rights verifier or be supplied as actual through loader.
+        logical='synthetic-logical-audit';physical='synthetic-physical-source'
+        d1=pd.Timestamp(frames['D1'].index[-1]);later=d1+pd.Timedelta(hours=4)
+        fr={k:f.copy() for k,f in frames.items()}
+        newer=fr['H4'].loc[fr['H4'].index<=d1].copy()
+        newer.loc[later]=newer.iloc[-1]
+        fr['H4']=newer
+        now=later+pd.Timedelta(minutes=10)
+        u=replace(e.universe,root=replace(e.universe.root,lane='ACTUAL_REVIEW_ONLY',snapshot_id=logical))
+        newest=replace(e,synthetic=False,universe=u,current_source_snapshot_id=physical,as_of=now,frames=fr)
+        earlier=replace(newest,frames={tf:f.loc[f.index<=d1] for tf,f in fr.items()})
+        group=p._group((earlier,newest),p._clock(now))
+        self.assertEqual(group.snapshot_id,logical);self.assertEqual(group.source_snapshot_id,physical)
+        self.assertEqual(group.market_as_of,later);self.assertEqual(p._market(newest),later)
+        self.assertEqual(group.frames['H4'].index[-1],later)
+        conflicting=replace(newest,universe=replace(u,root=replace(u.root,snapshot_id='another-logical')))
+        with self.assertRaisesRegex(ValueError,'FORMAL_A_CURRENT_REQUEST_GROUP_CONFLICT'):p._group((newest,conflicting),p._clock(now))
+
     def test_stale_group_bad_freshness_pin_and_missing_history_do_not_run(self):
         packet,frames,asset=pa_packet()
         e=transport.materialize_synthetic(raw(packet),frames,asset)
