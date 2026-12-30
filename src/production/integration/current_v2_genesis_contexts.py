@@ -28,6 +28,8 @@ class V2VerifiedGenesisCurrentContexts:
     snapshot_id:str
     decision_at:str
     market_as_of:str
+    source_snapshot_id:str
+    rules_hash:str
     official_genesis_review_sha256:str
     complete_slot_requirements_sha256:str
     event_state_sha256:str
@@ -37,11 +39,70 @@ class V2VerifiedGenesisCurrentContexts:
     active_event_ids:tuple
     terminal_event_ids:tuple
     pending_methods:tuple
+    canonical_slot_states:tuple
+
+@dataclass(frozen=True)
+class V2CanonicalSlotState:
+    """Recomputed exact original slot/canonical event membership, not a live seed token."""
+    slot_id:str
+    method:str
+    timeframe:str
+    signal_at:str
+    prior_as_of:str
+    prior_evidence_id:str
+    signal_evidence_id:str
+    zone_id:str|None
+    zone_version:object
+    kind:str
+    canonical_event_id:str|None
+    last_closed_at:str
+
+@dataclass(frozen=True)
+class V2VerifiedGenesisAssetEvaluation:
+    """Distinct actual V2 in-process proof and original frozen decision.
+
+    Never import this object from JSON and never relabel as a V1 replay.
+    The persistence layer may retain the canonical state as replay hints;
+    this type is only minted after complete independent actual recomputation.
+    """
+    proof:V2VerifiedGenesisCurrentContexts
+    asset:dict
+    method_states:dict
+    formal_plans:tuple
+    asset_decision:dict
+
+@dataclass(frozen=True)
+class V2GenesisAssetInputs:
+    """Raw typed evidence for independent evaluation, not a result envelope."""
+    frames:object
+    asset:dict
+    snapshot_id:str
+    genesis_request:object
+    genesis_evidence:object
+    freshness_evidence:object
+    catalog_clocks:object
+    slot_inputs:tuple=()
+
+def _canonical_states(req,review,local):
+    by={s.slot_id:s for s in req['slots']}
+    states=[]
+    for r in review['rows']:
+        s=by[r['slot_id']]
+        states.append(V2CanonicalSlotState(s.slot_id,s.method,s.timeframe,s.cutoff,s.prior_as_of,s.prior_evidence_id,
+            s.signal_evidence_id,s.zone_id,s.zone_version,r['kind'],r.get('canonical_event_id'),r['last_bar']))
+    states=tuple(sorted(states,key=lambda s:s.slot_id))
+    _need(len(states)==len(by)==len({s.slot_id for s in states}),'V2_GENESIS_STATE_SLOT_MEMBERSHIP_MISMATCH')
+    _need(_digest(sorted([[s.slot_id,s.kind,s.canonical_event_id,s.last_closed_at] for s in states]))==local.event_state_sha256,
+          'V2_GENESIS_STATE_DIGEST_MISMATCH')
+    _need(tuple(sorted(s.canonical_event_id for s in states if s.kind in ('PENDING','CURRENT')))==local.active_event_ids
+          and tuple(sorted(s.canonical_event_id for s in states if s.kind=='TERMINAL'))==local.terminal_event_ids,
+          'V2_GENESIS_STATE_CANONICAL_MEMBERSHIP_MISMATCH')
+    return states
 
 def _need(ok,reason):
     if not ok:raise ValueError(reason)
 def _blocked(reason):
-    return {'status':'BLOCKED','reason':reason,'verified_contexts':None,'initial_active_seed_verified':False,
+    return {'status':'BLOCKED','reason':reason,'verified_contexts':None,'actual_evaluation':None,'initial_active_seed_verified':False,
             'actual_current_inventory_complete':False,'formal_exhaustive':False,'live_inventory_ready':False,
             'formal_A_board_complete':False,'M5':'LOCKED'}
 
@@ -109,9 +170,9 @@ def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_h
         by_slot={s.slot_id:s for s in req['slots']}
         pending=tuple(sorted({by_slot[r['slot_id']].method for r in review['rows'] if r['kind']=='PENDING'}))
         full=V2VerifiedGenesisCurrentContexts('ACTUAL_REVIEW_ONLY',asset['instrument_id'],snapshot_id,
-            _iso(c),_iso(genesis_request.market_as_of),genesis_evidence.independently_registered_sha256,
+            _iso(c),_iso(genesis_request.market_as_of),genesis_request.snapshot_id,rules_hash,genesis_evidence.independently_registered_sha256,
             req['requirements_sha256'],local.event_state_sha256,freshness_evidence.independently_registered_sha256,
-            proof,contexts,local.active_event_ids,local.terminal_event_ids,pending)
+            proof,contexts,local.active_event_ids,local.terminal_event_ids,pending,_canonical_states(req,review,local))
         return {'status':'ACTUAL_V2_COMPLETE_GENESIS_CURRENT_CONTEXTS','verified_contexts':full,
             'initial_active_seed_verified':True,'actual_current_inventory_complete':True,'formal_exhaustive':True,
             'live_inventory_ready':True,'formal_A_board_complete':False, # ranking separate
@@ -132,9 +193,21 @@ def rehearse_v2_genesis_context_scope(frames,asset,*,snapshot_id,cutoff,rules_ha
     synthetic_contexts=_original_contexts(local,asset,frames,cutoff,local.event_state_sha256,synthetic=True)
     return {'status':'SYNTHETIC_FULL_GENESIS_CONTEXT_SCOPE_REHEARSED_ONLY','local_candidates':local,
             'synthetic_contexts':synthetic_contexts,
+            'synthetic_canonical_slot_states':_canonical_states(req,review,local),
             'required_cutoffs':len(req['cutoffs']),'required_slots':review['required_slots'],'known_slots':review['known_slots'],
             'verified_contexts':None,'initial_active_seed_verified':False,'actual_current_inventory_complete':False,
             'formal_exhaustive':False,'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED'}
+
+def _original_pa_plans(response):
+    """Bind each original adapter result to its separately indexed RR receipt."""
+    receipts=response.get('formal_path_rr_evidence') or {}
+    plans=[]
+    for p in response['plans']:
+        rr=receipts.get(p['path_id'])
+        _need(rr is not None and (p.get('formal_path_rr_evidence') is None or p['formal_path_rr_evidence']==rr),
+              'V2_GENESIS_ORIGINAL_PA_PATH_RECEIPT_MISMATCH')
+        plans.append({**p,'formal_path_rr_evidence':rr})
+    return plans
 
 def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,
                                       freshness_evidence,catalog_clocks,slot_inputs=()):
@@ -161,7 +234,7 @@ def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_has
                   candidate.historical,as_of=c,pattern_name=candidate.pattern_name,synthetic_fixture=False,
                   market_as_of=candidate.market_as_of,quote_archive=candidate.quote_archive,timed_cost=candidate.timed_cost)
             _need(r.get('status')=='RUN','V2_GENESIS_ORIGINAL_PA_CURRENT_RECOMPUTATION_FAILED')
-            plans.extend(r['plans'])
+            plans.extend(_original_pa_plans(r))
         for candidate in full.contexts.g_candidates:
             _need(type(candidate)is GCandidate and candidate.request.synthetic_fixture is False,'V2_GENESIS_ORIGINAL_G_TYPED_CONTEXT_REQUIRED')
             r=run_g_adapter(candidate.request)
@@ -187,9 +260,67 @@ def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_has
                   'INSUFFICIENT' if rr or method in full.pending_methods else 'NO_SIGNAL')
         result=combine_asset({**a,**method_states,'pa_analysis_completed':True,'g_analysis_completed':True},plans)
         _need(result.get('eligible') in (True,False),'V2_GENESIS_ORIGINAL_COMBINED_ASSESSMENT_UNKNOWN')
-        return {'status':'ACTUAL_V2_GENESIS_ASSET_EVALUATED','instrument_id':asset['instrument_id'],'snapshot_id':snapshot_id,
+        typed=V2VerifiedGenesisAssetEvaluation(full,a,method_states,tuple(plans),result)
+        return {'actual_evaluation':typed,'status':'ACTUAL_V2_GENESIS_ASSET_EVALUATED','instrument_id':asset['instrument_id'],'snapshot_id':snapshot_id,
                 'method_states':method_states,'formal_plans':plans,'asset_decision':result,'v2_complete_proof_sha256':full.proof_sha256,
                 'actual_current_inventory_complete':True,'initial_active_seed_verified':True,'formal_exhaustive':True,
                 'live_inventory_ready':True,'formal_A_board_complete':False,'M5':'LOCKED'}
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:
         return _blocked(str(ex) if type(ex)is ValueError and str(ex).isascii() and str(ex).replace('_','').isalnum() else 'V2_GENESIS_ORIGINAL_EVALUATION_REJECTED')
+
+def evaluate_actual_v2_genesis_current_pool(entries,*,authorized_assets,cutoff,rules_hash):
+    """Recompute actual current V2 input batch, then apply original pool rank.
+
+    The independently controlled daily authorized asset scope is mandatory,
+    not inferred from submitted evidence. Missing/duplicate/unapproved rows
+    block that pool; a complete subset remains explicitly partial relative
+    to the full target pool. No caller-promoted V1 envelope, detached result,
+    or synthetic input can enter this actual route.
+    """
+    from src.research_simplified.hybrid_personal_formal_a_board import roster_rows,_scope_allowed
+    from src.production.__main__ import rule_hash
+    from src.production.decisions import rank_boards
+    c=_utc(cutoff);bases={a['instrument_id']:a for a in roster_rows()}
+    scope=tuple(authorized_assets);wanted=set(scope);rows={};bad={}
+    try:
+        _need(c is not None and rules_hash==rule_hash() and len(scope)==len(wanted)
+              and _scope_allowed(wanted,bases),'V2_GENESIS_POOL_AUTHORIZED_SCOPE_INVALID')
+        _need(type(entries)is tuple and all(type(e)is V2GenesisAssetInputs for e in entries),
+              'V2_GENESIS_POOL_RAW_TYPED_INPUTS_REQUIRED')
+        for e in entries:
+            a=e.asset;aid=a['instrument_id']
+            _need(aid in wanted and aid not in rows and aid not in bad and
+                  all(a.get(k)==v for k,v in bases[aid].items()),'V2_GENESIS_POOL_ASSET_DUPLICATE_OR_SCOPE_MISMATCH')
+            r=evaluate_actual_v2_genesis_asset(e.frames,a,snapshot_id=e.snapshot_id,cutoff=c,rules_hash=rules_hash,
+                genesis_request=e.genesis_request,genesis_evidence=e.genesis_evidence,freshness_evidence=e.freshness_evidence,
+                catalog_clocks=e.catalog_clocks,slot_inputs=e.slot_inputs)
+            ev=r.get('actual_evaluation')
+            if (r.get('status')!='ACTUAL_V2_GENESIS_ASSET_EVALUATED' or type(ev)is not V2VerifiedGenesisAssetEvaluation):
+                bad[aid]=r.get('reason','V2_GENESIS_ASSET_EVALUATION_UNVERIFIED');continue
+            # This proof is created by the fixed actual evaluator immediately
+            # above, not merely accepted because it has a dataclass type.
+            _need(type(ev.proof)is V2VerifiedGenesisCurrentContexts and ev.proof.source_lane=='ACTUAL_REVIEW_ONLY'
+                and ev.proof.instrument_id==aid and _utc(ev.proof.decision_at)==c and ev.asset_decision.get('eligible') in (True,False),
+                'V2_GENESIS_POOL_ACTUAL_CURRENT_PROOF_MISMATCH')
+            rows[aid]=ev
+        pools={}
+        for pool in ('global','etf'):
+            target={a['instrument_id'] for a in bases.values() if a['pool']==pool or (pool=='global' and a['pool']=='reserve')}
+            expected=target&wanted
+            coverage={'verified_assets':len(expected&rows.keys()),'required_assets':len(expected),'target_assets':len(target),
+                      'uncovered_target_assets':len(target-rows.keys())}
+            if not expected or not expected<=rows.keys():
+                pools[pool]={'status':'NOT_RUN_EVIDENCE_INCOMPLETE','entries':None,**coverage,
+                             'missing_or_unresolved_assets':len(expected-rows.keys())}
+                continue
+            r=rank_boards([rows[aid].asset_decision for aid in sorted(expected)])
+            pools[pool]={'status':'CURRENT_FORMAL_A_COMPLETE' if expected==target else 'PARTIAL_VERIFIED_SCOPE',
+                         'entries':r['boards'][pool+'_opportunities'],'excluded':r['excluded'],
+                         'reserve_used':r['reserve_used'],'authorized_scope_complete':True,
+                         'target_scope_complete':expected==target,**coverage}
+        return {'status':'ACTUAL_V2_GENESIS_POOL_EVALUATED','actual_evaluations':tuple(rows[a] for a in sorted(rows)),
+            'pools':pools,'blockers':tuple(sorted(bad.items())),
+            'formal_A_board_complete':all(p['status']=='CURRENT_FORMAL_A_COMPLETE' for p in pools.values()),'M5':'LOCKED'}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:
+        out=_blocked(str(ex) if type(ex)is ValueError and str(ex).isascii() and str(ex).replace('_','').isalnum() else 'V2_GENESIS_POOL_CONTRACT_REJECTED')
+        return {**out,'actual_evaluations':(), 'pools':{p:{'status':'NOT_RUN_EVIDENCE_INCOMPLETE','entries':None} for p in ('global','etf')}}
