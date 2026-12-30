@@ -66,3 +66,41 @@ class PrivateDailyView(TestCase):
             self.assertIn(b'Content-Type: text/plain',req.call_args.args[2])
             self.assertIn(raw,req.call_args.args[2])
             with self.assertRaises(ValueError):d.put_text('wrong.txt',raw)
+    def test_daily_same_day_retry_only_committed_compact_view_no_rescan(self):
+        from src.research_simplified import hybrid_personal_daily as daily
+        class FixtureStore(b.LocalStore):
+            fail=True
+            def put_text(self,name,raw):
+                if self.fail:
+                    self.fail=False
+                    raise OSError('synthetic direct text write interruption')
+                return super().put_text(name,raw)
+        with TemporaryDirectory() as td:
+            root=Path(td);store=FixtureStore(root/'fixture-store');calls={'capture':0,'scan':0}
+            def capture(data,**kwargs):
+                calls['capture']+=1
+                for name in (daily.DATA,daily.EXTRA[0]):
+                    p=data/name
+                    if not p.exists():os.close(os.open(p,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600))
+                    with closing(sqlite3.connect(p)) as c:c.execute('CREATE TABLE IF NOT EXISTS fixture (x INTEGER)');c.commit()
+                return {'status':'SYNTHETIC_ONLY','actual_requests':0,'confirmed_http_200':0,'db_integrity':'ok'}
+            def scan(data,assets,out):
+                calls['scan']+=1
+                out.mkdir(mode=0o700);b.write(out/'fixture.json',b'{}')
+                # Local fake publication marker exercises ordinary production
+                # order/idempotence only. Explicitly no actual market/rank data.
+                raw=(v.PRIVATE_MARK+' '+self.day+'\n合成LocalStore测试，非实际行情\n').encode()
+                p=out.with_name(out.name+v.SUFFIX);b.write(p,raw)
+                return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','daily_view':{'status':'PRIVATE_VIEW_PREPARED','file':p.name,'sha256':b.sha(raw),'bytes':len(raw)}}
+            kw=dict(now=self.now,capture=capture,scan=scan,archive_report=lambda o,r:list(o.iterdir()))
+            first=daily.run(root/'initial',store,lambda:None,allow_new=True,**kw)
+            self.assertEqual(first['status'],'PRIVATE_DAILY_COMPLETE')
+            self.assertEqual(first['daily_view']['status'],'PRIVATE_DAILY_VIEW_UNAVAILABLE_BACKUP_PRESERVED')
+            self.assertEqual(store.names(b.PREFIX+'daily-view-'),[])
+            _,manifest=b.latest(store,daily.DATA)
+            self.assertEqual(sum(k.endswith(v.SUFFIX) for k in manifest['files']),1)
+            second=daily.run(root/'restored',store,lambda:None,**kw)
+            self.assertEqual(second['status'],'ALREADY_COMPLETE_CLOUD_BACKUP')
+            self.assertEqual(second['daily_view']['status'],'PRIVATE_DAILY_VIEW_READY')
+            self.assertEqual(calls,{'capture':1,'scan':1})
+            self.assertIn('合成LocalStore测试',store.get(second['daily_view']['name']).decode())
