@@ -82,7 +82,7 @@ def restore_v2_from_snapshot(snapshot,destination):
         backup.write(destination/name,raw)
     return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
 
-def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False):
+def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False,report_committed=None):
     """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
 
     Only GitHub's single production concurrency group may call cloud mode.
@@ -147,6 +147,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
                 _set(data,day,'BACKUP_FAILED')
                 raise
         result['status']='PRIVATE_DAILY_COMPLETE' if ready else 'PRIVATE_DATA_SAVED_REPORT_NOT_RUN'
+        if ready and report_committed is not None:report_committed()
         # Advance the optional roster only AFTER the healthy report is backed
         # up. Existing report/score/day DB are kept byte-identical. A failed
         # optional stage cannot invalidate the report.
@@ -200,6 +201,12 @@ def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect
         return {'status':outcome['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
 
 
+def _hosted_report_committed():
+    # Public boundary: report bytes already published and independently read
+    # back to the existing PRIVATE store. The Actions log provides timestamp.
+    print(json.dumps({'status':'PRIVATE_REPORT_COMMITTED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True),flush=True)
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
@@ -224,7 +231,7 @@ def main(argv=None):
             from .hybrid_simple_mac_recovery import cloud_receive_and_run
             r=cloud_receive_and_run(a.state,store,_cloud_secret,run_daily=run_expanded if a.expanded_private else run)
         else:
-            r=(run_expanded if a.expanded_private else run)(a.state,store,_cloud_secret,allow_new=a.allow_new)
+            r=(run_expanded(a.state,store,_cloud_secret,allow_new=a.allow_new,report_committed=_hosted_report_committed) if a.expanded_private else run(a.state,store,_cloud_secret,allow_new=a.allow_new))
         # Hosted public repository logs reveal only generic execution status.
         # The detailed aggregate/report stays in the private Drive manifest.
         print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP','METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','EXPANSION_FIRST_READ_NO_REPLAY') else 3

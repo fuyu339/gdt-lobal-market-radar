@@ -1,5 +1,6 @@
 """Actual synthetic transport daily core + post-report bounded expansion."""
-import json,sqlite3,unittest
+import json,sqlite3,unittest,io
+from contextlib import redirect_stdout
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from datetime import datetime,timedelta
@@ -14,11 +15,12 @@ class PostReportExpansion(unittest.TestCase):
     def test_post_report_remaining_quota_then_next_daily_automatic_scan(self):
         with TemporaryDirectory() as d:
             root=Path(d);store=b.LocalStore(root/'remote')
-            initial_manifest=[]
+            initial_manifest=[];progress=io.StringIO()
             class Combined(MetaFake):
                 def send(self,path,params,key):
                     if path in ('/symbol_search','/earliest_timestamp') or (path=='/time_series' and params.get('symbol')=='GBP/CAD' and not initial_manifest):
                         if not initial_manifest:
+                            if json.loads(progress.getvalue().strip())!={'status':'PRIVATE_REPORT_COMMITTED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}:raise AssertionError('REPORT_PROGRESS_MISSING_OR_LEAK')
                             latest=b.latest(store,daily.DATA)
                             if latest is None:raise AssertionError('REPORT_NOT_COMMITTED')
                             initial_manifest.append(latest[1])
@@ -37,8 +39,8 @@ class PostReportExpansion(unittest.TestCase):
                 self.assertEqual(calls,1,'cloud credential consumed twice')
                 return 'SYNTHETIC_FIXTURE_ONLY'
             def run(path,allow_new=False):
-                with patch.object(c,'now',f.now),patch.object(c.time,'sleep',f.wait),patch.object(c,'_send',f.send):
-                    return daily.run(path,store,key,now=f.t,allow_new=allow_new,capture=c.collect_batches,assets=('G18',),enable_registered_expansion=True,advance_registered_expansion=True)
+                with patch.object(c,'now',f.now),patch.object(c.time,'sleep',f.wait),patch.object(c,'_send',f.send),redirect_stdout(progress):
+                    return daily.run(path,store,key,now=f.t,allow_new=allow_new,capture=c.collect_batches,assets=('G18',),enable_registered_expansion=True,advance_registered_expansion=True,report_committed=daily._hosted_report_committed)
             r=run(root/'one',True)
             self.assertEqual(r['status'],'PRIVATE_DAILY_COMPLETE');self.assertEqual(r['expansion_coverage']['not_run'],list(sorted('G'+str(i) for i in range(31,38))))
             self.assertEqual([s['stage'] for s in r['after_report_expansion']['stages']],['metadata','metadata','metadata','first_read'])
