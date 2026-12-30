@@ -118,7 +118,7 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
         r=evaluate_pa(f,slot.direction,slot.signal_idx,h.zone,h.obstacles,c,cutoff_idx=slot.signal_idx,pattern_name=slot.rule)
         if r.PA_Signal!=TRUE:
             return _safe('PA_SIGNAL_INSUFFICIENT' if r.PA_Signal==FALSE else 'PA_SIGNAL_UNPROVED',signal_state=r.PA_Signal)
-        rd=r.to_dict();events=[];unmapped={}
+        rd=r.to_dict();events=[];unmapped={};pending_e1=None
         # Preserve the original §30.2 strategy-level canonical identity.
         # Path-specific observations below remain children, not independent
         # strategy births or extra opportunities.
@@ -127,7 +127,20 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
             frozen={},ttl=DEFAULT_TTL['PA_WAIT_ENTRY'],status='SIGNAL')
         signal_event_id=parent['event_id']
         for p in r.paths:
-            if p.path_id=='E1':unmapped[p.path_id]='FIRST_ACTUAL_QUOTE_NOT_KNOWN_AT_BIRTH';continue
+            if p.path_id=='E1':
+                unmapped[p.path_id]='FIRST_ACTUAL_QUOTE_NOT_KNOWN_AT_BIRTH'
+                if (p.intended_entry is None and p.entry_type=='next_quote'
+                    and all(isinstance(v,(int,float)) and not isinstance(v,bool) and isfinite(v) and v>0 for v in (p.stop,p.target))
+                    and (p.stop<p.target if slot.direction=='long' else p.target<p.stop)):
+                    # E1 is still not an event birth with a filled price.
+                    # Preserve only signal-frozen geometry for the future
+                    # actual first-quote adapter observation.
+                    pending_e1={'entry':None,'entry_rule':'NEXT_AVAILABLE_ACTUAL_QUOTE_AFTER_SIGNAL',
+                        'stop':p.stop,'target':p.target,'first_obstacle':rd['evidence']['path_obstacles'][p.path_id],
+                        'signal_known_at':k.isoformat(),'zone_version':slot.zone_version,'zone_freeze_proof_id':slot.zone_freeze_proof_id,
+                        'signal_engine_event_id':r.event_id,'canonical_pa_signal_event_id':signal_event_id,
+                        'signal_ohlc':rd['evidence']['signal_ohlc'],'engine_birth_sha256':_hash(rd),'path_id':'E1'}
+                continue
             if p.path_id.startswith('E8_'):unmapped[p.path_id]='OCO_OBSERVATION_ONLY';continue
             if p.status!='WAIT_ENTRY' or p.entry_type not in {'breakout','limit'}:
                 unmapped[p.path_id]=p.reason;continue
@@ -154,7 +167,7 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
             'lane':'SYNTHETIC_ONLY' if synthetic_fixture else 'ACTUAL_REVIEW_ONLY',
             'formal_eligible':None,'formal_exhaustive':False,'live_inventory_ready':False,'M5':'LOCKED',
             'slot_id':slot.slot_id,'signal_state':r.PA_Signal,'canonical_pa_signal_event_id':signal_event_id,'birth_event_ids':[e['event_id'] for e in events],
-            'births':events,'unmapped_paths':unmapped,'PA_plus':'NOT_RUN_LATER_ENHANCEMENT_REQUIRED',
+            'births':events,'pending_e1':pending_e1,'unmapped_paths':unmapped,'PA_plus':'NOT_RUN_LATER_ENHANCEMENT_REQUIRED',
             'formal_net_RR':None,'original_signal_result_sha256':_hash(rd)})
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError):
         return _safe('PA_BIRTH_CONTRACT_REJECTED')

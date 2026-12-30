@@ -18,6 +18,7 @@ from src.production.integration.formal_v2_clock import V2SnapshotClockEvidence,V
 from src.production.integration.historical_inventory import CandidateSlot,VerifiedCalendar,_digest
 from src.production.integration.pa_adapter import HistoricalPAEvidence,historical_prefix_digests,_utc
 from src.production.integration.pa_historical_lifecycle import PAClosedStep,birth_pa_paths,replay_pa_closes
+from src.production.integration.pa_e1_lifecycle import PAE1Decision,replay_pa_e1
 from src.production.structure.formal_obstacle_v2 import _rows,digest,PERIODS,METHODS
 from src.production.pa import ZoneEvidence,ObstacleEvidence
 from src.production.lifecycle import TERMINAL
@@ -28,7 +29,7 @@ SCHEMA='GDT_PA_V2_NATIVE_HISTORICAL_COMPONENT_V1'
 class V2PAClosedPacket:
     """Independently operator-pinned original private request for this close."""
     packet_name:str
-    calendar:VerifiedCalendar
+    calendar:VerifiedCalendar|None
 
 @dataclass(frozen=True)
 class PAInventoryV2ComponentInput:
@@ -140,24 +141,37 @@ def recompute_pa_v2_inventory_component(frames,asset,slot,component,*,cutoff,rul
                 return _out('V2_PA_COMPONENT_CURRENT_SOURCE_NOT_EXACT')
             h=_paired(p,slot,c);known=_utc(h.signal_clock.decision_at)
             b=birth_pa_paths(frames,p.asset,slot,p.context,h,known_at=known)
-            if b.get('status')!='PARTIAL_TECHNICAL_PATH_BIRTHS':
+            if b.get('status')!='PARTIAL_TECHNICAL_PATH_BIRTHS' and not isinstance(b.get('pending_e1'),dict):
                 return _out('V2_PA_COMPONENT_TECHNICAL_BIRTH_UNPROVED',birth_reason=b.get('reason'),signal_state=b.get('signal_state'))
             paths={e['frozen']['path_id']:e for e in b['births']}
-            if set(component.path_packets)-set(paths):
+            mapped=set(paths)|({'E1'} if isinstance(b.get('pending_e1'),dict) else set())
+            if set(component.path_packets)-mapped:
                 return _out('V2_PA_COMPONENT_UNMAPPED_PATH_PACKET_FORBIDDEN')
             results={}
-            for path,e in paths.items():
+            for path in sorted(mapped):
+                e=paths.get(path)
                 packets=component.path_packets.get(path,())
                 if not isinstance(packets,tuple) or not all(isinstance(x,V2PAClosedPacket) for x in packets):
                     return _out('V2_PA_COMPONENT_TYPED_ORIGINAL_CLOSE_PACKET_REQUIRED')
                 if not packets:
-                    results[path]={'status':'BIRTH_ONLY_TRANSITIONS_NOT_RUN','event_id':e['event_id']}
+                    results[path]={'status':'FIRST_ACTUAL_QUOTE_NOT_OBSERVED','technical_state':'UNKNOWN'} if path=='E1' else {
+                        'status':'BIRTH_ONLY_TRANSITIONS_NOT_RUN','event_id':e['event_id']}
                     continue
                 steps=[]
                 for item in packets:
                     q=stack.enter_context(load_actual_evidence(component.root,item.packet_name,analysis_at=c,assets={slot.instrument_id}))
-                    ce=_utc(item.calendar.cutoff);at=_utc(q.as_of)
-                    if ce is None or at is None or not _utc(slot.cutoff)<ce<=at<=c or not _exact_source(q,frames,slot,ce):
+                    ce=_utc(q.frames[slot.timeframe].index[-1]);at=_utc(q.as_of)
+                    cal=item.calendar
+                    # E1 can observe the original first quote with the
+                    # same last complete signal candle. E2-E7 retain their
+                    # original completed-close-only contract.
+                    if path=='E1':
+                        valid_time=ce is not None and _utc(slot.cutoff)<=ce
+                        valid_calendar=cal is None or (isinstance(cal,VerifiedCalendar) and _utc(cal.cutoff)==ce)
+                    else:
+                        valid_time=ce is not None and _utc(slot.cutoff)<ce
+                        valid_calendar=isinstance(cal,VerifiedCalendar) and _utc(cal.cutoff)==ce
+                    if not valid_time or not valid_calendar or at is None or not ce<=at<=c or not _exact_source(q,frames,slot,ce):
                         return _out('V2_PA_COMPONENT_CLOSE_PACKET_SOURCE_OR_CLOCK_MISMATCH')
                     # This reuses the same original paired clocks, not a
                     # later reconstruction from the new packet's chart.
@@ -169,13 +183,26 @@ def recompute_pa_v2_inventory_component(frames,asset,slot,component,*,cutoff,rul
                         or _utc(qh.prior_clock.decision_at)!=_utc(h.prior_clock.decision_at)
                         or _utc(qh.signal_clock.decision_at)!=known):
                         return _out('V2_PA_COMPONENT_CLOSE_PACKET_ORIGINAL_PAIR_MISMATCH')
-                    steps.append(PAClosedStep(q.frames,item.calendar,at,q.context,q.quote_archive,q.timed_cost))
-                replay=replay_pa_closes(frames,p.asset,slot,p.context,h,tuple(steps),path_id=path,known_at=known)
-                ev=replay.get('event') or {};state=ev.get('status');last=_utc(ev.get('last_bar_time'))
-                results[path]={'status':replay.get('status'),'reason':replay.get('reason'),
-                    'event_id':e['event_id'],'technical_state':state,'last_bar_time':None if last is None else last.isoformat(),
-                    'terminal_or_latest_close_observed':state in TERMINAL or (state not in (None,'UNKNOWN','PATH_UNKNOWN') and last==end),
-                    'bridge_sha256':replay.get('bridge_sha256')}
+                    if path=='E1':
+                        steps.append(PAE1Decision(q.frames,at,q.context,q.quote_archive,q.timed_cost,item.calendar))
+                    else:
+                        steps.append(PAClosedStep(q.frames,item.calendar,at,q.context,q.quote_archive,q.timed_cost))
+                if path=='E1':
+                    replay=replay_pa_e1(frames,p.asset,slot,p.context,h,tuple(steps),known_at=known)
+                    state=replay.get('technical_state');obs=replay.get('observations') or []
+                    last=_utc(obs[-1]['last_complete_bar']) if obs else None
+                    results[path]={'status':replay.get('status'),'reason':replay.get('reason'),
+                        'event_id':replay.get('canonical_e1_child_id'),'technical_state':state,
+                        'last_bar_time':None if last is None else last.isoformat(),
+                        'terminal_or_latest_close_observed':state in TERMINAL or (state not in (None,'UNKNOWN','PATH_UNKNOWN') and last==end),
+                        'bridge_sha256':replay.get('component_sha256')}
+                else:
+                    replay=replay_pa_closes(frames,p.asset,slot,p.context,h,tuple(steps),path_id=path,known_at=known)
+                    ev=replay.get('event') or {};state=ev.get('status');last=_utc(ev.get('last_bar_time'))
+                    results[path]={'status':replay.get('status'),'reason':replay.get('reason'),
+                        'event_id':e['event_id'],'technical_state':state,'last_bar_time':None if last is None else last.isoformat(),
+                        'terminal_or_latest_close_observed':state in TERMINAL or (state not in (None,'UNKNOWN','PATH_UNKNOWN') and last==end),
+                        'bridge_sha256':replay.get('bridge_sha256')}
             out=_out('V2_PA_COMPONENT_PARTIAL_NOT_FORMAL_INVENTORY',slot_id=slot.slot_id,
                 canonical_pa_signal_event_id=b['canonical_pa_signal_event_id'],birth_bridge_sha256=b['bridge_sha256'],
                 original_review_sha256=[h.prior_clock.independently_registered_review_sha256,h.signal_clock.independently_registered_review_sha256],
