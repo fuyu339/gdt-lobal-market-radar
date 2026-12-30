@@ -5,7 +5,7 @@ An earlier observed trigger blocks current admission until the original event
 history is independently reconstructed; current obstacle geometry is never used
 to conclude any earlier event's target, confirmation or terminal outcome.
 """
-from dataclasses import replace
+from dataclasses import dataclass,replace
 from math import isfinite
 import sqlite3
 import pandas as pd
@@ -140,6 +140,79 @@ def verify_fixed_original_version_replay(slot,frames,clocks,*,initial_as_of,late
         oa=replace(oa,provenance='archived',archived_at=signal.registry_known_at,clock=clocks[required[-1]])
         return {**result,'actual_source_verified':True,'original_clock_bindings':tuple(proofs),'original_registry_first_known_at':str(record['first_known_at']),
                 'original_zone_freeze_proof_id':start.proof_id,'current_prior_zone_proof_id':slot.zone_freeze_proof_id,
-                'zone_archive':start,'obstacle_archive':oa}
+                'zone_archive':start,'obstacle_archive':oa,'actual_tick_size':tick,'actual_symbol':a['symbol']}
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,StopIteration,OSError,sqlite3.Error)as e:
         return _base(str(e) if type(e)is ValueError and str(e).isupper() else 'ORIGINAL_G_ACTUAL_EVIDENCE_UNVERIFIED',synthetic=False)
+
+@dataclass(frozen=True)
+class OldFixedVersionReplayInput:
+    """Typed original archive inputs, no caller-computed proof accepted."""
+    slot:CandidateSlot
+    frames:dict
+    clocks:dict
+    initial_as_of:object
+    latest_decision_at:object
+    request:object
+    current_source_snapshot_id:str
+    native_calendar:object|None=None
+
+def _typed_request_binding(slot,frames,request,decision,*,synthetic):
+    from .g_adapter import GAdapterInput
+    _need(type(request)is GAdapterInput and request.synthetic_fixture is synthetic and request.synthetic_scoped_receipt is None and request.path==slot.rule and _utc(request.cutoff)==_utc(decision),'ORIGINAL_G_NATIVE_REQUEST_SCOPE_OR_LANE')
+    f=request.frame
+    _need(f is not None and (f.instrument_id,f.snapshot_id,f.timeframe)==(slot.instrument_id,slot.snapshot_id,slot.timeframe) and f.bars.equals(frames[slot.timeframe]),'ORIGINAL_G_NATIVE_REQUEST_FRAME_SCOPE')
+    _need(request.zone is not None and request.obstacles is not None and request.obstacles.signal_index==slot.signal_idx and _utc(request.obstacles.as_of)==_utc(slot.cutoff),'ORIGINAL_G_NATIVE_REQUEST_SLOT_ARCHIVE_SCOPE')
+    return f
+
+def run_actual_fixed_original_version(inputs):
+    """Old-origin exact V2 proof + actual typed original G execution entry.
+
+    No caller flags/receipt can bypass the independent source readback. Quote
+    evidence is never inferred from OHLC. Missing costs/quote leave explicit
+    technical proof only, not a formal opportunity. Full A inventory and
+    original decisions still required of downstream consumer.
+    """
+    try:
+        _need(type(inputs)is OldFixedVersionReplayInput and isinstance(inputs.current_source_snapshot_id,str) and inputs.current_source_snapshot_id,'ORIGINAL_G_TYPED_NATIVE_INPUT_REQUIRED')
+        slot,frames,req=inputs.slot,inputs.frames,inputs.request
+        f=_typed_request_binding(slot,frames,req,inputs.latest_decision_at,synthetic=False)
+        proof=verify_fixed_original_version_replay(slot,frames,inputs.clocks,initial_as_of=inputs.initial_as_of,latest_decision_at=inputs.latest_decision_at)
+        if proof['status']!='CURRENT_FIRST_TRIGGER_VERIFIED':return {**proof,'native_execution_result':None}
+        _need(proof.get('actual_source_verified')is True,'ORIGINAL_G_NATIVE_OLD_VERSION_NOT_ADMITTED')
+        if proof['event'].status in ('MISSED','INVALID'):
+            return {**proof,'native_execution_result':None,'native_execution_status':'ORIGINAL_G_FIRST_TRIGGER_ALREADY_TERMINAL'}
+        zone,obs=proof['zone_archive'],proof['obstacle_archive'];origin=req.zone.zone
+        _need(req.zone.proof_id in (slot.zone_freeze_proof_id,zone.proof_id) and replace(origin,frozen_idx=zone.zone.frozen_idx)==zone.zone and req.obstacles.proof_id==obs.proof_id and req.obstacles.obstacles==obs.obstacles,'ORIGINAL_G_NATIVE_REQUEST_ORIGINAL_ZONE_OR_SIGNAL_OBSTACLE_MISMATCH')
+        _need(req.tick_size==proof['actual_tick_size'] and f.symbol==proof['actual_symbol'] and 'source_id'in f.bars and f.bars.source_id.eq(f.source_id).all(),'ORIGINAL_G_NATIVE_SOURCE_TICK_OR_IDENTITY_MISMATCH')
+        _need(req.market_as_of is not None and _utc(req.market_as_of)==max(_utc(fr.index[-1]) for fr in frames.values()),'ORIGINAL_G_NATIVE_ACTUAL_CURRENT_CLOCK_SCOPE')
+        if req.quote is None or req.quote.quote_archive is None or req.quote.timed_cost is None or req.quote.confirmation_clock is None:
+            return {**proof,'native_execution_result':None,'native_execution_status':'ORIGINAL_G_ACTUAL_QUOTE_COST_OR_CONFIRMATION_NOT_ADMITTED'}
+        from .formal_v2_kernels import run_g_v2
+        # Use genuine old initial clock and exact signal obstacle clock rather
+        # than the provisional current-prior archive from an inventory slot.
+        bound=replace(req,zone=zone,obstacles=obs,approved_structure_frames=frames)
+        sig=inputs.clocks[_utc(slot.cutoff).isoformat()]
+        result=run_g_v2(sig.universe,frames,bound,synthetic=False,db_path=sig.db_path,registry_scope=sig.registry_scope,current_source_snapshot_id=inputs.current_source_snapshot_id,native_calendar=inputs.native_calendar)
+        return {**proof,'native_execution_result':result,'native_execution_status':result['status']}
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,sqlite3.Error,OSError)as e:
+        return {**_base(str(e) if type(e)is ValueError and str(e).isupper() else 'ORIGINAL_G_NATIVE_EXECUTION_UNVERIFIED',synthetic=False),'native_execution_result':None}
+
+def rehearse_fixed_original_version_adapter(slot,frames,universe,request,*,original_zone):
+    """Synthetic old-origin through original V2 adapter, no actual promotion."""
+    try:
+        from src.production.structure.formal_obstacle_v2 import Universe,_rows
+        from src.production.g import Obstacle
+        from .g_adapter import prefix_digest
+        from .formal_v2_kernels import run_synthetic_g_v2
+        _need(type(universe)is Universe and universe.root.lane=='SYNTHETIC_ONLY','ORIGINAL_G_SYNTHETIC_UNIVERSE_REQUIRED')
+        f=_typed_request_binding(slot,frames,request,request.cutoff,synthetic=True);bars=f.bars;idx=pd.DatetimeIndex(bars.index).tz_convert('UTC')
+        o=tuple(Obstacle(k,*b,role,stars,kind,True,int(idx.searchsorted(max(_utc(confirmed),_utc(created)),side='left')),True)for k,b,role,stars,kind,confirmed,created in _rows(universe))
+        proof=_trigger_component(slot,bars,original_zone,o,symbol=f.symbol,tick=request.tick_size,synthetic=True)
+        if proof['status']!='CURRENT_FIRST_TRIGGER_VERIFIED':return {**proof,'native_execution_result':None}
+        j=original_zone.frozen_idx;za=replace(request.zone,zone=original_zone,as_of=idx[j],max_input_bar_end=idx[j],archived_at=idx[j],prefix_sha256=prefix_digest(bars,j))
+        if request.quote is None or request.quote.quote_archive is None or request.quote.timed_cost is None:
+            return {**proof,'native_execution_result':None,'native_execution_status':'ORIGINAL_G_SYNTHETIC_QUOTE_COST_MISSING'}
+        bound=replace(request,zone=za,obstacles=replace(request.obstacles,obstacles=o))
+        result=run_synthetic_g_v2(universe,frames,bound)
+        return {**proof,'native_execution_result':result,'native_execution_status':result['status']}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError)as e:return {**_base(str(e),synthetic=True),'native_execution_result':None}

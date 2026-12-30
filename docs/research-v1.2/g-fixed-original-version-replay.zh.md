@@ -15,3 +15,11 @@
 本模块不接管原first admission guard的其它路径。尚缺当前实际原首次完整根、独立中间根、旧原事件历史的调用仍UNKNOWN，不伪造历史空seed。当前实际数据/时钟许可证均未取得，不宣称真实新增任何G机会。
 
 锁定3.12.16定向合成 `PYTHONPATH=.:tests python3.12 -B -m unittest tests.test_g_original_version_replay -v`：GR、GB双方向较老fixed origin且首次trigger在当前；早先有trigger保留并阻断当前；GR真正无touch期满不复活及GB当前无突破证明窄负槽；实际缺旧clock拒绝且未进入source调用。全部合成不授actual，0 API/Drive。
+
+## 原生正式 V2 执行桥
+
+`OldFixedVersionReplayInput(slot,frames,clocks,initial_as_of,latest_decision_at,request,current_source_snapshot_id,native_calendar)` → `run_actual_fixed_original_version(inputs)`。调用者必须提供原始及每根闭柱独立审核时钟、原信号障碍、真实 typed GAdapterInput、当前合法源快照。此入口内部重做原版本首入验证，不接受独立传入的通过标志/结果。只有 CURRENT_FIRST_TRIGGER_VERIFIED 且非终结、原版身份、当前源与 tick 一致、实时报价归档及定时成本和确认时钟具备，才调用原 run_g_v2。旧原始版本 archive 替换临时 prior archive。缺报价、成本或确认仅返回技术证据，不产生正式资格；有早触发而未重建原事件则阻断，不复活。当前全库存/映射至正式A榜仍需上层接线及独立真实证据。
+
+`rehearse_fixed_original_version_adapter` 为合成限定入口，使用同一原冻结事件序列及原生合成 V2 kernel，不能晋升真实A。
+
+本次实际 Python 3.12.16：`python -B -m unittest tests.test_g_old_version_native_adapter -v` 首次2/3通过、一项fixture缺bar_start导致原合法源前置拒绝（不是门禁缺陷）；补齐fixture后仅复验该项1/1通过。旧版本 G1 合成原生 RR 实际执行，早触发拒绝，缺证保守，实际来源仍NOT_RUN。
