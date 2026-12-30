@@ -49,6 +49,11 @@ def recompute_pa_inventory_component(frames,asset,slot,catalogs,catalog_clocks,c
                 'formal_replay_verified':False,'M5':'LOCKED',**extra}
     try:
         from src.production.__main__ import rule_hash
+        from .pa_inventory_v2_component import PAInventoryV2ComponentInput,recompute_pa_v2_inventory_component
+        if isinstance(component,PAInventoryV2ComponentInput):
+            # Native V2 has its own owner-pinned request/clock verifier.
+            # Never coerce its seven-class snapshot to V1 horizontal catalog.
+            return recompute_pa_v2_inventory_component(frames,asset,slot,component,cutoff=cutoff,rules_hash=rules_hash)
         c=_utc(cutoff)
         if asset.get('synthetic_contract_transport_only') is True or any(
             str(v.get('source_id','')).upper().startswith('SYNTHETIC') for v in asset.get('periods',{}).values()):

@@ -16,7 +16,7 @@ import pandas as pd
 
 from src.production.integration.pa_adapter import (
     HistoricalPAEvidence, _utc, _verify_approved, _verify_historical,
-    historical_prefix_digests, evaluate_pa_adapter,
+    historical_prefix_digests, evaluate_pa_adapter, verify_snapshot_clock,
 )
 from src.production.integration.historical_inventory import CandidateSlot, VerifiedCalendar, _digest
 from src.production.lifecycle import make_event,advance_event,DEFAULT_TTL,TERMINAL
@@ -86,8 +86,27 @@ def birth_pa_paths(frames,asset,slot,context,historical,*,known_at=None,syntheti
             return _safe('PA_SIGNAL_INDEX_OR_PATTERN_START_MISMATCH')
         if h.zone is not None and (not isinstance(slot.zone_freeze_proof_id,str) or not slot.zone_freeze_proof_id):
             return _safe('PA_ZONE_FREEZE_PROOF_MISSING')
-        if explicit and h.zone is not None and slot.zone_freeze_proof_id!=h.prior_clock.snapshot.zone_proof_id(h.zone.zone_id):
-            return _safe('PA_ZONE_FREEZE_PROOF_MISMATCH')
+        if explicit and h.zone is not None:
+            # V2 clocks carry a complete typed Universe, not a caller's
+            # .snapshot object. Independently open its original prior
+            # registry/source before comparing the exact zone proof.
+            from .formal_v2_clock import V2SnapshotClockEvidence,V2VerifiedSnapshot
+            is_v2=type(h.prior_clock) is V2SnapshotClockEvidence
+            if is_v2:
+                if type(h.signal_clock) is not V2SnapshotClockEvidence:
+                    return _safe('PA_V2_MIXED_CLOCK_LANES_FORBIDDEN')
+                deadline=_utc(f.iloc[slot.pattern_start_idx]['bar_start'])
+                zproof=verify_snapshot_clock(h.prior_clock,prefix,snapshot_id=h.snapshot_id,
+                    instrument_id=slot.instrument_id,timeframe=slot.timeframe,market_as_of=prior,
+                    latest_decision_at=deadline)
+                if type(zproof) is not V2VerifiedSnapshot:
+                    return _safe('PA_V2_ORIGINAL_ZONE_CLOCK_UNVERIFIED')
+            else:
+                if type(h.signal_clock) is V2SnapshotClockEvidence:
+                    return _safe('PA_V2_MIXED_CLOCK_LANES_FORBIDDEN')
+                zproof=h.prior_clock.snapshot
+            if slot.zone_freeze_proof_id!=zproof.zone_proof_id(h.zone.zone_id):
+                return _safe('PA_ZONE_FREEZE_PROOF_MISMATCH')
         # Post-signal references are ignored, never hashed or copied.
         c=replace(context,quote=None,quote_current=None,cost_win=None,cost_loss=None,
                   costs_verified=None,cost_source=None,cost_basis=None,path_references={},
