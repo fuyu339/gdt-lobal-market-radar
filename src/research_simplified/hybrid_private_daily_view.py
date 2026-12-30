@@ -274,4 +274,7 @@ def publish_committed_view(store,manifest,day,*,local_file=None,synthetic=False)
     name=backup.PREFIX+('fixture-' if synthetic else '')+'daily-view-'+day+'.zh.txt'
     store.put_text(name,raw)
     backup.need(store.get(name)==raw,'DAILY_VIEW_DIRECT_READBACK')
-    return {'status':'PRIVATE_DAILY_VIEW_READY' if not synthetic else 'SYNTHETIC_DAILY_VIEW_ONLY','name':name,'sha256':backup.sha(raw),'bytes':len(raw)}
+    from .hybrid_daily_view_readback import record
+    receipt=record(store,day,name,raw,manifest=manifest,key=key,synthetic=synthetic)
+    return {'status':'PRIVATE_DAILY_VIEW_READY' if not synthetic else 'SYNTHETIC_DAILY_VIEW_ONLY',
+            'name':name,'sha256':backup.sha(raw),'bytes':len(raw),**receipt}

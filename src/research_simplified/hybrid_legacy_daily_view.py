@@ -197,5 +197,7 @@ def publish_legacy_same_day_view(store,name,manifest,day,*,synthetic=False):
     backup.need(lines[:2]==[mark+' '+day,MARKER],'LEGACY_VIEW_DATE_OR_COMPATIBILITY_MARK')
     store.put_text(direct,raw)
     backup.need(store.get(direct)==raw,'LEGACY_VIEW_DIRECT_READBACK')
+    from .hybrid_daily_view_readback import record
+    receipt=record(store,day,direct,raw,supplement_name=receipt_name,synthetic=synthetic)
     return {'status':'SYNTHETIC_LEGACY_DAILY_VIEW_ONLY' if synthetic else 'PRIVATE_LEGACY_DAILY_VIEW_READY',
-            'name':direct,'sha256':p['view_sha256'],'bytes':p['view_bytes']}
+            'name':direct,'sha256':p['view_sha256'],'bytes':p['view_bytes'],**receipt}
