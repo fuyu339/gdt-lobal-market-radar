@@ -23,7 +23,11 @@ def validate(raw,p,captured,scope):
     rebuilt=plan(p['asset'],p['period'],datetime.fromisoformat(p['planned_at']),scope)
     if rebuilt!=p or captured.tzinfo is None or captured<datetime.fromisoformat(p['planned_at']):raise ValueError('CRYPTO_PLAN_BINDING')
     obj=json.loads(raw,object_pairs_hook=_unique);meta=obj.get('meta',{});q=p['params']
-    if obj.get('status')!='ok' or meta.get('symbol')!=q['symbol'] or meta.get('interval')!=q['interval'] or str(meta.get('exchange','')).casefold()!='binance' or str(meta.get('type','')).casefold()!='digital currency' or meta.get('timezone') not in ('UTC','Etc/UTC'):raise ValueError('CRYPTO_SOURCE_IDENTITY')
+    # Official API meta uses exchange_timezone; accept the explicit UTC
+    # request/response alias only when no supplied clock conflicts.
+    clocks=[meta[k] for k in ('timezone','exchange_timezone') if k in meta]
+    if not clocks or any(c not in ('UTC','Etc/UTC') for c in clocks):raise ValueError('CRYPTO_SOURCE_IDENTITY')
+    if obj.get('status')!='ok' or meta.get('symbol')!=q['symbol'] or meta.get('interval')!=q['interval'] or str(meta.get('exchange','')).casefold()!='binance' or str(meta.get('type','')).casefold()!='digital currency':raise ValueError('CRYPTO_SOURCE_IDENTITY')
     vals=obj.get('values');fmt='%Y-%m-%d' if p['period']=='D1' else '%Y-%m-%d %H:%M:%S';step=timedelta(days=1) if p['period']=='D1' else timedelta(hours=4)
     if not isinstance(vals,list) or not 1<=len(vals)<=250:raise ValueError('CRYPTO_ROWS')
     rows=[];prior=None

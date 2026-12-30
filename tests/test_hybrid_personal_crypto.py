@@ -41,6 +41,10 @@ class PersonalCrypto(unittest.TestCase):
     def test_missing_exchange_or_timezone_blocks_raw(self):
         f=CryptoFake();g=grant(f);scope=g[0]['scopes']['G15'];p=crypto.plan('G15','H4',f.t,scope)
         raw,t=f.send('/time_series',p['params'],'SYNTHETIC_FIXTURE_ONLY');self.assertEqual(len(crypto.validate(raw,p,t,scope)[0]),1)
+        alias=json.loads(raw);alias['meta']['exchange_timezone']=alias['meta'].pop('timezone')
+        self.assertEqual(len(crypto.validate(json.dumps(alias).encode(),p,t,scope)[0]),1)
+        conflict=json.loads(raw);conflict['meta']['exchange_timezone']='Australia/Sydney'
+        with self.assertRaisesRegex(ValueError,'CRYPTO_SOURCE_IDENTITY'):crypto.validate(json.dumps(conflict).encode(),p,t,scope)
         for key in ('exchange','timezone'):
             z=json.loads(raw);z['meta'].pop(key)
             with self.assertRaisesRegex(ValueError,'CRYPTO_SOURCE_IDENTITY'):crypto.validate(json.dumps(z).encode(),p,t,scope)
