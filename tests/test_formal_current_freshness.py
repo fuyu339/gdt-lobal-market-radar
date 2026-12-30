@@ -51,3 +51,11 @@ class CurrentFreshnessTest(unittest.TestCase):
             denied=m.verify_actual_current_freshness(request,ev(x));self.assertEqual(denied['status'],'EXACT_DATED_FORMAL_PRIVATE_SOURCE_GRANT_MISSING');self.assertIsNone(denied['actual_latest_market_verified']);src.assert_called_once()
         with patch.object(m,'_approved_current_source')as src:
             rejected=m.verify_actual_current_freshness(request,None);self.assertEqual(rejected['status'],'CURRENT_FRESHNESS_NOT_INDEPENDENTLY_REGISTERED');src.assert_not_called()
+    def test_canonical_official_reference_cannot_be_swapped(self):
+        x,k=fixture();request=ActualAttentionRequest('not-real-database',x['source_snapshot_id'],x['instrument_id'],'H4',k['market'],k['decision'])
+        config,matrix=[{},{}],{'rows':[]};x['config_hash']=digest([*config,matrix]);contract={**UTC,'official_reference':'https://example.invalid/exact-configured-reference'};x['source_contract_sha256']=digest(contract)
+        # Independent test double only verifies that wrong URL cannot pass;
+        # it never supplies or claims actual underlying frames or rights.
+        with patch.object(m,'load_config',return_value=config),patch.object(m,'load_matrix',return_value=matrix),patch.object(m,'_approved_current_source',return_value=({},x['source_id'],contract)),patch.object(m,'_utc_nested_prefix_receipt')as nested:
+            wrong=m.verify_actual_current_freshness(request,ev(x))
+            self.assertEqual(wrong['status'],'CURRENT_SOURCE_CONTRACT_MISMATCH');self.assertIsNone(wrong['actual_latest_market_verified']);nested.assert_not_called()
