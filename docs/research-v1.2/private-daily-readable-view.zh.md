@@ -23,3 +23,15 @@ PRIVATE_DAILY_VIEW_UNAVAILABLE_BACKUP_PRESERVED；同日合法重运行可补取
 真实Drive未在该专项执行。合成专用LocalStore测试文件明确标记非实际，不得发布为生产日报。
 
 验证：python -B -m unittest tests.test_hybrid_private_daily_view tests.test_hybrid_personal_daily.PersonalDaily.test_init_requires_consent_and_success_hydrates_skip -v
+
+日报归属日取每日生产事务的 Adelaide 日期，不使用计算结束时刻替换归属日；
+实际分析时点仍单独列明，跨午夜延迟亦不伪装为实时。Mac本地备份重算的文本使用明确
+“Mac本地备份参考日报（非云端实时日报）”标识，不能作为云端正式日期文件上传。
+覆盖数取同一已生成报告中具有真实采集时钟、合法来源及源帧摘要的D1/H4范围，
+同时列69资产目标、已读资产、两周期齐及未覆盖数量；参考收益率、目录标签、未运行占位
+均不算OHLC覆盖，更不等于独立正式源最新验证。
+
+B榜每条保留原选中候选的可靠评分分组依据、实际来源/截止/采集时间、未证条件，
+及原同事件sealed conditional plan验证通过的触发、失效、参考布局和局部参考RR。
+七类参考路径或早期G1/G2局部情景必须继续标注非实际止损、非正式有效目标、非成交；
+正式净RR缺证保持UNKNOWN，不补分、不重新计算、不选择新排名。
