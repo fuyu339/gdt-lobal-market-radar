@@ -15,6 +15,52 @@ PRIVATE_MARK='GDT私人中文日报'
 FIXTURE_MARK='GDT合成测试日报（不是实际行情）'
 BACKUP_MARK='GDT Mac本地备份参考日报（非云端实时日报）'
 A_READY={'CURRENT_FORMAL_A_COMPLETE','PARTIAL_VERIFIED_SCOPE'}
+SCORE_LABELS={'position':'关键位置','signal':'信号','proximity':'接近程度','reaction':'历史反应',
+    'background_attention':'多周期/Attention','layout':'布局','freshness':'新鲜度','breakout':'突破','retest':'回踩',
+    'attention':'Attention','timeliness':'时效','entry':'入场','target':'目标',
+    'position_match':'位置匹配','reversal':'反转','protection':'保护'}
+def _observed_coverage(report,synthetic):
+    # Baseline coverage is already the trusted same-process report output.
+    # It includes roster NOT_RUN placeholders and optional Treasury
+    # references; neither an ID nor a score is source/capture coverage.
+    if synthetic:return None
+    from src.collectors.hybrid_personal_catalog import rows as roster_rows
+    roster={a['instrument_id']:a['pool'] for a in roster_rows()}
+    observed={}
+    for row in report.get('coverage',()):
+        aid,period=row.get('instrument_id'),row.get('period')
+        if (aid in roster and row.get('pool')==roster[aid] and period in ('D1','H4')
+                and row.get('actual_capture_at') is not None and row.get('source')
+                and isinstance(row.get('source_frame_sha256'),str)
+                and backup.HEX.fullmatch(row['source_frame_sha256'])):
+            observed.setdefault(aid,set()).add(period)
+    def counts(pool):
+        ids={i for i,p in roster.items() if pool is None or p==pool}
+        seen=ids&set(observed)
+        return (len(seen),len(ids),sum(observed[i]=={'D1','H4'} for i in seen))
+    return {p:counts(p) for p in (None,'global','etf','reserve')}
+
+def _conditional_detail(detail):
+    """Report exact same-event sealed reference plan; no new math or fill."""
+    from .hybrid_math import digest
+    p=detail.get('conditional_plan')
+    if not isinstance(p,dict):return None
+    if (p.get('schema')!='GDT_PRIVATE_CONDITIONAL_PLAN_V1'
+            or p.get('publication')!='BLOCKED_PRIVATE_ONLY' or p.get('M5')!='LOCKED'
+            or p.get('candidate_id')!=detail.get('candidate_id') or p.get('snapshot_id')!=detail.get('snapshot_id')
+            or p.get('plan_sha256')!=digest({k:v for k,v in p.items() if k!='plan_sha256'})
+            or p.get('actual_order') is not False or p.get('actual_entry') is not None or p.get('actual_stop') is not None
+            or p.get('score_authority') is not False or p.get('formal_trade_eligible') is not None):return None
+    return p
+
+def _score_basis(score):
+    entries=[]
+    for k,c in (score.get('components') or {}).items():
+        if (isinstance(c,dict) and type(c.get('lower'))in (int,float) and type(c.get('weight'))in (int,float)
+                and isfinite(c['lower']) and isfinite(c['weight'])):
+            entries.append(SCORE_LABELS.get(k,k)+' '+str(c['lower'])+'/'+str(c['weight']))
+    return '；'.join(entries) if entries else 'UNKNOWN'
+
 def _text(x):
     if x is None:return 'UNKNOWN'
     if type(x)is bool:return '是' if x else '否'
@@ -53,6 +99,12 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
     lines+=['','行情覆盖：'+_line([('正式源当前状态',freshness.get('status')),('已验最新资产',freshness.get('verified_latest_asset_count')),
             ('本次请求',freshness.get('requested_asset_count')),('候选数',counts.get('total_candidate_count'))]),
             '正式源与B榜行情分别验收；未覆盖或未验证市场不视为没有机会。']
+    cov_actual=_observed_coverage(report,synthetic)
+    if cov_actual is not None:
+        seen,target,both=cov_actual[None]
+        lines.append('已读合法私人OHLC范围（非正式最新市场证明）：'+str(seen)+'/'+str(target)
+            +'资产；D1/H4两周期齐 '+str(both)+'；单周期 '+str(seen-both)+'；未覆盖 '+str(target-seen)+'。')
+    else:lines.append('合成测试不计入任何真实OHLC资产覆盖。')
     a=report.get('formal_A_board')or{};att=report.get('independent_attention')or{}
     # Exact selected candidate identity, never rank or choose another row.
     details={}
@@ -79,7 +131,11 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
         else:lines.append('未完成完整当前正式资格验收，A榜保持UNKNOWN；不等于市场无机会。')
         b=(report.get('boards')or{}).get('new',{}).get(pool,[])
         cov=(report.get('pool_coverage')or{}).get(pool)or{}
-        lines+=['B榜 TOP10（参考机会，不是正式交易资格）：'+_line([('状态',cov.get('ranking_status')),('覆盖',cov.get('coverage'))])]
+        lines+=['B榜 TOP10（参考机会，不是正式交易资格）：'+_line([('状态',cov.get('ranking_status')),('覆盖',cov.get('coverage')),
+                ('实算策略格',cov.get('computed_strategy_cells')),('范围内策略格',cov.get('expected_strategy_cells'))])]
+        if cov_actual is not None:
+            seen,target,both=cov_actual[pool]
+            lines.append('该市场已读OHLC资产 '+str(seen)+'/'+str(target)+'；D1/H4齐 '+str(both)+'；未覆盖 '+str(target-seen)+'。')
         for n,row in enumerate(_count_rows(b),1):
             matched=details.get((row.get('asset'),row.get('candidate_id')))
             backup.need(matched is not None and matched.get('new',{}).get('display_eligible') is True
@@ -88,7 +144,15 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
             lines.append(str(n)+'. '+_line([('资产',row.get('symbol')),('策略',row.get('strategy')),('方向',row.get('direction')),
                   ('周期',matched.get('period')),('阶段',matched.get('phase')),('可靠评分',row.get('score_lower')),
                   ('位置',d.get('position_type')),('同资产方向冲突',row.get('direction_conflict')),
-                  ('行情截止',matched.get('last_market_label')),('风险提示',d.get('risk_notes'))]))
+                  ('行情截止',matched.get('last_market_label')),('获取UTC',matched.get('actual_capture_at')),('来源',matched.get('source')),
+                  ('风险提示',d.get('risk_notes'))]))
+            lines.append('   评分依据（各组可靠下界/权重）：'+_score_basis(matched['new'])+'；未证条件 '+_text(d.get('unknown_conditions')))
+            plan=_conditional_detail(d)
+            if plan is not None:
+                lines.append('   条件布局（非成交）：'+_line([('原区域',plan.get('observation_zone')),('触发条件',plan.get('trigger_condition')),
+                    ('失效条件',plan.get('invalidation_condition')),('条件保护',plan.get('conditional_model_protection')),
+                    ('提前观察保护边界',plan.get('provisional_watch_boundary'))]))
+            else:lines.append('   触发/失效及条件布局需原同事件证据；当前UNKNOWN。')
             seven=d.get('known_seven_path_reference')
             if isinstance(seven,dict):
                 from .hybrid_math import digest
@@ -109,7 +173,13 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
                     if paths:lines.append('   各路径独立或互斥，不合并收益；全局首障碍/正式目标及正式净RR未证。')
                     else:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
                 else:lines.append('   原逐路径参考证据未核验，参考目标/RR保持UNKNOWN。')
-            else:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
+            else:
+                if plan is not None:
+                    for p in list(plan.get('reference_entry_paths')or[])+list(plan.get('provisional_watch_paths')or[]):
+                        lines.append('   参考路径 '+_line([('编号',p.get('path')),('参考入场',p.get('reference_price')),
+                            ('条件/临时保护',p.get('provisional_boundary',plan.get('conditional_model_protection'))),
+                            ('条件',p.get('condition')),('正式净RR',None)]))
+                lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
         if not b:lines.append('本次未展示B候选；覆盖缺口仍保留，不能解释为全市场无机会。')
         lines+=['Attention TOP10（独立关注，不代替A或B）：'+_line([('状态',att.get('coverage')),
                 ('已验资产',att.get('verified_asset_count'))])]

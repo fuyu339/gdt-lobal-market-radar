@@ -1,0 +1,42 @@
+"""Focused synthetic fixture exercising private report coverage and source-bound selected fields."""
+from datetime import datetime,timezone
+from unittest import TestCase
+from src.research_simplified.hybrid_private_daily_view import render,_observed_coverage
+from src.research_simplified.hybrid_math import digest
+
+class DailyViewScopeDetails(TestCase):
+    def test_selected_candidate_exact_plan_and_score_basis_without_new_rank(self):
+        from tests.test_hybrid_private_daily_view import PrivateDailyView
+        d=PrivateDailyView().fixture()
+        row=d['pair_rows'][0];detail=row['detail']
+        p={'schema':'GDT_PRIVATE_CONDITIONAL_PLAN_V1','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED',
+            'candidate_id':'selected','snapshot_id':'snap','actual_order':False,'actual_entry':None,'actual_stop':None,
+            'score_authority':False,'formal_trade_eligible':None,'observation_zone':[99,100],
+            'trigger_condition':'EXACT_TRIGGER','invalidation_condition':'EXACT_INVALIDATION',
+            'provisional_watch_boundary':96,'conditional_model_protection':None}
+        p['plan_sha256']=digest(p);detail['conditional_plan']=p
+        row['new']['components']={'position':{'lower':20,'weight':35}}
+        detail['known_seven_path_reference']['plan_sha256']=p['plan_sha256']
+        seven=detail['known_seven_path_reference'];seven['reference_sha256']=digest({k:x for k,x in seven.items()if k!='reference_sha256'})
+        row.update(source='SYNTHETIC_SOURCE',actual_capture_at=None,last_market_label='SYNTHETIC_DATE')
+        text=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='a'*64,synthetic=True).decode()
+        self.assertIn('EXACT_TRIGGER',text);self.assertIn('EXACT_INVALIDATION',text);self.assertIn('关键位置 20/35',text)
+        self.assertIn('提前观察保护边界 96',text);self.assertIn('参考毛RR 2',text)
+        self.assertIn('正式净RR UNKNOWN',text);self.assertIn('合成测试不计入任何真实OHLC资产覆盖',text)
+        # An altered detail cannot be emitted as exact same-event plan.
+        p['trigger_condition']='TAMPERED'
+        text=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='a'*64,synthetic=True).decode()
+        self.assertNotIn('TAMPERED',text);self.assertIn('当前UNKNOWN',text)
+
+    def test_scope_count_does_not_use_roster_placeholders_or_reference_only(self):
+        # Pure shape/aggregation fixture with no external data and no
+        # actual-market qualification. Count only observed OHLC metadata.
+        row={'instrument_id':'G18','pool':'global','period':'D1','actual_capture_at':'FIXTURE',
+             'source':'FIXTURE_SOURCE','source_frame_sha256':'a'*64}
+        tbl={'coverage':[row,{**row,'period':'H4'},
+                         {**row,'instrument_id':'G19','actual_capture_at':None},
+                         {**row,'instrument_id':'G20','period':'W1'},
+                         {**row,'instrument_id':'G21','source_frame_sha256':None}]}
+        expected=_observed_coverage(tbl,False)
+        self.assertEqual(expected[None],(1,69,1));self.assertEqual(expected['global'],(1,37,1))
+        self.assertEqual(expected['etf'],(0,24,0));self.assertIsNone(_observed_coverage(tbl,True))
