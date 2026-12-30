@@ -86,12 +86,17 @@ def main(argv=None):
                         ps.verify_immutable_backup(sp,spin);old.require(backup.integrity(sp),'FORMAL_STATE_COPY_INVALID')
                         hashes[sp.name]=spin;formal_options['formal_state_db']=sp
                     except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):pass
-                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}),**formal_options)
+                r=core.run(source,scan_assets,runroot/'report',backup_reference_day=a.day,**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}),**formal_options)
             ps.verify_immutable_backup(dst,hashes[old.DB])
         old.require(attempts==0,'NETWORK_ACCESS_ATTEMPTED')
         old.require(r['status']=='PRIVATE_PERSONAL_REPORT_WRITTEN' and r['M5']=='LOCKED' and r['publication']=='BLOCKED_PRIVATE_ONLY','CORE_RUN_NOT_READY')
         old.require(ps.digest(ps.source(marker))==pin and all(ps.digest(ps.source(s/k))==v for k,v in hashes.items()),'ORIGINAL_SNAPSHOT_CHANGED')
         result={'status':'MAC_OFFLINE_BACKUP_REPORT_READY','source_mode':'BACKUP_FALLBACK_NOT_LIVE','snapshot_marker_day':a.day,'snapshot_report_day':prev.get('day'),'source_status':prev['status'],'actual_scopes':len(r['scopes']),'required_scopes':2*len(scan_assets),'errors_count':len(r['errors']),'coverage_status':'PARTIAL' if r['errors'] or len(r['scopes'])!=2*len(scan_assets) else ('BASE_12_SCOPES_COMPLETE' if not admitted else 'LOCALLY_AUTHORIZED_SCOPES_COMPLETE'),'expansion':policy_status,'expansion_reason':policy_reason,'expansion_assets_admitted':list(admitted),'expansion_assets_not_run':sorted(set(EXPANSION)-set(admitted)),'actual_latest_market_verified':False,'broker_context':bc[0],'formal_net_RR':r['formal_net_RR'],'private_report_file_count':r['private_report_file_count'],'source_snapshot_unchanged':True,'market_API_calls':0,'Drive_calls':0,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','private_report_path':str(runroot/'report'/'paired-report.zh.html'),'execution_seconds':time.monotonic()-started}
+        # Report only already recomputed status and counts, never candidate
+        # prices or unrelated private evidence in the terminal receipt.
+        boards=r.get('formal_gap_summary',{}).get('A_B_board_status',{})
+        result['formal_A_board_status']={k:{'status':v.get('A_formal',{}).get('status'),
+            'displayed_assets':v.get('A_formal',{}).get('displayed_assets')}for k,v in boards.items()if k in ('global','etf')}
         backup.write(runroot/'offline-receipt.json',backup.canonical(result));print(json.dumps(result,sort_keys=True));return 0
     except Exception as e:
         reason=str(e) if isinstance(e,ValueError) and re.fullmatch('[A-Z0-9_]+',str(e)) else type(e).__name__

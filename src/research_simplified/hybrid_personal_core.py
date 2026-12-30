@@ -277,8 +277,11 @@ def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None,
         except Exception as exc:attention['reason']='ATTENTION_RUNTIME_ERROR:'+type(exc).__name__.upper()
     return paths,board,attention
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None):
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None,backup_reference_day=None):
     started=time.perf_counter()
+    if backup_reference_day is not None:
+        from datetime import date
+        require(isinstance(backup_reference_day,str) and date.fromisoformat(backup_reference_day).isoformat()==backup_reference_day,'PERSONAL_CORE_BACKUP_REFERENCE_DAY')
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
     model.verify_definition();scopes=[];summaries=[];errors={}
     analysis_at=analysis_at or datetime.now(timezone.utc)
@@ -317,6 +320,9 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     a_status=current_a.serialized()
     formal_execution['formal_A_board_complete']=a_status['formal_A_board_complete']
     formal_execution['formal_market_inventory_complete']=a_status['formal_market_inventory_complete']
+    if backup_reference_day is not None:
+        built['report_source']={'mode':'MAC_OFFLINE_BACKUP_REFERENCE','backup_marker_day':backup_reference_day,'live_collection':False}
+        built['safe_summary']['report_source']=built['report_source']
     built['formal_A_board']=a_status
     built['independent_attention']=attention
     built['safe_summary']['independent_attention']={k:attention.get(k) for k in ('coverage','verified_asset_count','requested_input_asset_count')}
