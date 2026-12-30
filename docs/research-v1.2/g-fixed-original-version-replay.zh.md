@@ -29,3 +29,9 @@
 `map_actual_fixed_old_g_candidate(slot,prepared,inputs,freshness_evidence,*,frames,asset,cutoff)` 为窄旧固定版本实际映射分支，普通 `_scope_g` i-1 门禁保持不变。先核对真实 PreparedRequest/四周期独立当前源与freshness，再由原旧版真实重算及 V2 原生适配器运行；原native事件ID、原target/障碍几何、原zone/version、原first signal、确认后小于6根及完整原assessment必须吻合。只有实际 ACTUAL_KERNEL_RUN 且source authority已证才返回原bound typed request到内存；不公开或序列化私有证据。若更早已有trigger/原始历史未知，仍不复活。输出canonical GCandidate仅可进入上层完整该日库存核验，绝不是完整A榜。
 
 锁定Python3.12.16实际 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_version_current_mapping -v` 1/1，测试0.085秒；合成真实原native mapper使用旧f40并确认i46，canonical event匹配，重freeze、合成晋级实际均拒绝。真实原source仍未验收，实际调用/API/Drive=0。首次旧fixture绝对import缺PYTHONPATH错误留档。
+
+### 正式完整 Genesis slot 接线
+
+原 `current_inventory_contexts._audit_recomputed_actual_requirements` 只在 GR/GB 明确原版本生命周期 seed 缺失时调用 `g_old_inventory_slot.audit_old_fixed_slot`；其他失败保守不改。旧原始角色从独立完整闭柱时钟目录回溯，原缺失/中断、原初始准入、全角色连续、首触等仍由独立旧版 verifier 真正执行。若原冻结版已更早触发，仅当本次完整 Genesis 先前对应同策略/周期/角色/版本/原signal的精确canonical event 已独立核验归类，才将后续slot记为**没有新出生**，不清空或重生旧事件。旧版首触待确认仅当前最新闭柱可记pending；跨日历史终态/转移未完整证明不做推断。当前正候选要求完整原生confirm至current的typed step、每根独立实际时钟及真实freshness，复用本来真实old freeze请求。原普通路径及科学门槛不变。
+
+专项 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_genesis_slot_wiring -v` 锁定3.12.16实际2/2通过，0.041秒。执行路径分派采用mock回执只验证不越门；旧原生synthetic early trigger真实运行且必须已核验同canonical旧记录才能相应无新出生。全部实际行情资格仍NOT_RUN，未网络请求。

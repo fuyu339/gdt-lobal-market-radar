@@ -258,13 +258,19 @@ def _audit_recomputed_actual_requirements(req,frames,asset,cutoff,catalog_clocks
             return {**_aggregate(req,[],synthetic=False),'status':'NOT_RUN','technical_slot_coverage_complete':False,
                    'reason':'V2_SLOT_INPUT_DUPLICATE_EXTRA_OR_TYPE_MISMATCH'}
         by[x.slot_id]=x
-    rows=[]
+    rows=[];prior_slots={};prior_rows={}
+    from .g_old_inventory_slot import OLD_G_SEED_REASONS,audit_old_fixed_slot
     for s in slots:
         try:
             fn=_actual_pa if s.method=='PA' else _actual_gr if s.rule in ('G1','G2') else _actual_gb
-            rows.append(fn(s,frames,asset,c,catalog_clocks,by.get(s.slot_id)))
+            row=fn(s,frames,asset,c,catalog_clocks,by.get(s.slot_id))
+            if s.method=='G' and row.get('kind')=='UNKNOWN' and row.get('reason') in OLD_G_SEED_REASONS:
+                row=audit_old_fixed_slot(s,frames,asset,c,catalog_clocks,by.get(s.slot_id),
+                        previous_slots=prior_slots,previous_rows=prior_rows)
+            rows.append(row)
         except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,OSError,sqlite3.Error) as ex:
             rows.append(_unknown(s,_clean_reason(str(ex))))
+        prior_slots[s.slot_id]=s;prior_rows[s.slot_id]=rows[-1]
     return _aggregate(req,rows,synthetic=False)
 
 @dataclass(frozen=True)
