@@ -24,3 +24,16 @@ class PersonalCatalog(unittest.TestCase):
                 intake.plan(asset,'D1','2026-01-01','2026-01-02',now=datetime(2026,12,28,tzinfo=timezone.utc),personal_expansion=True)
         for symbol in ('EUR/USD','XAU/USD','XAG/USD','EUR/CAD','NZD/USD','USD/CAD','510500'):
             self.assertFalse(collector._metadata_route_allowed('/symbol_search',{'symbol':symbol,'show_plan':'true'}))
+
+    def test_exact_index_discovery_is_not_price_admission(self):
+        from tempfile import TemporaryDirectory
+        from tests.test_hybrid_personal_metadata_expansion import MetaFake
+        self.assertEqual(catalog.index_directory_candidates(),(('G01','DXY'),))
+        self.assertTrue(collector._metadata_route_allowed('/symbol_search',{'symbol':'DXY','show_plan':'true'}))
+        self.assertFalse(collector._metadata_route_allowed('/earliest_timestamp',{'symbol':'DXY','interval':'1day'}))
+        with TemporaryDirectory() as d:
+            f=MetaFake();r=f.run(d,metadata_batch='index-catalog')
+            self.assertEqual(r['status'],'METADATA_PASS_RECORDED')
+            self.assertEqual([route for _,route,_ in f.calls],['/api_usage','/symbol_search'])
+            self.assertEqual(r['expansion_metadata']['status_by_asset'],[{'asset':'G01','status':'INDEX_DIRECTORY_CANDIDATE_PRICE_NOT_RUN'}])
+        self.assertNotIn('G01',rights.ASSETS)

@@ -39,7 +39,7 @@ class SameDayResume(unittest.TestCase):
         self.assertTrue(added);self.assertFalse(any(route=='/time_series' or q.get('symbol')=='GBP/CAD' for _,route,q in added))
         self.assert_report_same(previous,self.manifest())
         with closing(sqlite3.connect(self.root/'two'/'data'/d.EXTRA[0])) as q:
-            self.assertEqual({a for a, in q.execute("SELECT asset FROM expansion_metadata")}, {'G15','G16',*(f'G{i}' for i in range(31,38))})
+            self.assertEqual({a for a, in q.execute("SELECT asset FROM expansion_metadata")}, {'G01','G15','G16',*(f'G{i}' for i in range(31,38))})
             self.assertEqual(q.execute("SELECT status FROM expansion_metadata WHERE asset='G31'").fetchone()[0],'ATTEMPTED_UNKNOWN')
             self.assertEqual(q.execute("SELECT count(*) FROM debits WHERE outcome='ATTEMPTED'").fetchone()[0],1)
         n=len(self.f.calls);third=self.run_daily('three');self.assertEqual(third['status'],'ALREADY_COMPLETE_CLOUD_BACKUP');self.assertEqual(len(self.f.calls),n)

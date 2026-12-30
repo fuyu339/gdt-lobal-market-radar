@@ -33,6 +33,13 @@ def directory_candidates():
     if len(out)!=2:raise ValueError('PERSONAL_CATALOG_CRYPTO_SCOPE')
     return tuple(out)
 
+def index_directory_candidates():
+    """Exact configured index label for provider discovery, not a provider mapping."""
+    result=[v for v in rows() if v['instrument_id']=='G01']
+    if len(result)!=1 or result[0]['symbol']!='DXY' or result[0]['asset_class']!='INDEX' or result[0]['pool']!='global':
+        raise ValueError('PERSONAL_INDEX_DIRECTORY_SCOPE')
+    return (('G01','DXY'),)
+
 def coverage(active,metadata_statuses=None):
     """Explicit entire roster; ACTIVE denotes scan input scope, not qualification."""
     active=set(active);result=[];metadata_statuses=metadata_statuses or {}
@@ -43,12 +50,13 @@ def coverage(active,metadata_statuses=None):
         elif a in active:reason='DAILY_INPUT_SCOPE'
         elif v['pool']=='etf':reason='NOT_RUN_ETF_RIGHTS_UNVERIFIED'
         elif v['pool']=='reserve':reason='NOT_RUN_RESERVE_NOT_ACTIVATED'
+        elif a=='G01':reason='METADATA_ONLY_INDEX_PROVIDER_IDENTITY_UNVERIFIED'
         elif a in ('G15','G16'):reason='METADATA_ONLY_PRICE_NOT_RUN_EXCHANGE_CALENDAR_RIGHTS_UNVERIFIED'
         elif a in tuple('G'+str(i) for i in range(31,38)):reason='NOT_RUN_PENDING_PRIVATE_PRICE_RIGHTS_OR_CAPTURE'
         elif v['asset_class']=='YIELD':reason='NOT_RUN_REFERENCE_YIELD_NOT_OHLC'
         elif v['asset_class']=='FUTURE':reason='NOT_RUN_CONTRACT_PROVIDER_RIGHTS_UNVERIFIED'
         else:reason='NOT_RUN_PROVIDER_IDENTITY_CALENDAR_RIGHTS_UNVERIFIED'
         item={'asset':a,'symbol':v['symbol'],'pool':v['pool'],'status':reason}
-        if a in metadata_statuses and (a in ('G15','G16') or a in ('G31','G32','G33','G34','G35','G36','G37')):item['metadata_observation']=metadata_statuses[a]
+        if a in metadata_statuses and (a in ('G01','G15','G16') or a in ('G31','G32','G33','G34','G35','G36','G37')):item['metadata_observation']=metadata_statuses[a]
         result.append(item)
     return result

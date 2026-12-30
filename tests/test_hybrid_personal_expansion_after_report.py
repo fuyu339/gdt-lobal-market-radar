@@ -43,7 +43,7 @@ class PostReportExpansion(unittest.TestCase):
                     return daily.run(path,store,key,now=f.t,allow_new=allow_new,capture=c.collect_batches,assets=('G18',),enable_registered_expansion=True,advance_registered_expansion=True,report_committed=daily._hosted_report_committed)
             r=run(root/'one',True)
             self.assertEqual(r['status'],'PRIVATE_DAILY_COMPLETE');self.assertEqual(r['expansion_coverage']['not_run'],list(sorted('G'+str(i) for i in range(31,38))))
-            self.assertEqual([s['stage'] for s in r['after_report_expansion']['stages']],['metadata','metadata','metadata','metadata','first_read'])
+            self.assertEqual([s['stage'] for s in r['after_report_expansion']['stages']],['metadata','metadata','metadata','metadata','metadata','first_read'])
             self.assertEqual(r['after_report_expansion']['status'],'OPTIONAL_EXPANSION_RECORDED')
             self.assertTrue(initial_manifest)
             _,final=b.latest(store,daily.DATA)
@@ -51,7 +51,7 @@ class PostReportExpansion(unittest.TestCase):
                 if name not in initial_manifest[0]['databases'] or name==daily.EXTRA[-1]:
                     self.assertEqual(initial_manifest[0]['files'][name],final['files'][name])
             self.assertEqual({q.get('symbol') for _,route,q in f.calls if route=='/time_series'},{'EUR/JPY','GBP/CAD'})
-            self.assertEqual([q['symbol'] for _,route,q in f.calls if route=='/symbol_search'],['GBP/CAD','GBP/CHF','CAD/CHF','AUD/CAD','NZD/CAD','AUD/CHF','NZD/CHF','BTC/USDT','ETH/USDT'])
+            self.assertEqual([q['symbol'] for _,route,q in f.calls if route=='/symbol_search'],['GBP/CAD','GBP/CHF','CAD/CHF','AUD/CAD','NZD/CAD','AUD/CHF','NZD/CHF','BTC/USDT','ETH/USDT','DXY'])
             before=len(f.calls);self.assertEqual(run(root/'same')['status'],'ALREADY_COMPLETE_CLOUD_BACKUP');self.assertEqual(len(f.calls),before)
             f.t+=timedelta(days=1);calls=0
             r2=run(root/'next')
@@ -80,7 +80,7 @@ class PostReportExpansion(unittest.TestCase):
         self.assertEqual(r['status'],'PRIVATE_DAILY_COMPLETE');self.assertEqual(r['expansion_registration'],'UNREGISTERED')
         self.assertEqual(r['after_report_expansion']['status'],'METADATA_RECORDED_PRICE_NOT_RUN')
         self.assertEqual(r['after_report_expansion']['price_rights'],'UNREGISTERED')
-        self.assertEqual(len([q for _,route,q in f.calls if route=='/symbol_search']),9)
+        self.assertEqual(len([q for _,route,q in f.calls if route=='/symbol_search']),10)
         self.assertFalse(any(route=='/earliest_timestamp' and q['symbol'] in ('BTC/USDT','ETH/USDT') for _,route,q in f.calls))
         self.assertEqual(len(r['catalog_coverage']),69)
         status={v['asset']:v['status'] for v in r['catalog_coverage']}

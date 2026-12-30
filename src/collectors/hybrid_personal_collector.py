@@ -19,9 +19,11 @@ EXPANSION_BATCHES={
     '2':(('G34','AUD/CAD'),('G35','NZD/CAD')),
     '3':(('G36','AUD/CHF'),('G37','NZD/CHF'))}
 CATALOG_DIRECTORY=dict(catalog.directory_candidates())
-METADATA_BATCHES={**EXPANSION_BATCHES,'catalog':tuple(CATALOG_DIRECTORY.items())}
+INDEX_DIRECTORY=dict(catalog.index_directory_candidates())
+METADATA_BATCHES={**EXPANSION_BATCHES,'catalog':tuple(CATALOG_DIRECTORY.items()),'index-catalog':tuple(INDEX_DIRECTORY.items())}
 def _metadata_routes(symbol):
     search=('/symbol_search',{'symbol':symbol,'show_plan':'true'})
+    if symbol in INDEX_DIRECTORY.values():return (search,)
     if symbol in CATALOG_DIRECTORY.values():return (search,('/cryptocurrencies',{'symbol':symbol,'exchange':'Binance'}))
     return (search,
             ('/earliest_timestamp',{'symbol':symbol,'interval':'1day'}),
@@ -169,7 +171,17 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                     for i,(path,params) in enumerate(_metadata_routes(symbol)):
                         raw,received=request(path,params,key)
                         parsed=json.loads(raw,object_pairs_hook=intake._unique)
-                        if i==0 and asset in CATALOG_DIRECTORY:
+                        if i==0 and asset in INDEX_DIRECTORY:
+                            from .windows_twelve_metadata_probe import _check_response
+                            _check_response(parsed)
+                            if not isinstance(parsed.get('data'),list):raise ValueError('INDEX_DIRECTORY_UNVERIFIED')
+                            exact=[r for r in parsed['data'] if isinstance(r,dict) and r.get('symbol')==symbol]
+                            if any(any(k in r for k in ('values','price','quote','open','high','low','close')) for r in exact):raise ValueError('PROBE_METADATA_RESPONSE_BLOCKED')
+                            proof['directory']={'exact_match_count':len(exact),'index_type_candidate':len(exact)==1 and str(exact[0].get('instrument_type',exact[0].get('type',''))).casefold()=='index','source_identity':'UNVERIFIED','price_entitlement':'NOT_VERIFIED'}
+                            proof['receipt_0']={'sha256':sha256(raw).hexdigest(),'received_at_utc':received.isoformat()}
+                            proof['status']='INDEX_DIRECTORY_CANDIDATE_PRICE_NOT_RUN'
+                            break
+                        elif i==0 and asset in CATALOG_DIRECTORY:
                             # Multiple or missing exact rows are retained as an
                             # ambiguous directory candidate, not a market match.
                             from .windows_twelve_metadata_probe import _check_response
