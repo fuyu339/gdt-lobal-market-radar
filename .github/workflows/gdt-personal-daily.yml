@@ -10,6 +10,11 @@ on:
         description: 'Allow first empty private state only (owner-approved)'
         type: boolean
         default: false
+      metadata_batch:
+        description: 'Optional existing-state metadata only (no new OHLC)'
+        type: choice
+        options: ['none','1','2','3']
+        default: 'none'
       recover_private:
         description: 'Resolve staged recovery inside private Drive (no public proposal ID)'
         type: boolean
@@ -70,12 +75,18 @@ jobs:
           NOMINAL: ${{ github.event.schedule }}
           INITIAL: ${{ inputs.initial_seed }}
           RECOVER: ${{ inputs.recover_private }}
+          METADATA_BATCH: ${{ inputs.metadata_batch }}
         run: |
           set -eu
           args=(--expanded-private)
           if [ "$EVENT" = workflow_dispatch ]; then
             args+=(--manual)
             if [ "$INITIAL" = true ] && [ "$RECOVER" = true ]; then exit 3; fi
+            case "$METADATA_BATCH" in
+              1|2|3) if [ "$INITIAL" = true ] || [ "$RECOVER" = true ]; then exit 3; fi; args+=(--metadata-batch "$METADATA_BATCH");;
+              none|"") ;;
+              *) exit 3;;
+            esac
             if [ "$INITIAL" = true ]; then args+=(--allow-new); fi
             if [ "$RECOVER" = true ]; then args+=(--recover-private); fi
           else

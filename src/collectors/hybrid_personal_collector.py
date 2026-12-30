@@ -5,16 +5,28 @@ from hashlib import sha256
 import contextlib,fcntl,json,os,sqlite3,ssl,time,urllib.request,urllib.error,urllib.parse
 from . import hybrid_twelve_current as intake
 from . import hybrid_twelve_owner as owner
-from .windows_twelve_metadata_probe import usage
+from .windows_twelve_metadata_probe import usage,symbol_metadata,earliest
 
 UTC=timezone.utc
 PRIOR_UNKNOWN=110 # retain prior conservative debit; never infer recovered old ledger
 DEFAULT_ASSETS=('G18','G19')
 # Same reviewed native non-M5 roster; newly imported custody proofs allow incremental only.
 ALLOWED=tuple(f'G{i}' for i in range(18,30))
+# Metadata-only registry: deliberately not added to intake.ASSETS/ALLOWED.
+EXPANSION_BATCHES={
+    '1':(('G31','GBP/CAD'),('G32','GBP/CHF'),('G33','CAD/CHF')),
+    '2':(('G34','AUD/CAD'),('G35','NZD/CAD')),
+    '3':(('G36','AUD/CHF'),('G37','NZD/CHF'))}
+def _metadata_routes(symbol):
+    return (('/symbol_search',{'symbol':symbol,'show_plan':'true'}),
+            ('/earliest_timestamp',{'symbol':symbol,'interval':'1day'}),
+            ('/earliest_timestamp',{'symbol':symbol,'interval':'4h','timezone':'UTC'}))
+def _metadata_route_allowed(path,params):
+    return any((path,params) in _metadata_routes(s) for group in EXPANSION_BATCHES.values() for _,s in group)
+
 def now(): return datetime.now(UTC)
 def _send(path,params,key):
-    if path not in ('/api_usage','/time_series') or os.getenv('SSLKEYLOGFILE'):
+    if (path not in ('/api_usage','/time_series') and not _metadata_route_allowed(path,params)) or os.getenv('SSLKEYLOGFILE'):
         raise ValueError('PERSONAL_NETWORK_SCOPE_STOP')
     req=urllib.request.Request('https://api.twelvedata.com'+path+('?' +urllib.parse.urlencode(params) if params else ''),headers={'Authorization':'apikey '+intake._credential(key),'Accept':'application/json','User-Agent':'GDT-Personal-Private'})
     opener=urllib.request.build_opener(owner._NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
@@ -59,7 +71,7 @@ def locked(path):
         yield
     finally:os.close(fd)
 
-def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240):
+def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None):
     """Only ordinary private current product, no scientific holdout or publication.
     Call inside single cloud owner. All requests counted before send; no retry
     on any unknown outcome. Existing exact snapshots aren't downloaded again.
@@ -69,6 +81,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
         raise ValueError('PERSONAL_NON_M5_SCOPE_STOP')
     if type(max_price_requests) is not int or not 0<=max_price_requests<=(24 if _batch else 4):raise ValueError('PERSONAL_REQUEST_CAP')
     if _batch and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
+    if metadata_batch is not None and (not _batch or metadata_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_METADATA_SCOPE')
     result={'schema':'GDT_PERSONAL_COLLECTION_SAFE_V1','status':'NOT_RUN','M5':'LOCKED','prior_unknown_debit_retained':PRIOR_UNKNOWN,'actual_requests':0,'confirmed_http_200':0,'pages':[],'batch_groups':[],'quota_wait_seconds':0,'deferred_pages':0}
     started=now()
     with contextlib.ExitStack() as stack:
@@ -83,6 +96,8 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
         q=stack.enter_context(contextlib.closing(sqlite3.connect(qpath,timeout=5)))
         q.execute('PRAGMA synchronous=FULL')
         q.execute('CREATE TABLE IF NOT EXISTS debits(id INTEGER PRIMARY KEY,start_utc TEXT NOT NULL,kind TEXT NOT NULL,outcome TEXT NOT NULL)')
+        if metadata_batch is not None:
+            q.execute('CREATE TABLE IF NOT EXISTS expansion_metadata(asset TEXT PRIMARY KEY,batch TEXT NOT NULL,status TEXT NOT NULL,started_utc TEXT NOT NULL,receipt TEXT)')
         q.commit()
         db=stack.enter_context(contextlib.closing(owner._open_database(root,False)))
         previous=list(old_attempts)
@@ -116,11 +131,43 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',cur.lastrowid));q.commit()
             result['confirmed_http_200']+=1
             return raw,received
+        def metadata_pending():
+            if metadata_batch is None:return []
+            return [(a,s) for a,s in EXPANSION_BATCHES[metadata_batch] if not q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(a,)).fetchone()]
+        def capture_metadata(key,targets):
+            # Same ordinary writer, same debit gate and credential. No new
+            # asset OHLC allowed, even when directory/earliest are verified.
+            summary=[]
+            for asset,symbol in targets:
+                try:gate()
+                except ValueError:
+                    summary.append({'asset':asset,'status':'DEFERRED_NO_REQUEST'});break
+                q.execute('INSERT INTO expansion_metadata VALUES(?,?,?,?,NULL)',(asset,metadata_batch,'ATTEMPTED_UNKNOWN',now().isoformat()));q.commit()
+                proof={'asset':asset,'symbol':symbol,'price_entitlement':'NOT_VERIFIED','price_reads':'NOT_RUN'}
+                try:
+                    for i,(path,params) in enumerate(_metadata_routes(symbol)):
+                        raw,received=request(path,params,key)
+                        parsed=json.loads(raw,object_pairs_hook=intake._unique)
+                        if i==0:
+                            proof['directory']=symbol_metadata(parsed,symbol)
+                            if proof['directory']['minimum_plan']!='BASIC_DIRECTORY':
+                                proof['status']='HIGHER_OR_UNKNOWN_PLAN';break
+                        else:
+                            proof['D1' if i==1 else 'H4']=earliest(parsed,params['interval'])
+                        proof[f'receipt_{i}']={'sha256':sha256(raw).hexdigest(),'received_at_utc':received.isoformat()}
+                    else:
+                        proof['status']='METADATA_COMPLETE_PRICE_RIGHTS_UNVERIFIED'
+                    q.execute('UPDATE expansion_metadata SET status=?,receipt=? WHERE asset=?',(proof['status'],owner._json(proof),asset));q.commit()
+                    summary.append({'asset':asset,'status':proof['status']})
+                except Exception:
+                    # Preserve unknown reservation + debit; never repeat this asset.
+                    summary.append({'asset':asset,'status':'ATTEMPTED_UNKNOWN_NO_REPLAY'});break
+            return summary
         try:
             latest={(a,p):label for a,p,label in db.execute("SELECT a.asset,a.period,max(r.source_label) FROM attempts a JOIN rows r USING(scope_id) WHERE a.status='CAPTURED' GROUP BY a.asset,a.period")}
             # Disjoint pairs and exact unattempted new ranges only. Skip prior
             # captures/uncertain attempts before consuming any price allowance.
-            groups=[tuple(assets[i:i+2]) for i in range(0,len(assets),2)] if _batch else [tuple(assets)]
+            groups=[] if metadata_batch is not None else ([tuple(assets[i:i+2]) for i in range(0,len(assets),2)] if _batch else [tuple(assets)])
             pending=[]
             stamp=now()
             for group in groups:
@@ -142,14 +189,19 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                 pending.extend(selected)
             result['deferred_pages']=max(0,len(pending)-max_price_requests)
             pending=pending[:max_price_requests]
-            if not pending:
-                result['status']='PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'
+            metadata_targets=metadata_pending()
+            if not pending and not metadata_targets:
+                result['status']='METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE')
                 return result
             key=credential_getter()
             raw,t=request('/api_usage',{},key)
             provider_usage=usage(json.loads(raw),t)
             provider_seen_at=now()
             result['usage']=provider_usage
+            if metadata_batch is not None:
+                result['expansion_metadata']={'batch':metadata_batch,'price_reads':'NOT_RUN','status_by_asset':capture_metadata(key,metadata_targets)}
+                result['status']='METADATA_PASS_RECORDED'
+                return result
             for idx,p in enumerate(pending):
                 sid=owner._scope(p);req=p['request']
                 # Do not mark a never-sent scope on a known quota defer.
@@ -195,7 +247,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     return result
 
 
-def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240):
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None):
     """Candidate daily collector for the twelve approved non-M5 assets.
     One writer, one usage probe if work exists, disjoint groups of up to two
     assets/four pages, at most 24 price requests. Wait at most four minutes
@@ -203,4 +255,4 @@ def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),lega
     """
     return collect(root,assets=assets,credential_getter=credential_getter,
         old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
-        max_price_requests=2*len(assets),_batch=True,max_wait_seconds=max_wait_seconds)
+        max_price_requests=2*len(assets),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch)

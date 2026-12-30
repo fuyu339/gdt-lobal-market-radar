@@ -132,24 +132,58 @@ def run_expanded(state,store,credential_getter,**kwargs):
     """Private twelve-asset extension; no remote workflow activation here."""
     return run(state,store,credential_getter,assets=collector.ALLOWED,capture=collector.collect_batches,**kwargs)
 
+def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect_batches):
+    """Manual bounded discovery; never replaces or recomputes a healthy report."""
+    if batch not in collector.EXPANSION_BATCHES:raise ValueError('METADATA_BATCH_SCOPE')
+    state=backup.private(Path(state));data=backup.private(state/'data');reports=backup.private(state/'reports')
+    with daily_lock(state):
+        h=backup.hydrate(state,store,DATA,extra_databases=EXTRA)
+        if h['status']!='CLOUD_HYDRATE_OK' or h.get('recovered_without_report'):
+            raise ValueError('METADATA_HEALTHY_EXISTING_BACKUP_REQUIRED')
+        entry=backup.latest(store,DATA)
+        if entry is None or entry[0]!=h['manifest']:raise ValueError('METADATA_GENERATION_CHANGED')
+        _,manifest=entry
+        existing=[k for k in manifest['files'] if k not in manifest['databases']]
+        if not existing:raise ValueError('METADATA_EXISTING_REPORT_REQUIRED')
+        # Verify every existing private report object before consuming quota.
+        # The next manifest preserves the same logical bytes, names and day DB.
+        saved=backup.private(reports/('metadata-preserve-'+uuid.uuid4().hex))
+        files=[]
+        for name in existing:
+            if Path(name).name!=name or name in ('.','..'):raise ValueError('METADATA_REPORT_NAME')
+            target=saved/name
+            backup.reconstruct(store,manifest,name,target);files.append(target)
+        outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,
+                        lock_path=state/'production.lock',metadata_batch=batch)
+        if outcome['actual_requests'] or outcome['status']!='METADATA_NO_REPLAY':
+            with backup.locked(state):
+                if backup.latest(store,DATA)[0]!=h['manifest']:raise ValueError('METADATA_GENERATION_CHANGED')
+                backup.publish_locked(state,store,DATA,files,extra_databases=EXTRA)
+        # Detailed metadata results are private in personal-quota.sqlite.
+        return {'status':outcome['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
-    p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true')
+    p.add_argument('--metadata-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true')
     a=p.parse_args(argv)
     try:
         if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
             print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 0
         if a.recover_private and (not a.manual or a.allow_new):raise ValueError('RECOVERY_NOT_INITIAL_SEED')
+        if a.metadata_batch is not None and (not a.manual or a.allow_new or a.recover_private):raise ValueError('METADATA_MANUAL_EXISTING_ONLY')
         store=backup.DriveStore(a.credentials)
-        if a.recover_private:
+        if a.metadata_batch is not None:
+            r=run_metadata(a.state,store,_cloud_secret,batch=a.metadata_batch)
+        elif a.recover_private:
             from .hybrid_simple_mac_recovery import cloud_receive_and_run
             r=cloud_receive_and_run(a.state,store,_cloud_secret,run_daily=run_expanded if a.expanded_private else run)
         else:
             r=(run_expanded if a.expanded_private else run)(a.state,store,_cloud_secret,allow_new=a.allow_new)
         # Hosted public repository logs reveal only generic execution status.
         # The detailed aggregate/report stays in the private Drive manifest.
-        print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP') else 3
+        print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP','METADATA_PASS_RECORDED','METADATA_NO_REPLAY') else 3
     except Exception as e:
         print(json.dumps({'status':'BLOCKED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 3
 if __name__=='__main__':raise SystemExit(main())
