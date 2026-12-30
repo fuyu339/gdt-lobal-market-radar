@@ -30,12 +30,14 @@ def load(path,now):
     if path.stat().st_size>32768:raise ValueError('EXPANSION_RIGHTS_SIZE')
     raw=path.read_bytes();pin=digest(raw)
     if pin not in REVIEWED_RIGHTS_SHA256:raise ValueError('EXPANSION_RIGHTS_UNREGISTERED')
-    return validate_grant(raw,now)
+    grant,pin=validate_grant(raw,now)
+    if 'retained_fx_grants' in grant:raise ValueError('EXPANSION_RETAINED_REQUIRES_REGISTRATION')
+    return grant,pin
 
 def validate_grant(raw,now):
     pin=digest(raw);obj=json.loads(raw)
     fields={'schema','provider','account_plan','valid_from_utc','valid_until_utc','provider_entitlement_evidence_sha256','retention_evidence_sha256','independent_review_evidence_sha256','account_salt','account_binding','scopes','private_only'}
-    if (set(obj)!=fields or obj['schema']!=SCHEMA or obj['provider']!=PROVIDER or obj['account_plan']!='basic'
+    if (set(obj) not in (fields,fields|{'retained_fx_grants'}) or obj['schema']!=SCHEMA or obj['provider']!=PROVIDER or obj['account_plan']!='basic'
         or obj['private_only'] is not True or not utc(obj['valid_from_utc'])<=now<utc(obj['valid_until_utc'])
         or any(not isinstance(obj[k],str) or not HEX.fullmatch(obj[k]) for k in ('provider_entitlement_evidence_sha256','retention_evidence_sha256','independent_review_evidence_sha256','account_salt','account_binding'))
         or not isinstance(obj['scopes'],dict) or not obj['scopes']):raise ValueError('EXPANSION_RIGHTS_INVALID')
@@ -45,6 +47,9 @@ def validate_grant(raw,now):
             if not crypto.scope_ok(a,s):raise ValueError('EXPANSION_CRYPTO_RIGHTS_SCOPE')
             continue
         if a not in ASSETS or s!={'symbol':ASSETS[a],'periods':['D1','H4'],'private_history':True}:raise ValueError('EXPANSION_RIGHTS_SCOPE')
+    if 'retained_fx_grants' in obj:
+        refs=obj['retained_fx_grants']
+        if (not isinstance(refs,dict) or not refs or len(refs)>64 or any(not HEX.fullmatch(k) or not isinstance(v,list) or not v or any(not isinstance(a,str) or a not in ASSETS or a not in obj['scopes'] for a in v) or len(set(v))!=len(v) for k,v in refs.items())):raise ValueError('EXPANSION_RETAINED_SCOPE')
     return obj,pin
 
 
@@ -82,15 +87,51 @@ def private_registration(store,now):
     raw=store.get(REGISTRY_NAME)
     if len(raw)>1024*1024:raise ValueError('EXPANSION_REGISTRATION_SIZE')
     obj=json.loads(raw)
-    if set(obj)!={'schema','grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64'} or obj['schema']!='GDT_PRIVATE_EXPANSION_REGISTRATION_V1':raise ValueError('EXPANSION_REGISTRATION_SHAPE')
+    fields={'schema','grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64'}
+    if set(obj) not in (fields,fields|{'prior_grants_b64'}) or obj['schema']!='GDT_PRIVATE_EXPANSION_REGISTRATION_V1':raise ValueError('EXPANSION_REGISTRATION_SHAPE')
     grant_raw,provider,retention,review_raw=[base64.b64decode(obj[k],validate=True) for k in ('grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64')]
     grant,pin=validate_grant(grant_raw,now)
     if not provider or not retention or len(grant_raw)>32768:raise ValueError('EXPANSION_EVIDENCE_MISSING')
     if (digest(provider),digest(retention),digest(review_raw))!=(grant['provider_entitlement_evidence_sha256'],grant['retention_evidence_sha256'],grant['independent_review_evidence_sha256']):raise ValueError('EXPANSION_EVIDENCE_BINDING')
     review=json.loads(review_raw)
     wanted={'schema':'GDT_EXPANSION_INDEPENDENT_REVIEW_V1','decision':'APPROVED_PRIVATE_PRICE_AND_RETENTION','provider':grant['provider'],'account_plan':grant['account_plan'],'account_binding':grant['account_binding'],'provider_entitlement_evidence_sha256':digest(provider),'retention_evidence_sha256':digest(retention),'scopes':grant['scopes'],'valid_until_utc':grant['valid_until_utc']}
+    refs=grant.get('retained_fx_grants')
+    if refs is not None:wanted['retained_fx_grants']=refs
     if review!=wanted:raise ValueError('EXPANSION_REVIEW_BINDING')
+    if ('prior_grants_b64' in obj)!=(refs is not None):raise ValueError('EXPANSION_RETAINED_EVIDENCE')
+    if refs is not None:
+        if not isinstance(obj['prior_grants_b64'],dict) or set(obj['prior_grants_b64'])!=set(refs):raise ValueError('EXPANSION_RETAINED_EVIDENCE')
+        prior_verified={}
+        for old_pin,assets in refs.items():
+            old_raw=base64.b64decode(obj['prior_grants_b64'][old_pin],validate=True)
+            if not 0<len(old_raw)<=32768 or digest(old_raw)!=old_pin or old_pin==pin:raise ValueError('EXPANSION_RETAINED_GRANT_PIN')
+            old_obj=json.loads(old_raw)
+            old,_=validate_grant(old_raw,utc(old_obj['valid_from_utc']))
+            if (old['account_binding']!=grant['account_binding'] or old['account_salt']!=grant['account_salt'] or
+                utc(old['valid_from_utc'])>=utc(old['valid_until_utc']) or utc(old['valid_from_utc'])>=utc(grant['valid_from_utc']) or
+                any(old['scopes'].get(a)!=grant['scopes'][a] for a in assets)):raise ValueError('EXPANSION_RETAINED_ACCOUNT_SCOPE')
+            prior_verified[old_pin]=(old,tuple(assets))
+        # Runtime-only data, authenticated by current reviewed package. Do not
+        # serialize this as a new grant or recursively trust an old grant's refs.
+        grant['_verified_retained_fx_grants']=prior_verified
     return grant,pin
+
+def capture_binding(registered,asset,period,receipt):
+    """A current grant covers new captures; an explicit current reauthorization
+    can also admit exact prior FX capture-grant bytes in their original window.
+    Never permits a request under an expired grant or infers a prior grant."""
+    grant,pin=registered
+    if asset not in ASSETS or asset not in grant['scopes'] or period not in ('D1','H4'):return False
+    old_pin=receipt.get('expansion_rights_sha256')
+    if old_pin==pin:bound=grant
+    else:
+        retained=grant.get('_verified_retained_fx_grants',{}).get(old_pin)
+        if retained is None or asset not in retained[1]:return False
+        bound=retained[0]
+    return (receipt.get('expansion_provider_entitlement_sha256')==bound['provider_entitlement_evidence_sha256']
+            and receipt.get('private_only') is True and receipt.get('request_plan',{}).get('personal_expansion') is True
+            and utc(bound['valid_from_utc'])<=utc(receipt['captured_at_utc'])<utc(bound['valid_until_utc']))
+
 
 def admitted_assets(db,q,registered):
     """Require both actual first-read captures with raw parity before daily admission."""
@@ -108,7 +149,7 @@ def admitted_assets(db,q,registered):
                 if not captured:raise ValueError('EXPANSION_FIRST_CAPTURE_MISSING')
                 for sid,receipt,raw in captured:
                     r=json.loads(receipt);plan=r['request_plan']
-                    if r.get('expansion_rights_sha256')!=pin or r.get('expansion_provider_entitlement_sha256')!=grant['provider_entitlement_evidence_sha256'] or r.get('private_only') is not True or plan.get('personal_expansion') is not True or r['asset']!=asset or r['period']!=period or r['scope_id']!=sid or r.get('body_sha256')!=digest(raw) or r.get('actual_network_verified') is not True or r.get('personal_scope')!='GDT_USER_20261230_PRIVATE_PERSONAL' or not utc(grant['valid_from_utc'])<=utc(r['captured_at_utc'])<utc(grant['valid_until_utc']):raise ValueError('EXPANSION_CAPTURE_BINDING')
+                    if not capture_binding(registered,asset,period,r) or r['asset']!=asset or r['period']!=period or r['scope_id']!=sid or r.get('body_sha256')!=digest(raw) or r.get('actual_network_verified') is not True or r.get('personal_scope')!='GDT_USER_20261230_PRIVATE_PERSONAL':raise ValueError('EXPANSION_CAPTURE_BINDING')
                     _,rows,bad=intake.validate_response(raw,plan,utc(r['captured_at_utc']))
                     if not rows or rows!=db.execute("SELECT source_label,o,h,l,c FROM rows WHERE scope_id=? ORDER BY source_label",(sid,)).fetchall() or bad!=[x[0] for x in db.execute("SELECT source_label FROM invalid_labels WHERE scope_id=? ORDER BY source_label",(sid,))]:raise ValueError('EXPANSION_CAPTURE_PARITY')
             admitted.append(asset)
@@ -116,7 +157,7 @@ def admitted_assets(db,q,registered):
     return tuple(admitted)
 
 
-def prepare_registration(grant_path,provider_path,retention_path,review_path,output,*,now=None):
+def prepare_registration(grant_path,provider_path,retention_path,review_path,output,*,now=None,prior_grant_paths=()):
     """Offline package only. Requires an already independently approved grant.
 
     Never obtains approval, creates a reviewer attestation, accesses a secret,
@@ -130,6 +171,15 @@ def prepare_registration(grant_path,provider_path,retention_path,review_path,out
         if not 0<p.stat().st_size<=1024*1024:raise ValueError('EXPANSION_EVIDENCE_SIZE')
         evidence.append(p.read_bytes())
     payload={'schema':'GDT_PRIVATE_EXPANSION_REGISTRATION_V1',**{k:base64.b64encode(v).decode() for k,v in zip(('grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64'),evidence)}}
+    if prior_grant_paths:
+        priors={}
+        for p in map(Path,prior_grant_paths):
+            owner._private_dir(p.parent);owner._private_file(p)
+            if not 0<p.stat().st_size<=32768:raise ValueError('EXPANSION_RETAINED_EVIDENCE')
+            old_raw=p.read_bytes();old_pin=digest(old_raw)
+            if old_pin in priors:raise ValueError('EXPANSION_RETAINED_EVIDENCE')
+            priors[old_pin]=base64.b64encode(old_raw).decode()
+        payload['prior_grants_b64']=priors
     raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
     class ReadOnlyPackage:
         def names(self,name):return [name]
@@ -146,8 +196,9 @@ if __name__=='__main__':
     import argparse
     p=argparse.ArgumentParser(description='Offline packing of previously reviewed legitimate private rights only.')
     for name in ('grant','provider-evidence','retention-evidence','review-evidence','output'):p.add_argument('--'+name,required=True,type=Path)
+    p.add_argument('--prior-fx-grant',action='append',type=Path,default=[])
     a=p.parse_args()
     try:
-        print(json.dumps(prepare_registration(a.grant,a.provider_evidence,a.retention_evidence,a.review_evidence,a.output)))
+        print(json.dumps(prepare_registration(a.grant,a.provider_evidence,a.retention_evidence,a.review_evidence,a.output,prior_grant_paths=a.prior_fx_grant)))
     except (ValueError,TypeError,KeyError,OSError):
         print(json.dumps({'status':'PRIVATE_REGISTRATION_PACKAGE_BLOCKED','uploaded':False}));raise SystemExit(3)

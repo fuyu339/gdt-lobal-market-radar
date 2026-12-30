@@ -47,7 +47,7 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None,regi
         else:
             require((r.get('personal_scope')=='GDT_USER_20261230_PRIVATE_PERSONAL' and r.get('actual_network_verified') is True and r.get('source_owner_registered') is False) or admitted_seed(c,asset,period,sid,r),'PERSONAL_CAPTURE_MARKER')
         require((r['scope_id'],r['asset'],r['period'],r['request_start'],r['request_end'],r['plan_sha256'])==(sid,asset,period,lo,hi,ps),'CAPTURE_RECEIPT_IDENTITY')
-        if expansion:require(r.get('expansion_rights_sha256')==grant_pin and r.get('expansion_provider_entitlement_sha256')==grant['provider_entitlement_evidence_sha256'] and r.get('private_only') is True and r['request_plan'].get('personal_expansion') is True,'EXPANSION_CAPTURE_BINDING')
+        if expansion:require(rights.capture_binding(registered_expansion,asset,period,r),'EXPANSION_CAPTURE_BINDING')
         cap=datetime.fromisoformat(r['captured_at_utc']);require(cap<=(analysis_at or datetime.now(timezone.utc)),'CAPTURE_FUTURE')
         v,rows,bad=intake.validate_response(raw,r['request_plan'],cap)
         exclude={'schema','rights_receipt_sha256','account_lease_receipt_sha256','actual_network_verified','source_owner_registered'}
