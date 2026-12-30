@@ -1,0 +1,4 @@
+# 新正式事件状态表的普通私人备份兼容性专项
+锁定Python3.12.16；只运行 `python3.12 -B -m unittest tests.test_formal_state_backup_generations -v`。既有LocalStore普通publish/pull/hydrate真实代码、完整SQLite备份和字节校验路径，行情/计划为合成且非实际市场，新增外部调用0。
+同一day-runs原runs表完整保持；新增合成完整 checkpoint、未独立注册实际源的UNKNOWN observation、第二代合成完整/部分观察均随原备份同步。第一代、较新第二代Mac备份与两个新空cloud目录hydration验证实际SQLite行和SHA；模拟远端旧有效代回退，不替代Mac新marker、不覆盖本地已有有效cloud数据库。Mac-like独立文件副本 `production_current` 缺实际证据只新增该副本UNKNOWN observation，原两代已验证DB和marker字节不变。显式模拟一条脱离独立证据的哈希正确JSON旧seed用于验证边界，原样恢复后仍current_verified=False，不冒充真实事件库存或A榜资格。
+本专项只覆盖新状态表的普通LocalStore备份兼容和合成Mac临时副本，不重复旧大型日报、原备份专项、全量核心或实际部署，不是Mac真机或Google Drive真实运行。
