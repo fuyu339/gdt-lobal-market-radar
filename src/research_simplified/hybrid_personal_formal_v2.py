@@ -20,7 +20,7 @@ FOLDER='formal-v2'
 PACKET='request.json'
 REQUIRED={'source.sqlite','registry.sqlite'}
 REQUEST_NAME=re.compile(r'request(?:-[A-Za-z0-9_-]{1,72})?\.json\Z')
-NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json)\Z')
+NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json|calendar-[A-Za-z0-9_-]{1,72}\.json)\Z')
 REASON=re.compile(r'[A-Z0-9_:,]{1,160}\Z')
 UTC=timezone.utc
 

@@ -33,7 +33,8 @@ def staged_fixture(root,store):
     backup.write(p/'source.sqlite',b'SYNTHETIC_NOT_SOURCE')
     backup.write(p/'registry.sqlite',b'SYNTHETIC_NOT_AUTHORITY')
     backup.write(p/'request.json',packet)
-    m={'schema':formal.SCHEMA,'files':{n:backup.files_for(p/n,store) for n in formal.REQUIRED|{'request.json'}}}
+    backup.write(p/'calendar-fixture.json',b'SYNTHETIC_CALENDAR_NOT_AUTHORITY')
+    m={'schema':formal.SCHEMA,'files':{n:backup.files_for(p/n,store) for n in formal.REQUIRED|{'request.json','calendar-fixture.json'}}}
     store.put(formal.MANIFEST_NAME,backup.canonical(m))
     trust={'schema':transport.TRUST_SCHEMA,'requests':{'request.json':{'packet_sha256':sha256(packet).hexdigest(),'reviews':{}}}}
     store.put(formal.TRUST_NAME,backup.canonical(trust))
@@ -79,6 +80,7 @@ class FormalV2Daily(unittest.TestCase):
             staged_fixture(root,store)
             with formal.stage_store(state,store) as (status,folder):
                 self.assertEqual(status,'FORMAL_V2_INPUT_MATERIALIZED_NOT_ADMITTED')
+                self.assertEqual((folder/'calendar-fixture.json').read_bytes(),b'SYNTHETIC_CALENDAR_NOT_AUTHORITY')
                 result=formal.evaluate(folder,assets=('G18',),analysis_at=now,input_status=status)
                 self.assertEqual(result['status'],'FORMAL_V2_EVIDENCE_INCOMPLETE_UNKNOWN')
                 self.assertEqual(result['formal_net_RR'],'UNKNOWN');self.assertFalse(result['actual_verified_path_count'])
