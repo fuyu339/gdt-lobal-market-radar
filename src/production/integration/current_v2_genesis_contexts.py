@@ -248,6 +248,7 @@ def rehearse_v2_genesis_context_scope(frames,asset,*,snapshot_id,cutoff,rules_ha
     synthetic_contexts=_original_contexts(local,asset,frames,cutoff,local.event_state_sha256,synthetic=True)
     return {'status':'SYNTHETIC_FULL_GENESIS_CONTEXT_SCOPE_REHEARSED_ONLY','local_candidates':local,
             'synthetic_contexts':synthetic_contexts,
+            'synthetic_pending_methods':tuple(sorted({s.method for s in _canonical_states(req,review,local) if s.kind=='PENDING'})),
             'synthetic_canonical_slot_states':_canonical_states(req,review,local),
             'required_cutoffs':len(req['cutoffs']),'required_slots':review['required_slots'],'known_slots':review['known_slots'],
             'verified_contexts':None,'initial_active_seed_verified':False,'actual_current_inventory_complete':False,
@@ -264,6 +265,52 @@ def _original_pa_plans(response):
         plans.append({**p,'formal_path_rr_evidence':rr})
     return plans
 
+def _evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,contexts,pending_methods,*,synthetic):
+    """Shared original PA/G adapter, gate and combine, explicit source lane."""
+    from .runner import VerifiedAssetContexts
+    _need(type(contexts)is VerifiedAssetContexts,'V2_GENESIS_ORIGINAL_CONTEXT_REQUIRED')
+    for inv in (contexts.pa_inventory,contexts.g_inventory):
+        _need(inv.exhaustive_verified is (not synthetic) and inv.all_candidates_enumerated is (not synthetic)
+              and inv.point_in_time_revisions_verified is (not synthetic),'V2_GENESIS_ORIGINAL_CONTEXT_LANE_MISMATCH')
+    from .runner import PACandidate,GCandidate
+    from .pa_adapter import evaluate_pa_adapter
+    from .g_adapter import run_g_adapter,decision_plan_from_g_event
+    from src.production.decisions import assess_plan,combine_asset
+    c=_utc(cutoff);plans=[];a={**asset,'snapshot_id':snapshot_id}
+    for candidate in contexts.pa_candidates:
+        _need(type(candidate)is PACandidate,'V2_GENESIS_ORIGINAL_PA_TYPED_CONTEXT_REQUIRED')
+        r=evaluate_pa_adapter(frames,asset,snapshot_id,candidate.signal_idx,candidate.direction,candidate.context,
+              candidate.historical,as_of=c,pattern_name=candidate.pattern_name,synthetic_fixture=synthetic,
+              market_as_of=candidate.market_as_of,quote_archive=candidate.quote_archive,timed_cost=candidate.timed_cost)
+        _need(r.get('status')=='RUN','V2_GENESIS_ORIGINAL_PA_CURRENT_RECOMPUTATION_FAILED')
+        plans.extend(_original_pa_plans(r))
+    for candidate in contexts.g_candidates:
+        _need(type(candidate)is GCandidate and candidate.request.synthetic_fixture is synthetic,'V2_GENESIS_ORIGINAL_G_TYPED_CONTEXT_REQUIRED')
+        r=run_g_adapter(candidate.request)
+        _need(r.status=='COMPLETE' and r.eligible in (True,False),'V2_GENESIS_ORIGINAL_G_CURRENT_RECOMPUTATION_FAILED')
+        plans.extend(decision_plan_from_g_event(e,evidence=r.evidence) for e in r.events.values())
+    ids=[]
+    for p in plans:
+        _need(p.get('instrument_id')==asset['instrument_id'] and p.get('snapshot_id')==snapshot_id
+              and p.get('timeframe') in asset['required_execution'] and p.get('symbol')==asset['symbol']
+              and p.get('synthetic_fixture') is synthetic and _utc(p.get('analysis_cutoff'))==c,
+              'V2_GENESIS_CURRENT_FORMAL_PLAN_SCOPE_MISMATCH')
+        ids.append((p['method'],p['event_id'],p['timeframe'],p['path_id']))
+    _need(len(ids)==len(set(ids)),'V2_GENESIS_DUPLICATE_CURRENT_FORMAL_PLAN')
+    assessed=[assess_plan(a,p,allow_synthetic=synthetic) for p in plans]
+    _need(all(p.get('eligible') in (True,False) for p in assessed),'V2_GENESIS_ORIGINAL_COMPLETE_ASSESSMENT_UNKNOWN')
+    _need(all(p.get('eligible') is not True or (p.get('formal_path_rr_receipt_verified') is True
+              and (synthetic or _utc((p.get('formal_path_rr_evidence') or {}).get('actual_known_at'))==c)) for p in assessed),
+          'V2_GENESIS_ORIGINAL_QUALIFIED_PATH_RECEIPT_NOT_CURRENT')
+    method_states={}
+    for method in ('PA','G'):
+        rr=[p for p in assessed if p['method']==method]
+        method_states[method.lower()+'_status']='ELIGIBLE' if any(p['eligible']is True for p in rr) else (
+              'INSUFFICIENT' if rr or method in pending_methods else 'NO_SIGNAL')
+    result=combine_asset({**a,**method_states,'pa_analysis_completed':True,'g_analysis_completed':True},plans,allow_synthetic=synthetic)
+    _need(result.get('eligible') in (True,False),'V2_GENESIS_ORIGINAL_COMBINED_ASSESSMENT_UNKNOWN')
+    return a,method_states,plans,result
+
 def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,
                                       freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None):
     """Executable separate V2 actual asset evaluation through original rules.
@@ -278,43 +325,7 @@ def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_has
     if built.get('status')!='ACTUAL_V2_COMPLETE_GENESIS_CURRENT_CONTEXTS':return built
     full=built['verified_contexts']
     try:
-        from .runner import PACandidate,GCandidate
-        from .pa_adapter import evaluate_pa_adapter
-        from .g_adapter import run_g_adapter,decision_plan_from_g_event
-        from src.production.decisions import assess_plan,combine_asset
-        c=_utc(cutoff);plans=[];a={**asset,'snapshot_id':snapshot_id}
-        for candidate in full.contexts.pa_candidates:
-            _need(type(candidate)is PACandidate,'V2_GENESIS_ORIGINAL_PA_TYPED_CONTEXT_REQUIRED')
-            r=evaluate_pa_adapter(frames,asset,snapshot_id,candidate.signal_idx,candidate.direction,candidate.context,
-                  candidate.historical,as_of=c,pattern_name=candidate.pattern_name,synthetic_fixture=False,
-                  market_as_of=candidate.market_as_of,quote_archive=candidate.quote_archive,timed_cost=candidate.timed_cost)
-            _need(r.get('status')=='RUN','V2_GENESIS_ORIGINAL_PA_CURRENT_RECOMPUTATION_FAILED')
-            plans.extend(_original_pa_plans(r))
-        for candidate in full.contexts.g_candidates:
-            _need(type(candidate)is GCandidate and candidate.request.synthetic_fixture is False,'V2_GENESIS_ORIGINAL_G_TYPED_CONTEXT_REQUIRED')
-            r=run_g_adapter(candidate.request)
-            _need(r.status=='COMPLETE' and r.eligible in (True,False),'V2_GENESIS_ORIGINAL_G_CURRENT_RECOMPUTATION_FAILED')
-            plans.extend(decision_plan_from_g_event(e,evidence=r.evidence) for e in r.events.values())
-        ids=[]
-        for p in plans:
-            _need(p.get('instrument_id')==asset['instrument_id'] and p.get('snapshot_id')==snapshot_id
-                  and p.get('timeframe') in asset['required_execution'] and p.get('symbol')==asset['symbol']
-                  and p.get('synthetic_fixture') is False and _utc(p.get('analysis_cutoff'))==c,
-                  'V2_GENESIS_CURRENT_FORMAL_PLAN_SCOPE_MISMATCH')
-            ids.append((p['method'],p['event_id'],p['timeframe'],p['path_id']))
-        _need(len(ids)==len(set(ids)),'V2_GENESIS_DUPLICATE_CURRENT_FORMAL_PLAN')
-        assessed=[assess_plan(a,p) for p in plans]
-        _need(all(p.get('eligible') in (True,False) for p in assessed),'V2_GENESIS_ORIGINAL_COMPLETE_ASSESSMENT_UNKNOWN')
-        _need(all(p.get('eligible') is not True or (p.get('formal_path_rr_receipt_verified') is True
-                  and _utc((p.get('formal_path_rr_evidence') or {}).get('actual_known_at'))==c) for p in assessed),
-              'V2_GENESIS_ORIGINAL_QUALIFIED_PATH_RECEIPT_NOT_CURRENT')
-        method_states={}
-        for method in ('PA','G'):
-            rr=[p for p in assessed if p['method']==method]
-            method_states[method.lower()+'_status']='ELIGIBLE' if any(p['eligible']is True for p in rr) else (
-                  'INSUFFICIENT' if rr or method in full.pending_methods else 'NO_SIGNAL')
-        result=combine_asset({**a,**method_states,'pa_analysis_completed':True,'g_analysis_completed':True},plans)
-        _need(result.get('eligible') in (True,False),'V2_GENESIS_ORIGINAL_COMBINED_ASSESSMENT_UNKNOWN')
+        a,method_states,plans,result=_evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,full.contexts,full.pending_methods,synthetic=False)
         typed=V2VerifiedGenesisAssetEvaluation(full,a,method_states,tuple(plans),result)
         return {'actual_evaluation':typed,'status':'ACTUAL_V2_GENESIS_ASSET_EVALUATED','instrument_id':asset['instrument_id'],'snapshot_id':snapshot_id,
                 'method_states':method_states,'formal_plans':plans,'asset_decision':result,'v2_complete_proof_sha256':full.proof_sha256,
@@ -457,3 +468,27 @@ def assess_verified_v2_genesis_evaluation(item,canonical_base,cutoff):
             _utc((q.get('formal_path_rr_evidence')or{}).get('actual_known_at'))==c) for q in combined['plans'])
           and combined==item.asset_decision,'V2_GENESIS_CONSUMER_ORIGINAL_FROZEN_ASSESSMENT_MISMATCH')
     return combined
+
+def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None):
+    """Original end-to-end genesis requirements -> original adapters -> rank.
+
+    All market authority, actual A status and entries remain absent. The
+    separately named synthetic outputs are purely program rehearsal.
+    """
+    base=rehearse_v2_genesis_context_scope(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
+         official_inception_at=official_inception_at,market_as_of=market_as_of,synthetic_snapshots=synthetic_snapshots,
+         synthetic_gr_requests=synthetic_gr_requests)
+    if base.get('status')!='SYNTHETIC_FULL_GENESIS_CONTEXT_SCOPE_REHEARSED_ONLY':return base
+    try:
+        from src.production.decisions import rank_boards
+        a,m,plans,result=_evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,
+            base['synthetic_contexts'],base['synthetic_pending_methods'],synthetic=True)
+        _need(a.get('pool') in ('global','etf','reserve'),'V2_GENESIS_SYNTHETIC_POOL_SCOPE_REQUIRED')
+        ranking=rank_boards([result])
+        return {**base,'status':'SYNTHETIC_GENESIS_ORIGINAL_ADAPTER_COMBINE_RANK_REHEARSED_ONLY',
+                'synthetic_method_states':m,'synthetic_plans':plans,'synthetic_asset_decision':result,
+                'synthetic_ranking':ranking,'actual_evaluation':None,'actual_ranking':None,
+                'actual_current_inventory_complete':False,'formal_A_board_complete':False,'M5':'LOCKED'}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,sqlite3.Error,OSError) as ex:
+        return {**_blocked(str(ex) if type(ex)is ValueError and str(ex).isascii() and str(ex).replace('_','').isalnum() else 'V2_GENESIS_SYNTHETIC_ORIGINAL_RANK_REJECTED'),
+                'synthetic_ranking':None,'actual_ranking':None}
