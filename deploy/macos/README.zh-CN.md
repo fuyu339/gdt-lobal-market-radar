@@ -38,5 +38,5 @@ GDT_MAC_STATE="$HOME/GDT-Radar/runtime" bash deploy/macos/scan.command --backup-
 本地报告依据备份行情截止时间，不是当前08:30正式日报；未证正式净RR保持UNKNOWN，
 扩展未有本地合法授权不扫描，不调用行情API、Drive或AI。
 
-备份同日更新：当前日报完成后仍只读最新私人manifest；旧快照和日报保持，只有更新的有效云端generation才新备份。相同manifest不重复下载；无法确认远端不等于云端损坏。
+备份同日更新：当前日报完成后仍只读最新私人manifest；旧快照和日报保持，只有更新的有效云端generation才新备份。相同manifest不重复下载；更新manifest中的完全相同文件从已经校验的本地快照复制并复核SHA，仅新内容从私人云端下载；无法确认远端不等于云端损坏。
 扩展资产离线计算（可选）：实际权益审核后，仅将同一份准确已审核私人登记包一次性保存在 `$GDT_MAC_STATE/rights/GDT-production-v1-expansion-policy.json`（目录0700、文件0600）。常规备用 `scan.command --backup-report` 会在本地独立验证当前授权、已备份数据及原始SHA，权益无证/过期仍继续基准12资产并标注未运行范围。绝不从不明文件生成权益，不由Mac联网采价，不需要每日人工操作，未获合法许可不要放置此文件。现有生产保护不变。

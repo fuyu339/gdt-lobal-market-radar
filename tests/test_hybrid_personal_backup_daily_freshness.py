@@ -51,7 +51,9 @@ class DailyFreshness(unittest.TestCase):
         with patch.object(b,'datetime',wraps=datetime) as clock:
             clock.now.return_value=datetime.strptime('20261230T221000000000Z','%Y%m%dT%H%M%S%fZ').replace(tzinfo=timezone.utc)
             b.publish(self.cloud,self.store,self.db,[report])
-        self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'MAC_DAILY_BACKUP_OK')
+        with patch.object(b,'reconstruct',wraps=b.reconstruct) as read_remote:
+            self.assertEqual(b.pull(self.mac,self.store,self.db)['status'],'MAC_DAILY_BACKUP_OK')
+            self.assertEqual([call.args[2] for call in read_remote.call_args_list],[self.db])
         new=json.loads(self.marker().read_bytes());self.assertNotEqual(new['manifest'],oldmeta['manifest'])
         self.assertEqual(new['hashes'][report.name],oldmeta['hashes'][report.name])
         with closing(sqlite3.connect(self.mac/'backups'/new['directory']/self.db)) as c:self.assertEqual(c.execute('SELECT n FROM sample ORDER BY n').fetchall(),[(1,),(2,)])

@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from urllib import request, parse, error
 from zoneinfo import ZoneInfo
-import argparse, fcntl, json, os, re, sqlite3, stat, tempfile, uuid
+import argparse, fcntl, json, os, re, sqlite3, stat, tempfile, uuid, shutil
 
 from deploy.macos.private_state import sqlite_snapshot, source, digest, fsync_dir
 from . import hybrid_simple_drive_oauth as oauth
@@ -290,7 +290,15 @@ def pull(state,store,database):
             root=Path(tmp)
             for key in m['files']:
                 need(Path(key).name==key and key not in ('.','..'),'MANIFEST_FILENAME')
-                reconstruct(store,m,key,root/key)
+                # A previously verified local generation may supply an
+                # identical unchanged file. Copy, not symlink/hardlink;
+                # recheck exact new manifest size and hash before promotion.
+                if prior is not None and prior['hashes'].get(key)==hashes[key]:
+                    old=source(backup/prior['directory']/key);new_file=root/key
+                    shutil.copyfile(old,new_file);new_file.chmod(0o600)
+                    need(new_file.stat().st_size==m['files'][key]['bytes'] and digest(source(new_file))==hashes[key],'LOCAL_REUSE_HASH_MISMATCH')
+                    with new_file.open('r+b') as local:os.fsync(local.fileno())
+                else:reconstruct(store,m,key,root/key)
             need(all(integrity(root/db) for db in m['databases']),'RESTORE_DB_INTEGRITY')
             target=backup/('snapshot-'+m['created'])
             damaged_target=False
