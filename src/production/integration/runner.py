@@ -73,6 +73,7 @@ class RuntimeInventoryProof:
     slot_evaluations:tuple
     gr_lifecycle_inputs:tuple=()
     lifecycle_component_inputs:tuple=()
+    v2_catalog_clocks:object|None=None
 
 @dataclass(frozen=True)
 class VerifiedAssetContexts:
@@ -178,8 +179,16 @@ def _runtime_inventory_review(contexts,asset,frames,snapshot_id,cutoff,rules_has
     if not isinstance(proof,RuntimeInventoryProof):return {**result,"reason":"INDEPENDENT_RUNTIME_INVENTORY_PROOF_MISSING"}
     from src.production.integration.historical_inventory import enumerate_historical_requirements,bind_verified_replay,audit_gr_lifecycle_components
     try:
-        req=enumerate_historical_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
-            calendars=proof.calendars,catalogs=proof.catalogs)
+        # Explicit actual V2 historical source review is never silently
+        # replaced by the old V1 catalogue. Missing or inexact V2 clocks
+        # must block that lane, not be inferred to mean no candidates.
+        if proof.v2_catalog_clocks is not None:
+            from src.production.integration.historical_inventory_v2 import enumerate_actual_v2_requirements
+            req=enumerate_actual_v2_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,
+                rules_hash=rules_hash,catalog_clocks=proof.v2_catalog_clocks)
+        else:
+            req=enumerate_historical_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
+                calendars=proof.calendars,catalogs=proof.catalogs)
         if req.get("requirements_verified") is not True:
             return {**result,"reason":"RAW_HISTORICAL_SCOPE_RECONSTRUCTION_BLOCKED","details":req.get("reasons",[])}
         # Optional exact G-R birth/pre-confirmation components are independently
