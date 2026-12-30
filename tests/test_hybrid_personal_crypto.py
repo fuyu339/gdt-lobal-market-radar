@@ -83,3 +83,40 @@ class PersonalCrypto(unittest.TestCase):
         b.hydrate(pulled,h.store,daily.DATA,extra_databases=daily.EXTRA)
         with closing(sqlite3.connect(pulled/'data'/daily.DATA)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM crypto_first_reads WHERE raw IS NOT NULL AND rows_json IS NOT NULL').fetchone()[0],2)
+    def test_utc_private_readback_actual_core_and_long_only(self):
+        from datetime import datetime,timezone
+        from math import sin,cos
+        from src.research_simplified import hybrid_personal_core as core
+        class Many(CryptoFake):
+            def send(self,path,params,key):
+                raw,t=super().send(path,params,key)
+                if path=='/time_series':
+                    z=json.loads(raw);tf=params['interval'];fmt='%Y-%m-%d' if tf=='1day' else '%Y-%m-%d %H:%M:%S';step=timedelta(days=1) if tf=='1day' else timedelta(hours=4);lo=datetime.fromisoformat(params['start_date'])
+                    values=[]
+                    for i in range(250):
+                        close=100+.003*i+4*sin(i/5.7)+cos(i/2.3);op=close+.35*sin(i/2.1)
+                        values.append({'datetime':(lo+step*i).strftime(fmt),'open':f'{op:.6f}','high':f'{max(op,close)+.3:.6f}','low':f'{min(op,close)-.3:.6f}','close':f'{close:.6f}'})
+                    z['values']=values;raw=json.dumps(z).encode()
+                return raw,t
+        with TemporaryDirectory() as d:
+            f=Many();f.t=datetime.now(timezone.utc)-timedelta(hours=3);m=MetaFake();m.t=f.t;m.run(d,metadata_batch='catalog');f.t=m.t+timedelta(seconds=61)
+            g=grant(f);res=f.run(d,crypto_price=True,registered_expansion=g);self.assertEqual(res['status'],'PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION');self.assertEqual(res['actual_requests'],3)
+            with closing(sqlite3.connect(Path(d)/'current-product.sqlite')) as db:
+                a=crypto.load_source(db,'G15','D1',g,f.t);h=crypto.load_source(db,'G15','H4',g,f.t)
+                self.assertEqual(len(a['frame']),250);self.assertEqual(len(h['frame']),250);self.assertTrue(all(x.hour%4==0 for x in h['frame'].index))
+                self.assertEqual(crypto.admitted_assets(db,g,f.t),('G15',))
+                higher=crypto.utc_higher(a,h);self.assertEqual(higher['MN']['status'],'INSUFFICIENT_WARMUP');self.assertFalse(higher['MN']['score_authority'])
+                with self.assertRaisesRegex(ValueError,'CRYPTO_READ_NOT_REGISTERED'):crypto.load_source(db,'G15','D1',None,f.t)
+            r=core.run(Path(d),('G15',),Path(d)/'report',registered_expansion=g)
+            self.assertEqual(r['status'],'PRIVATE_PERSONAL_REPORT_WRITTEN');self.assertEqual(len(r['scopes']),2);self.assertFalse(r['errors'])
+            self.assertEqual(r['formal_net_RR'],'UNKNOWN');self.assertFalse(r['actual_latest_market_verified'])
+            for s in r['scopes']:self.assertNotIn('FAILED',s['strategy_status'].values())
+            report=json.loads((Path(d)/'report'/'paired-report.json').read_bytes())
+            self.assertGreater(r['total_candidates'],0,'nonzero actual synthetic-fixture candidates required')
+            self.assertTrue(all(x['direction']=='long' and x['source']==crypto.CLOCK for x in report['pair_rows']))
+            excluded=sum(s['crypto_long_only_disclosure']['short_excluded'] for s in r['scopes'])
+            self.assertGreater(excluded,0,'nonzero short observations must be demonstrably excluded')
+            print('CRYPTO_ACTUAL_CORE_FIXTURE',r['total_candidates'],'CANDIDATES',len(report['pair_rows']),'LONG_ONLY',excluded,'SHORTS_EXCLUDED')
+            with closing(sqlite3.connect(Path(d)/'current-product.sqlite')) as db:
+                db.execute("UPDATE crypto_first_reads SET rows_json='[]' WHERE period='D1'");db.commit()
+                with self.assertRaisesRegex(ValueError,'CRYPTO_RAW_NORMALIZED_OR_WARMUP'):crypto.load_source(db,'G15','D1',g,f.t)

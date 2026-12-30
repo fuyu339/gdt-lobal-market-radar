@@ -58,8 +58,10 @@ def _calculate_bound(frame, instrument, symbol, source, captured_at, frame_sha, 
     # H4 original provider start labels stay intact. For actual scopes only,
     # compare Sydney wall cadence validated on prior observed provider data.
     if period=='H4' and not synthetic:
-        t=t.tz_convert('Australia/Sydney').tz_localize(None)
-        if any(x.hour%4!=3 or x.minute or x.second for x in t):
+        from src.collectors.hybrid_personal_crypto import CLOCK
+        t=t.tz_convert('UTC' if source==CLOCK else 'Australia/Sydney').tz_localize(None)
+        phase=0 if source==CLOCK else 3
+        if any(x.hour%4!=phase or x.minute or x.second for x in t):
             raise ValueError('CURRENT_H4_NATIVE_WALL_PHASE')
     delta=pd.Timedelta(days=1) if period=='D1' else pd.Timedelta(hours=4)
     if len(frame)!=250 or any(b-a!=delta for a,b in zip(t,t[1:])):

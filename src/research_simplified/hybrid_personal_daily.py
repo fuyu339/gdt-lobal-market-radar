@@ -168,7 +168,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             # Private data status only, never promote a UTC source to FX.
             with closing(sqlite3.connect((data/DATA).as_uri()+'?mode=ro',uri=True)) as db:
                 present=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='crypto_first_reads'").fetchone()
-                result['crypto_first_read_pending_admission']=[{'asset':a,'period':p,'status':s,'valid_rows':len(json.loads(rows)) if rows is not None else 0} for a,p,s,rows in db.execute('SELECT asset,period,status,rows_json FROM crypto_first_reads ORDER BY asset,period') if a in CRYPTO_ASSETS] if present else []
+                result['crypto_first_read_pending_admission']=[{'asset':a,'period':p,'status':s,'valid_rows':len(json.loads(rows)) if rows is not None else 0,'admitted_for_current_scan':a in admitted} for a,p,s,rows in db.execute('SELECT asset,period,status,rows_json FROM crypto_first_reads ORDER BY asset,period') if a in CRYPTO_ASSETS] if present else []
 
         scan_assets=tuple(assets)+admitted
         result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity','deferred_pages')}

@@ -150,7 +150,7 @@ def build(scopes,*,synthetic,fixture_roster=None,now=None):
                 |{'cross_capture_identity':'UNKNOWN_NOT_LINKED','hard_blocked':bool(r['blocked_reasons'])} for r in candidates]}
 
 
-def _scope_from_owner(result,*,synthetic=False,personal_expansion=False):
+def _scope_from_owner(result,*,synthetic=False,personal_expansion=False,crypto_source=False):
     """Same-process owner output; never fabricated from aggregates."""
     from collections import Counter
     from src.collectors import hybrid_twelve_owner as owner, hybrid_twelve_current as intake
@@ -159,9 +159,13 @@ def _scope_from_owner(result,*,synthetic=False,personal_expansion=False):
     _require(result['schema']=='GDT_HYBRID_OWNER_CURRENT_SCAN_V1' and result['lane']==lane and result['actual_market'] is (not synthetic)
              and result['publication']=='BLOCKED_PRIVATE_ONLY' and result['M5']=='LOCKED','REPORT_ACTUAL_OWNER_LANE')
     asset=result['roster_asset_id'];period=result['period'];roster=_roster(False)
+    from src.collectors import hybrid_personal_crypto as crypto
+    if crypto_source:
+        _require(crypto_source is True and not synthetic and not personal_expansion and asset in crypto.ASSETS and period in ('D1','H4'),'REPORT_CRYPTO_SOURCE_SCOPE')
+        source=crypto.CLOCK
     weekly=(synthetic is True and period=='W1'); monthly=(synthetic is True and period=='MN')
     from src.collectors.hybrid_personal_expansion_rights import ASSETS as expansion_assets
-    registered=asset in intake.ASSETS or (personal_expansion is True and not synthetic and asset in expansion_assets)
+    registered=asset in intake.ASSETS or (personal_expansion is True and not synthetic and asset in expansion_assets) or (crypto_source is True and asset in crypto.ASSETS)
     _require(registered and asset in roster and (period in intake.MINIMUM or weekly or monthly),'REPORT_REGISTERED_ASSET')
     if weekly:
         ws=result.get('weekly_independent')
@@ -309,6 +313,7 @@ def _scope_from_owner(result,*,synthetic=False,personal_expansion=False):
         _require(e['physical_id'] not in physical,'REPORT_PHYSICAL_ID_DUPLICATE');physical.add(e['physical_id'])
         _require(e['display_threshold']==(60 if e['strategy'] in ('G5','G6') else 70)
                  and e['display_eligible'] is (not e['blocked_reasons'] and e['score_lower']>=e['display_threshold']),'REPORT_HANDOFF_SCORE_PARITY')
+        if crypto_source and e['direction']!='long':continue
         converted.append({**e,'reference_entry':e['actual_entry'],'protection':e['actual_stop'],
                           'structure_evidence':{k:e.get(k) for k in ('original_role','current_role_verified','pattern','formation_clock_basis','A_nominal_observation','B_nominal_observation','C_nominal_observation','D_nominal_observation','prior_role_proof_id','current_role_proof_id','projection_model')},
                           'unknown_conditions':{'historical_actual_known_at':e['historical_actual_known_at'],'actual_age':e['actual_age']},

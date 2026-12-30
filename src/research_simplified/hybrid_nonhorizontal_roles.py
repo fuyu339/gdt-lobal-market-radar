@@ -94,7 +94,9 @@ def _bind(frame,scope,synthetic):
             raise ValueError('NONHORIZONTAL_NATIVE_H4_GAP')
         if _stamp(frame.index[-1]+pd.Timedelta(hours=4))>_stamp(scope.captured_at):
             raise ValueError('NONHORIZONTAL_UNFINISHED_H4')
-        if not synthetic and any(t.hour%4!=3 or t.minute or t.second for t in frame.index.tz_convert('Australia/Sydney')):
+        from src.collectors.hybrid_personal_crypto import CLOCK
+        crypto=(scope.source_id==CLOCK)
+        if not synthetic and any(t.hour%4!=(0 if crypto else 3) or t.minute or t.second for t in frame.index.tz_convert('UTC' if crypto else 'Australia/Sydney')):
             raise ValueError('NONHORIZONTAL_NATIVE_WALL_PHASE')
     elif any(b-a!=pd.Timedelta(days=1) for a,b in zip(frame.index,frame.index[1:])):
         raise ValueError('NONHORIZONTAL_D1_GAP')

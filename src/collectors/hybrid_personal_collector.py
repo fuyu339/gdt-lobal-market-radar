@@ -236,11 +236,13 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             pending=[];key=None;windows={};daily_targets=()
             if registered_expansion is not None and price_batch is None:
                 daily_targets=rights.admitted_assets(db,q,registered_expansion)
-                if daily_targets:
+                from . import hybrid_personal_crypto as crypto
+                crypto_targets=crypto.admitted_assets(db,registered_expansion,now())
+                if daily_targets or crypto_targets:
                     key=credential_getter()
                     try:rights.match_account(grant,key)
-                    except ValueError:daily_targets=()
-                result['expansion_assets']=list(daily_targets)
+                    except ValueError:daily_targets=();crypto_targets=()
+                result['expansion_assets']=list(daily_targets)+list(crypto_targets)
                 result['expansion_unadmitted']=sorted(set(rights.ASSETS)-set(daily_targets))
                 for batch,items in EXPANSION_BATCHES.items():
                     group=tuple(a for a,_ in items if a in daily_targets)

@@ -101,7 +101,11 @@ def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
 
 def scan_scope(source,daily,*,h4=None,private_root=None):
     a=source['asset'];period=source['period']
-    if source.get('personal_expansion') is True:
+    from src.collectors import hybrid_personal_crypto as crypto
+    is_crypto=source.get('crypto_source')==crypto.CLOCK
+    source_id=crypto.CLOCK if is_crypto else intake.PROVIDER
+    if is_crypto:symbol=crypto.ASSETS[a].replace('/','')
+    elif source.get('personal_expansion') is True:
         from src.collectors.hybrid_personal_expansion_rights import ASSETS
         symbol=ASSETS[a].replace('/','')
     else:symbol=intake.ASSETS[a].replace('/','')
@@ -110,9 +114,9 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
     if all(re.fullmatch(r'[0-9]+\.[0-9]{1,12}',x)and Decimal(x)>0 for x in texts):
         q=float(Decimal(10)**(-max(len(x.split('.')[1])for x in texts)));atr=compute_indicators(f).atr20_prev.iloc[-30:]
         if all(pd.notna(v)and .05*float(v)>=q for v in atr):tick=q
-    cache=PrefixCache(f,Scope(symbol,intake.PROVIDER,period,cap,h));branches={};errors={};details=[]
+    cache=PrefixCache(f,Scope(symbol,source_id,period,cap,h));branches={};errors={};details=[]
     cache.v2_impulse_origin_receipts={}
-    for n,fn in [('PA_G12',lambda:_calculate_bound(f,symbol,symbol,intake.PROVIDER,cap,h,synthetic=False,period=period,return_private_details=True,prefix_cache=cache,tick_size=tick,tick_basis='EXPLICIT_CONDITIONAL_TICK'if tick is not None else None)),('G3456',lambda:_compute(cache,tick,synthetic=False,return_private_details=True))]:
+    for n,fn in [('PA_G12',lambda:_calculate_bound(f,symbol,symbol,source_id,cap,h,synthetic=False,period=period,return_private_details=True,prefix_cache=cache,tick_size=tick,tick_basis='EXPLICIT_CONDITIONAL_TICK'if tick is not None else None)),('G3456',lambda:_compute(cache,tick,synthetic=False,return_private_details=True))]:
         try:branches[n],e=fn();details+=e
         except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[n]=type(e).__name__
     ri,roles=inventory_handoff(cache,synthetic=False,return_private_details=True);si=compile_inventory(cache,roles,synthetic=False,v2_neutral_density=True,v2_role_conversion=True)
@@ -121,7 +125,7 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
         attach_origin_A(e,cache.v2_impulse_origin_receipts)
         e['roster_asset_id']=a;e['seven_obstacle_diagnostic']=diagnose(e,si);e['known_seven_path_reference']=seven_paths(e,si)
         e['entry_local_corridors']=entry_corridors(e,si,e['known_seven_path_reference'])
-    if period=='D1':
+    if period=='D1' and not is_crypto:
         from .hybrid_local_evidence import CurrentG12Evidence
         from .hybrid_stage_evidence import attach_private_distinct_r_structure
         try:
@@ -130,7 +134,7 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
                 if e['strategy'] in ('G1','G2'):attach_private_distinct_r_structure(e,source_record=source,evidence=evi)
         except (ValueError,TypeError,KeyError,ArithmeticError):pass
     ctx={};hr=None
-    if daily is not None:
+    if daily is not None and not is_crypto:
         # Preserve completed-bar cutoff and distinguish conditional context.
         try:
             k,crows=evaluate_daily_candidates(daily,asset=a,instrument=symbol,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,execution_period=period)
@@ -143,9 +147,10 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
             for e in details:e['higher_obstacle_diagnostic']=hrows[e['candidate_id']]
             ctx['higher_counts']=hs['counts']
         except (ValueError,TypeError,KeyError,ArithmeticError):ctx['higher_counts']='UNKNOWN'
-    if period=='D1':
+    if is_crypto:ctx['crypto_utc_higher_context']=crypto.utc_higher(daily,source)
+    if period=='D1' and not is_crypto:
         ctx['h4_aux_obstacle_counts']=attach_h4_auxiliary(source,h4,details,analysis_at=datetime.now(timezone.utc))
-    if private_root is not None:
+    if private_root is not None and not is_crypto:
         from .hybrid_private_broker_context import load,apply
         bc=load(private_root)
         ctx['owner_broker_context_statuses']=dict(Counter(apply(e,bc)['status'] for e in details))
@@ -153,8 +158,15 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
     hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
     if hr is not None:hand['known_higher_path_inventory_receipt']=hr
     result={'schema':'GDT_HYBRID_OWNER_CURRENT_SCAN_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','actual_market':True,'roster_asset_id':a,'period':period,'current_market_label':f.index[-1].isoformat(),'actual_capture_at':cap,'branches':branches,'branch_errors':errors,'candidate_details':hand,'role_inventory':ri,'cutoff_diagnostic':source.get('cutoff_diagnostic') or {'status':'AS_OF_LAST_OBSERVED_NOT_LATEST','latest_market_verified':False}}
-    scope=report._scope_from_owner(result,synthetic=False,personal_expansion=source.get('personal_expansion') is True)
+    scope=report._scope_from_owner(result,synthetic=False,personal_expansion=source.get('personal_expansion') is True,**({'crypto_source':True} if is_crypto else {}))
+    if is_crypto:
+        ctx['crypto_long_only_disclosure']={'original_phase_observations':len(details),'long_retained':len(scope['candidates']),'short_excluded':sum(e['direction']=='short' for e in details)}
+        details=scope['candidates']
     scope['scope_reason']='私人已观察行情；名义尾格：'+str(result['cutoff_diagnostic'].get('nominal_status','UNKNOWN'))+'；不证明实际市场最新或历史可知时间；正式净RR未知'
+    if is_crypto:
+        higher=ctx['crypto_utc_higher_context']
+        counts='；'.join(p+':'+str(higher.get(p,{}).get('trailing_complete_groups','UNKNOWN'))+'/'+str(higher.get(p,{}).get('required_warmup','UNKNOWN')) for p in ('W1','MN'))
+        scope['scope_reason']+='；Binance现货UTC独立源，当前仅已验证快照，空头不入机会榜；'+counts+'（完整UTC组/预热门槛，仅未评分背景）；正式成本与源最新状态未证。'
     summary={'asset':a,'period':period,'rows':len(source['frame']),'execution_rows':len(f),'strategy_status':scope['strategy_status'],'strategy_counts':dict(Counter(e['strategy']for e in details)),'candidate_count':len(details),'receipt_sha256s':source['receipt_sha256s'],'raw_normalized_parity':True,'source_frame_sha256':h,'known_local_reference_paths':sum(sum(p.get('gross_scenario_RR') is not None for p in e['known_seven_path_reference']['paths']) for e in details),'formal_net_RR':'UNKNOWN','cutoff_diagnostic':result['cutoff_diagnostic'],**ctx}
     return scope,summary
 
@@ -187,10 +199,11 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
         c.execute('PRAGMA trusted_schema=OFF');c.execute('PRAGMA query_only=ON');c.execute('BEGIN')
         require(c.execute('PRAGMA quick_check').fetchone()==('ok',),'DB_INTEGRITY')
         require(dict(c.execute('SELECT k,v FROM identity'))=={'schema':'GDT_HYBRID_PRIVATE_CUSTODY_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},'DB_IDENTITY')
+        from src.collectors import hybrid_personal_crypto as crypto
         for a in assets:
             ps={}
             for p in ('D1','H4'):
-                try:ps[p]=load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at,registered_expansion=registered_expansion)
+                try:ps[p]=crypto.load_source(c,a,p,registered_expansion,analysis_at) if a in crypto.ASSETS else load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at,registered_expansion=registered_expansion)
                 except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
             for p,v in ps.items():
                 try:

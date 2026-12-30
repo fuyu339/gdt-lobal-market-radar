@@ -65,3 +65,49 @@ def capture_crypto(request,gate,q,db,result,getkey,registered,now,observe_usage)
         raw,t=request('/time_series',p['params'],key);rows,h=validate(raw,p,t,grant['scopes'][a]);db.execute("UPDATE crypto_first_reads SET status='PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION',raw=?,rows_json=?,raw_sha256=?,captured_at=? WHERE asset=? AND period=?",(raw,json.dumps(rows),h,t.isoformat(),a,tf));db.commit()
         result['pages'].append({'asset':a,'period':tf,'valid_rows':len(rows),'status':'PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION'})
     result['status']='PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION';return result
+
+def load_source(db,a,p,registered,analysis_at):
+    """Independent read-only UTC admission of actual retained first pages.
+    Both complete windows required; source is not the composite FX provider.
+    """
+    import pandas as pd
+    from .hybrid_personal_expansion_rights import utc,HEX
+    from src.research_simplified.hybrid_current_kernel import _frame_digest
+    if registered is None or a not in ASSETS or p not in ('D1','H4'):raise ValueError('CRYPTO_READ_NOT_REGISTERED')
+    grant,pin=registered
+    if grant['scopes'].get(a)!=scope_spec(a) or not HEX.fullmatch(pin) or not utc(grant['valid_from_utc'])<=analysis_at<utc(grant['valid_until_utc']):raise ValueError('CRYPTO_READ_NOT_REGISTERED')
+    item=db.execute('SELECT status,plan_json,raw,rows_json,raw_sha256,grant_sha256,captured_at FROM crypto_first_reads WHERE asset=? AND period=?',(a,p)).fetchone()
+    if not item or item[0]!='PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION':raise ValueError('CRYPTO_CAPTURE_MISSING')
+    status,plan_json,raw,rows_json,h,stored_pin,cap=item;plan_obj=json.loads(plan_json);captured=utc(cap)
+    if stored_pin!=pin or plan_obj.get('asset')!=a or plan_obj.get('period')!=p or not utc(grant['valid_from_utc'])<=captured<utc(grant['valid_until_utc']) or captured>analysis_at:raise ValueError('CRYPTO_CAPTURE_BINDING')
+    rows,raw_sha=validate(raw,plan_obj,captured,grant['scopes'][a])
+    if raw_sha!=h or [list(r) for r in rows]!=json.loads(rows_json) or len(rows)!=250:raise ValueError('CRYPTO_RAW_NORMALIZED_OR_WARMUP')
+    idx=pd.DatetimeIndex([pd.Timestamp(r[0],tz='UTC') for r in rows]);frame=pd.DataFrame([tuple(map(float,r[1:]))+(True,) for r in rows],index=idx,columns=['open','high','low','close','is_closed'])
+    wanted=plan(a,p,analysis_at,grant['scopes'][a])['params']['end_date']
+    current=rows[-1][0]==wanted
+    return {'asset':a,'period':p,'frame':frame,'frame_sha256':_frame_digest(frame)[1],'captured_at':captured.isoformat(),'scope_start':rows[0][0],'scope_upper':rows[-1][0],'invalid_labels':[],'receipt_sha256s':[h],'price_texts':[x for r in rows for x in r[1:]],'personal_expansion':False,'crypto_source':CLOCK,'cutoff_diagnostic':{'status':'CRYPTO_UTC_CAPTURED_SNAPSHOT','nominal_status':'CRYPTO_UTC_NOMINAL_TAIL_BOUND' if current else 'CRYPTO_UTC_SNAPSHOT_STALE_OR_INCOMPLETE','source_nominal_latest_verified':current,'source_requestable_cutoff_verified':current,'latest_market_verified':False}}
+
+def admitted_assets(db,registered,now):
+    if registered is None:return ()
+    out=[]
+    for a in ASSETS:
+        try:
+            for p in ('D1','H4'):load_source(db,a,p,registered,now)
+            out.append(a)
+        except (ValueError,TypeError,KeyError,__import__('sqlite3').Error):continue
+    return tuple(out)
+
+def utc_higher(daily,execution):
+    from src.research_simplified.hybrid_higher_context import _groups,_suffix,_aggregate,WINDOWS,FORMAL_MINIMUM
+    from src.research_simplified.hybrid_current_kernel import _frame_digest
+    # Neutral Gregorian completed UTC groups, never FX calendar or score authority.
+    if daily is None or daily.get('crypto_source')!=CLOCK:return {'status':'UTC_DAILY_UNAVAILABLE'}
+    f=daily['frame'];last=execution['frame'].index[-1];end=last+timedelta(days=1 if execution['period']=='D1' else 0,hours=4 if execution['period']=='H4' else 0)
+    upper=min(f.index[-1].date(),(end-timedelta(days=1)).date());f=f.loc[f.index.date<=upper]
+    if not len(f):return {'status':'UTC_DAILY_UNAVAILABLE'}
+    out={}
+    for p in ('W1','MN'):
+        suffix=_suffix(_groups(p,f.index[0].date(),upper,set(f.index.date),set()),WINDOWS[p]);g=_aggregate(f,suffix)
+        out[p]={'source_kind':'DERIVED_BINANCE_COMPLETE_UTC_DAILY_GROUPS','trailing_complete_groups':len(g),'required_warmup':FORMAL_MINIMUM[p],'status':'UTC_GROUPS_AVAILABLE_CONTEXT_UNSCORED' if len(g)>=FORMAL_MINIMUM[p] else 'INSUFFICIENT_WARMUP','formal':None,'score_authority':False}
+        if len(g):out[p]['frame_sha256']=_frame_digest(g)[1]
+    return out
