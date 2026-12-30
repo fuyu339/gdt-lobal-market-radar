@@ -95,6 +95,9 @@ def main(argv=None):
         # Report only already recomputed status and counts, never candidate
         # prices or unrelated private evidence in the terminal receipt.
         boards=r.get('formal_gap_summary',{}).get('A_B_board_status',{})
+        fs=r.get('formal_gap_summary',{}).get('formal_source_current_freshness',{})
+        result['independent_formal_source_freshness']={k:fs.get(k) for k in
+            ('status','requested_asset_count','verified_latest_asset_count','actual_latest_market_verified')}
         result['formal_A_board_status']={k:{'status':v.get('A_formal',{}).get('status'),
             'displayed_assets':v.get('A_formal',{}).get('displayed_assets')}for k,v in boards.items()if k in ('global','etf')}
         backup.write(runroot/'offline-receipt.json',backup.canonical(result));print(json.dumps(result,sort_keys=True));return 0
