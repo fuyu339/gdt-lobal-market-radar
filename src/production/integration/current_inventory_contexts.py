@@ -411,7 +411,7 @@ def build_verified_current_contexts(group,requirements,*,asset,frames,analysis_a
             raise ValueError('FORMAL_A_CURRENT_EXACT_SLOT_LIFECYCLE_COVERAGE_UNVERIFIED')
     raise ValueError(seed_reason)
 
-def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots):
+def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots,synthetic_gr_requests=None):
     """Deterministic source-independent synthetic local scope exercise.
 
     No hand-entered slot outcomes: re-enumerate actual frozen pattern/role
@@ -427,7 +427,10 @@ def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synth
     if req.get('synthetic_requirements_rehearsed')is not True:
         return {'status':'NOT_RUN','actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
                 'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED','reasons':req.get('reasons',[])}
-    rows=[]
+    rows=[];synthetic_gr_requests={} if synthetic_gr_requests is None else synthetic_gr_requests
+    if not isinstance(synthetic_gr_requests,Mapping) or set(synthetic_gr_requests)-{s.slot_id for s in req['slots'] if s.rule in ('G1','G2')}:
+        return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
+                'reason':'SYNTHETIC_GR_EXTRA_OR_WRONG_SLOT_INPUT'}
     for s in req['slots']:
         try:
             f=frames[s.timeframe];i=s.signal_idx
@@ -449,7 +452,39 @@ def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synth
                 if r.get('status')=='NO_BIRTH_TECHNICALLY_VERIFIED':rows.append(_row(s,'NO_BIRTH','ORIGINAL_GR_NO_BIRTH_VERIFIED',last_bar=s.cutoff))
                 elif r.get('status')=='TECHNICAL_BIRTH_DERIVED' and i==len(f)-1:
                     rows.append(_row(s,'PENDING','ORIGINAL_GR_WAIT_CONFIRM_AT_LATEST_CLOSE',event_id=r['event']['event_id'],last_bar=s.cutoff))
-                else:rows.append(_unknown(s,'SYNTHETIC_GR_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED'))
+                elif r.get('status')=='TECHNICAL_BIRTH_DERIVED':
+                    from .historical_lifecycle_v2 import rehearse_gr_clean_confirmed_window
+                    from .g_adapter import GAdapterInput,run_g_adapter
+                    from .current_event_candidate_v2 import _g_current_plan,_gr_binding
+                    from .runner import GCandidate
+                    conf=None;ci=None
+                    for j in range(i+1,min(i+3,len(f)-1)+1):
+                        conf=rehearse_g_reversal(s,f.iloc[:j+1],frozen,obs,symbol=asset['symbol'],tick_size=asset['tick_size'],confirmation_wait=True)
+                        state=(conf.get('event') or {}).get('status')
+                        if state!='WAIT_CONFIRM':ci=j;break
+                    state=(conf.get('event') or {}).get('status') if conf else None
+                    if state in TERMINAL:
+                        rows.append(_row(s,'TERMINAL','ORIGINAL_GR_PRECONFIRM_TERMINAL',event_id=conf['event']['event_id'],last_bar=conf['event']['last_bar_time']));continue
+                    if state=='WAIT_CONFIRM' and _utc(conf['event']['last_bar_time'])==_utc(f.index[-1]):
+                        rows.append(_row(s,'PENDING','ORIGINAL_GR_WAIT_CONFIRM_AT_LATEST_CLOSE',event_id=conf['event']['event_id'],last_bar=f.index[-1]));continue
+                    requests=synthetic_gr_requests.get(s.slot_id,())
+                    _need(state=='CONFIRMED' and ci is not None and type(requests)is tuple and requests
+                          and len(requests)==min(len(f)-1,ci+6)-ci,'SYNTHETIC_GR_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED')
+                    for n,q in enumerate(requests,1):
+                        _need(type(q)is GAdapterInput and q.synthetic_fixture is True and q.zone.zone==frozen
+                              and q.obstacles.obstacles==obs and q.frame.bars.equals(f.iloc[:ci+n+1]),
+                              'SYNTHETIC_GR_TYPED_CURRENT_PREFIX_OR_ORIGIN_MISMATCH')
+                    h=rehearse_gr_clean_confirmed_window(s,conf['event'],ci,requests)
+                    _need(h.get('status')=='CONFIRMED_CLEAN_WINDOW_REHEARSED','SYNTHETIC_GR_ORIGINAL_QUOTE_LIFECYCLE_UNVERIFIED')
+                    ev=h['event']
+                    if ev['status'] in TERMINAL:
+                        rows.append(_row(s,'TERMINAL','ORIGINAL_GR_VERIFIED_SIXTH_CLOSE',event_id=ev['event_id'],last_bar=ev['last_bar_time']));continue
+                    q=requests[-1];_need(q.frame.bars.equals(f) and _utc(q.cutoff)==_utc(cutoff),'SYNTHETIC_GR_CURRENT_DECISION_MISMATCH')
+                    g,decision=_g_current_plan(s,run_g_adapter(q),asset,len(f)-1,synthetic=True)
+                    _gr_binding(s,ev,g,f.index[-1],len(f)-1)
+                    rows.append(_row(s,'CURRENT','SYNTHETIC_ORIGINAL_TYPED_CURRENT_EVENT_MAPPED',event_id=ev['event_id'],
+                        candidate=GCandidate(ev['event_id'],q),last_bar=f.index[-1]))
+                else:rows.append(_unknown(s,'SYNTHETIC_GR_ORIGINAL_SIGNAL_UNVERIFIED'))
             else:
                 g=replay_g(f.iloc[:i+1],frozen,obs,instrument=asset['symbol'],timeframe=s.timeframe,tick_size=asset['tick_size'],
                     obstacles_complete=True,history_complete=True)[s.rule]
