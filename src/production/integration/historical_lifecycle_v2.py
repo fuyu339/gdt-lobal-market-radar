@@ -237,3 +237,159 @@ def rehearse_gr_replay_mapping(slot,bars,zone,obstacles,*,symbol,tick_size,step,
             first_transition=next_step is not None,confirmation_wait=bool(transition_steps)) if next_step is not None or transition_steps else None
         return _match_original_replay(slot,birth,step,later,transition_steps if transition_steps else next_step)
     except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError) as ex:return _blocked(str(ex),True)
+
+def _clean_typed_confirmed_step(current,slot,request,confirmation_idx,n,*,synthetic):
+    """Actual adapter is executed in process on the same closed prefix.
+
+    Deliberately supports only clean surviving technical paths, or the
+    original sixth-close expiry. Any boundary/sequence conflict is UNKNOWN.
+    """
+    from src.production.integration.g_adapter import run_g_adapter,GAdapterInput,decision_plan_from_g_event
+    from src.production.integration.automatic_strategy import _quote_prefix,_bar_known_at,_pa_live_quote_suffix
+    from src.production.integration.formal_rr_join import verify_join_for_plan
+    from src.production.lifecycle.live_quote_path import review_live_quote_path
+    _need(type(request)is GAdapterInput and request.synthetic_fixture is synthetic and request.path==slot.rule
+          and request.frame.instrument_id==slot.instrument_id and request.frame.snapshot_id==slot.snapshot_id
+          and request.frame.timeframe==slot.timeframe,'G_REVERSE_CONFIRMED_TYPED_REQUEST_SCOPE_MISMATCH')
+    bars=request.frame.bars;j=confirmation_idx+n;q=request.quote
+    _need(n in range(1,7) and len(bars)==j+1 and q is not None and q.quote_archive is not None
+          and q.timed_cost is not None,'G_REVERSE_CONFIRMED_EXACT_CLOSED_BAR_OR_TYPED_QUOTE_MISSING')
+    _need(current['status']==('CONFIRMED' if n==1 else 'ELIGIBLE') and current['confirmed_age']==n-1
+          and _iso(current['last_bar_time'])==_iso(bars.index[j-1]),'G_REVERSE_CONFIRMED_PRIOR_LIFECYCLE_MISMATCH')
+    frozen=current['frozen'];r=run_g_adapter(request)
+    typed=r.evidence.get('typed_execution_archive') or {}
+    _need(r.status=='COMPLETE' and typed.get('quote_prefix_sha256') and typed.get('typed_full_quote_path_sha256')
+          and (synthetic or typed.get('quote_source_reference_sha256') and typed.get('cost_source_reference_sha256')),
+          'G_REVERSE_CONFIRMED_ORIGINAL_TYPED_ADAPTER_UNVERIFIED')
+    g=r.events.get(slot.rule)
+    _need(type(g)is GEvent and g.event_id==frozen['runtime_event_id'] and g.signal_idx==slot.signal_idx
+          and g.confirmation_idx==confirmation_idx and g.stop==frozen['stop'] and g.target==frozen['target']
+          and g.zone_version==frozen['zone_version'] and g.target_obstacle==frozen['target_obstacle']
+          and 'PATH_UNKNOWN' not in g.flags,'G_REVERSE_CONFIRMED_ORIGINAL_EVENT_OR_PLAN_CHANGED')
+    # First quote must belong to the first completed post-confirmation
+    # observation, never the confirmation or a future open bucket.
+    confirm=pd.Timestamp(bars.index[confirmation_idx]);first_end=pd.Timestamp(bars.index[confirmation_idx+1])
+    ref=pd.Timestamp(q.reference_at);cur=pd.Timestamp(q.current_at);cut=pd.Timestamp(request.cutoff)
+    _need(q.quote.reference_idx==confirmation_idx+1 and confirm<ref<=first_end and cur<=cut,
+          'G_REVERSE_CONFIRMED_REFERENCE_NOT_IN_FIRST_CLOSED_OBSERVATION')
+    # The original actual adapter independently verified source authority,
+    # clocks, complete quote/tariff and exact first quote. Rebuild its full
+    # chronologically ordered tape and independently reject boundaries even
+    # on sixth-bar expiry (the formal adapter no longer awards RR there).
+    archive=q.quote_archive
+    df=_quote_prefix(archive,{'instrument_id':slot.instrument_id},slot.timeframe,cut,synthetic)
+    known=_bar_known_at(bars,confirmation_idx,explicit_clock=not synthetic,decision_clock=None if synthetic else q.confirmation_clock)
+    tape=_pa_live_quote_suffix(df,archive,known,known,cut)
+    _need(tape is not None and tape.evidence_sha256==typed['typed_full_quote_path_sha256'],
+           'G_REVERSE_CONFIRMED_FULL_QUOTE_HISTORY_MISMATCH')
+    conflict=review_live_quote_path(tape,direction=slot.direction,stop=g.stop,target=g.target,
+        source=archive.source,ref_source=archive.source,ref_at=q.reference_at,ref_price=q.quote.reference_price,
+        current_at=q.current_at,current_bid=q.current_bid,current_ask=q.current_ask,last_completed=known,
+        known_not_before=known,cutoff=cut)
+    _need(conflict is None,'G_REVERSE_CONFIRMED_QUOTE_BOUNDARY_OR_ORDER_UNRESOLVED')
+    # This is the clean subset only. No assumption about simultaneous OHLC
+    # entry/target/stop or a stale/current quote after an earlier boundary.
+    if n<6:
+        plan=decision_plan_from_g_event(g,evidence=r.evidence)
+        join=verify_join_for_plan(plan,allow_synthetic=synthetic)
+        _need(g.status=='ELIGIBLE' and join.get('receipt_verified') is True and join.get('gate')is True,
+              'G_REVERSE_CONFIRMED_ORIGINAL_CURRENT_PATH_NOT_VERIFIED')
+        expected='ELIGIBLE'
+    else:
+        _need(g.status=='EXPIRED' and any(x.get('reason')=='POST_CONFIRM_SIX_BAR_TRACKING_EXPIRED'
+               and x.get('idx')==j and x.get('history_freshness')==1 for x in g.transitions),
+              'G_REVERSE_CONFIRMED_ORIGINAL_SIXTH_CLOSED_EXPIRY_UNVERIFIED')
+        expected='EXPIRED'
+    bar={k:float(bars.iloc[j][k]) for k in ('open','high','low','close')}
+    bar.update(bar_end=_iso(bars.index[j]),is_closed=True)
+    if n==1:
+        # Technical entry path verified by the original actual first quote,
+        # not an order. The frozen plan entry remains None (no retroactive edit).
+        bar.update(entry_touch=True,verified_entry_path=True,quote_verified=True)
+    advanced=advance_event(current,[bar])
+    _need(advanced['status']==expected and advanced['confirmed_age']==n and advanced['actual_fill'] is None,
+          'G_REVERSE_CONFIRMED_ORIGINAL_LIFECYCLE_DISAGREES')
+    return {'event':advanced,'original_g_status':g.status,'closed_bar_at':bar['bar_end'],
+            'decision_at':_iso(request.cutoff),'quote_reference_at':_iso(q.reference_at),
+            'quote_tape_sha256':tape.evidence_sha256,'technical_only':True,
+            'formal_trade_eligible':None,'actual_fill':None,'actual_source_verified':not synthetic}
+
+def _require_continuation_payload(previous,request,synthetic):
+    """No later observed quote/bar revision may rewrite earlier tracking."""
+    from .g_adapter import prefix_digest
+    from .automatic_strategy import _quote_prefix
+    old=previous.frame.bars;new=request.frame.bars
+    _need(len(new)==len(old)+1 and prefix_digest(old,len(old)-1)==prefix_digest(new,len(old)-1),
+          'G_REVERSE_CONFIRMED_HISTORICAL_BAR_PREFIX_CHANGED')
+    qa,qb=previous.quote,request.quote
+    _need(qa.quote.quote_source==qb.quote.quote_source and _iso(qa.reference_at)==_iso(qb.reference_at)
+          and qa.quote.reference_price==qb.quote.reference_price and qa.quote.reference_idx==qb.quote.reference_idx,
+          'G_REVERSE_CONFIRMED_ORIGINAL_REFERENCE_CHANGED')
+    asset={'instrument_id':request.frame.instrument_id}
+    oldq=_quote_prefix(qa.quote_archive,asset,request.frame.timeframe,pd.Timestamp(previous.cutoff),synthetic)
+    newq=_quote_prefix(qb.quote_archive,asset,request.frame.timeframe,pd.Timestamp(request.cutoff),synthetic)
+    _need(oldq.equals(newq.loc[newq.index<=pd.Timestamp(previous.cutoff)]),
+          'G_REVERSE_CONFIRMED_HISTORICAL_QUOTE_PREFIX_CHANGED')
+
+def _clock_identity(c):
+    return (c.universe.proof_digest,c.independently_registered_review_sha256,c.source_snapshot_id,
+            str(c.db_path),c.registry_scope,_iso(c.decision_at))
+
+def verify_actual_gr_clean_confirmed_window(slot,frames,prior_clock,signal_clock,*,confirmation_clocks,prepared_requests):
+    """Replay contiguous clean confirmed closed bars using actual V2 typed requests.
+
+    Each PreparedRequest is only a source of typed inputs; source and adapter
+    verification are rerun in-process. No formal board or full inventory claim.
+    """
+    from .formal_v2_transport import PreparedRequest
+    from .formal_v2_clock import V2SnapshotClockEvidence
+    from .formal_v2_kernels import _actual_current_source
+    try:
+        _need(type(confirmation_clocks)is tuple and 1<=len(confirmation_clocks)<=3
+              and type(prepared_requests)is tuple and 1<=len(prepared_requests)<=6,
+              'G_REVERSE_CONFIRMED_CLOCK_OR_REQUEST_SCOPE')
+        confirmed=derive_actual_g_reversal(slot,frames,prior_clock,signal_clock,transition_clocks=confirmation_clocks)
+        _need(confirmed.get('actual_source_verified')is True and confirmed.get('event',{}).get('status')=='CONFIRMED'
+              and confirmed.get('unprocessed_closed_bars')==0,'G_REVERSE_CONFIRMED_INITIAL_TECHNICAL_STATE_UNVERIFIED')
+        ci=slot.signal_idx+len(confirmation_clocks);current=confirmed['event'];receipts=[];previous=None
+        for n,prep in enumerate(prepared_requests,1):
+            _need(type(prep)is PreparedRequest and prep.synthetic is False and prep.strategy=='G'
+                  and prep.universe==signal_clock.universe,'G_REVERSE_CONFIRMED_ACTUAL_PREPARED_INPUT_REQUIRED')
+            req=prep.request
+            _need(req is not None and type(req.zone.clock)is V2SnapshotClockEvidence and type(req.obstacles.clock)is V2SnapshotClockEvidence
+                  and type(req.quote.confirmation_clock)is V2SnapshotClockEvidence
+                  and _clock_identity(req.zone.clock)==_clock_identity(prior_clock)
+                  and _clock_identity(req.obstacles.clock)==_clock_identity(signal_clock)
+                  and _clock_identity(req.quote.confirmation_clock)==_clock_identity(confirmation_clocks[-1]),
+                  'G_REVERSE_CONFIRMED_ORIGINAL_ACTUAL_CLOCK_BINDING_MISMATCH')
+            _need(req.frame.bars.equals(prep.frames[slot.timeframe]) and isinstance(req.approved_structure_frames,dict)
+                  and all(k in req.approved_structure_frames and f.equals(req.approved_structure_frames[k])
+                          for k,f in prep.frames.items() if k!=slot.timeframe),
+                  'G_REVERSE_CONFIRMED_EXACT_STRUCTURE_FRAME_MISMATCH')
+            _need(_iso(req.market_as_of)==_iso(req.frame.bars.index[-1]),'G_REVERSE_CONFIRMED_MARKET_CUTOFF_MISMATCH')
+            if n<len(prepared_requests):
+                next_bars=prepared_requests[n].frames[slot.timeframe]
+                _need(pd.Timestamp(req.cutoff)<=pd.Timestamp(next_bars.iloc[ci+n+1]['bar_start']),
+                      'G_REVERSE_CONFIRMED_DECISION_AFTER_NEXT_OBSERVATION')
+            _actual_current_source(prep.universe.root,prep.frames,prep.db_path,prep.current_source_snapshot_id,
+                    req.market_as_of,req.cutoff,prep.native_calendar)
+            if previous is not None:_require_continuation_payload(previous,req,False)
+            receipt=_clean_typed_confirmed_step(current,slot,req,ci,n,synthetic=False)
+            current=receipt['event'];receipts.append(receipt);previous=req
+        return {**_blocked('G_REVERSE_CONFIRMED_CLEAN_TECHNICAL_COMPONENT_ONLY',False),
+                'status':'CONFIRMED_CLEAN_WINDOW_COMPONENT_VERIFIED','actual_source_verified':True,
+                'event':current,'closed_bar_receipts':receipts}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,sqlite3.Error,OSError) as ex:return _blocked(str(ex),False)
+
+def rehearse_gr_clean_confirmed_window(slot,confirmed_event,confirmation_idx,requests):
+    """Original synthetic typed adapter and advance_event, without actual authority."""
+    try:
+        _need(type(requests)is tuple and 1<=len(requests)<=6,'G_REVERSE_CONFIRMED_CLOCK_OR_REQUEST_SCOPE')
+        current=confirmed_event;receipts=[];previous=None
+        for n,req in enumerate(requests,1):
+            if previous is not None:_require_continuation_payload(previous,req,True)
+            rec=_clean_typed_confirmed_step(current,slot,req,confirmation_idx,n,synthetic=True)
+            current=rec['event'];receipts.append(rec);previous=req
+        return {**_blocked('G_REVERSE_CONFIRMED_CLEAN_TECHNICAL_COMPONENT_ONLY',True),
+                'status':'CONFIRMED_CLEAN_WINDOW_REHEARSED','event':current,'closed_bar_receipts':receipts}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,sqlite3.Error,OSError) as ex:return _blocked(str(ex),True)
