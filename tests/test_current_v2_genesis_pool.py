@@ -81,3 +81,13 @@ class TestCurrentV2GenesisPool(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ACTUAL_CURRENT_SCOPE_MISMATCH'):
             assess_verified_v2_genesis_evaluation(replace(e,proof=replace(p,source_lane='ACTUAL_REVIEW_ONLY')),a,c+timedelta(days=1))
         print('CURRENT_CONSUMER_NO_DETACHED_SYNTHETIC_OR_STALE_ACTUAL_CLAIM')
+
+    def test_genesis_slot_source_requires_fixed_typed_group_not_callback(self):
+        from src.production.integration.current_v2_genesis_contexts import _select_genesis_slot_inputs,V2GenesisSlotInputSource
+        # The source is not a callable, detached coverage result or a dict.
+        # Rejected before the optional production-only packet selector runs.
+        kw=dict(snapshot_id='fixture',cutoff=None,rules_hash=H,genesis_request=None,freshness_evidence=None,catalog_clocks={})
+        for bad in (lambda:(),{'requirements_verified':True},V2GenesisSlotInputSource({}, {}, '.', {}, None)):
+            with self.assertRaisesRegex(ValueError,'TYPED_GROUP_REQUIRED'):
+                _select_genesis_slot_inputs(bad,{}, {},{},**kw)
+        print('GENESIS_SLOT_SOURCE_FIXED_TYPED_GROUP_ONLY_NO_CALLBACK_OR_DETACHED_RESULT')

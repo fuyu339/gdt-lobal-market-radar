@@ -77,6 +77,15 @@ class V2VerifiedGenesisAssetEvaluation:
     asset_decision:dict
 
 @dataclass(frozen=True)
+class V2GenesisSlotInputSource:
+    """Optional raw typed packet selection, never detached slot outcomes."""
+    group:object
+    named_requests:object
+    root:object
+    pa_index:object
+    freshness_evidence:object
+
+@dataclass(frozen=True)
 class V2GenesisAssetInputs:
     """Raw typed evidence for independent evaluation, not a result envelope."""
     frames:object
@@ -87,6 +96,7 @@ class V2GenesisAssetInputs:
     freshness_evidence:object
     catalog_clocks:object
     slot_inputs:tuple=()
+    slot_input_source:V2GenesisSlotInputSource|None=None
 
 def _canonical_states(req,review,local):
     by={s.slot_id:s for s in req['slots']}
@@ -136,8 +146,33 @@ def _original_contexts(local,asset,frames,cutoff,proof,*,synthetic):
     return VerifiedAssetContexts(inventory('PA',local.pa_candidates),inventory('G',local.g_candidates),
                                 local.pa_candidates,local.g_candidates)
 
+def _select_genesis_slot_inputs(source,req,frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,freshness_evidence,catalog_clocks):
+    """Select exact typed packets only after independent complete enumeration."""
+    from .current_inventory_producer import _Group
+    from .formal_v2_transport import PreparedRequest,private_dir
+    from pathlib import Path
+    from collections.abc import Mapping
+    _need(type(source)is V2GenesisSlotInputSource and type(source.group)is _Group,
+          'V2_GENESIS_SLOT_INPUT_SOURCE_TYPED_GROUP_REQUIRED')
+    g=source.group
+    _need(g.asset==asset and g.snapshot_id==snapshot_id and g.rules_hash==rules_hash
+          and _utc(g.decision_at)==_utc(cutoff) and _utc(g.market_as_of)==_utc(genesis_request.market_as_of)
+          and g.source_snapshot_id==genesis_request.snapshot_id
+          and str(g.primary.db_path)==str(genesis_request.db_path)
+          and set(g.frames)==set(frames) and all(frames[k].equals(g.frames[k]) for k in frames)
+          and type(source.freshness_evidence)is CurrentFreshnessEvidence and source.freshness_evidence==freshness_evidence,
+          'V2_GENESIS_SLOT_INPUT_SOURCE_EXACT_CURRENT_SCOPE_MISMATCH')
+    _need(isinstance(source.named_requests,Mapping) and all(type(v)is PreparedRequest and v.synthetic is False and
+          v.universe.root.lane=='ACTUAL_REVIEW_ONLY' and v.asset==asset and v.universe.root.snapshot_id==snapshot_id
+          and v.universe.root.rules_hash==rules_hash and isinstance(v.current_source_snapshot_id,str) and bool(v.current_source_snapshot_id)
+          and str(v.db_path)==str(genesis_request.db_path) for v in source.named_requests.values())
+          and isinstance(source.pa_index,Mapping),'V2_GENESIS_SLOT_INPUT_SOURCE_ACTUAL_PACKETS_REQUIRED')
+    from .current_inventory_slot_inputs import assemble_slot_inputs
+    return assemble_slot_inputs(g,req,named_requests=source.named_requests,catalog_clocks=catalog_clocks,
+              root=private_dir(Path(source.root)),pa_index=source.pa_index,freshness=freshness_evidence)
+
 def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,
-                                       freshness_evidence,catalog_clocks,slot_inputs=()):
+                                       freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None):
     """Recompute all legally possible slots from official prewarmup empty root.
 
     Can return actual complete original CandidateInventory only here after:
@@ -156,6 +191,10 @@ def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_h
               and req.get('source_authority_verified')is True and req.get('initial_pre_warmup_seed_verified')is True,
               'V2_GENESIS_ACTUAL_COMPLETE_HISTORICAL_REQUIREMENTS_UNVERIFIED')
         _current_freshness(frames,genesis_request,freshness_evidence,cutoff)
+        if slot_input_source is not None:
+            _need(type(slot_inputs)is tuple and not slot_inputs,'V2_GENESIS_MULTIPLE_SLOT_INPUT_SOURCES_FORBIDDEN')
+            slot_inputs=_select_genesis_slot_inputs(slot_input_source,req,frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,
+                rules_hash=rules_hash,genesis_request=genesis_request,freshness_evidence=freshness_evidence,catalog_clocks=catalog_clocks)
         review=_audit_recomputed_actual_requirements(req,frames,asset,cutoff,catalog_clocks,slot_inputs)
         _need(review.get('status')=='ACTUAL_TECHNICAL_SLOT_COVERAGE_ONLY' and review.get('technical_slot_coverage_complete')is True,
               'V2_GENESIS_EARLIER_OR_CURRENT_SLOT_LIFECYCLE_UNRESOLVED')
@@ -215,7 +254,7 @@ def _original_pa_plans(response):
     return plans
 
 def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,
-                                      freshness_evidence,catalog_clocks,slot_inputs=()):
+                                      freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None):
     """Executable separate V2 actual asset evaluation through original rules.
 
     Always reconstruct complete typed contexts from actual evidence in this
@@ -224,7 +263,7 @@ def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_has
     """
     built=build_verified_v2_genesis_contexts(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
         genesis_request=genesis_request,genesis_evidence=genesis_evidence,freshness_evidence=freshness_evidence,
-        catalog_clocks=catalog_clocks,slot_inputs=slot_inputs)
+        catalog_clocks=catalog_clocks,slot_inputs=slot_inputs,slot_input_source=slot_input_source)
     if built.get('status')!='ACTUAL_V2_COMPLETE_GENESIS_CURRENT_CONTEXTS':return built
     full=built['verified_contexts']
     try:
@@ -298,7 +337,7 @@ def evaluate_actual_v2_genesis_current_pool(entries,*,authorized_assets,cutoff,r
                   all(a.get(k)==v for k,v in bases[aid].items()),'V2_GENESIS_POOL_ASSET_DUPLICATE_OR_SCOPE_MISMATCH')
             r=evaluate_actual_v2_genesis_asset(e.frames,a,snapshot_id=e.snapshot_id,cutoff=c,rules_hash=rules_hash,
                 genesis_request=e.genesis_request,genesis_evidence=e.genesis_evidence,freshness_evidence=e.freshness_evidence,
-                catalog_clocks=e.catalog_clocks,slot_inputs=e.slot_inputs)
+                catalog_clocks=e.catalog_clocks,slot_inputs=e.slot_inputs,slot_input_source=e.slot_input_source)
             ev=r.get('actual_evaluation')
             if (r.get('status')!='ACTUAL_V2_GENESIS_ASSET_EVALUATED' or type(ev)is not V2VerifiedGenesisAssetEvaluation):
                 bad[aid]=r.get('reason','V2_GENESIS_ASSET_EVALUATION_UNVERIFIED');continue
