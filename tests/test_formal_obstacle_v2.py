@@ -62,6 +62,18 @@ class TestFormalObstacleV2(unittest.TestCase):
             self.assertIsNone(r["formal_net_RR"])
             self.assertFalse(r["source_authority_verified"])
             self.assertEqual(evaluate_path(u,replace(p,search_origin_kind="WRONG"))["reason"],"PATH_ANCHOR_KIND_INVALID")
+    def test_channel_uses_original_base_and_opposite_edge(self):
+        u=fixture()
+        a=((1,"2025-12-27T00:00:00Z",100.),(2,"2025-12-28T00:00:00Z",101.),
+           (3,"2025-12-29T00:00:00Z",102.1),(4,"2025-12-30T00:00:00Z",108.),(5,OLD,109.))
+        r={"method":"channel","slope_per_period":1.,"parallel_offset":5.,
+           "anchor_time_price_confirmations":tuple(("support" if i<3 else "resistance",idx,t,v,t)for i,(idx,t,v) in enumerate(a)),
+           "actual_publication_verified":False,"formal_role_or_version_verified":False}
+        r["recognition_sha256"]=digest(r)
+        d=DynamicProjection(a,1.,104.,104.,6,T,(110.,110.),digest([a,1.,104.,104.,1,r["recognition_sha256"]]),1,T,r)
+        self.assertTrue(d.valid(u.root,(110.,110.),"channel"))
+        self.assertFalse(replace(d,recognition={**r,"parallel_offset":7.}).valid(u.root,(110.,110.),"channel"))
+        self.assertFalse(replace(d,intercept_lower=105.).valid(u.root,(110.,110.),"channel"))
     def test_missing_and_duplicate_inventory(self):
         u=fixture()
         for v in (replace(u,methods=u.methods[:-1]),replace(u,methods=u.methods[:-1]+u.methods[:1]),replace(u,exclusions=())):

@@ -7,7 +7,7 @@ remain mandatory. Synthetic output cannot become a formal trade decision.
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
-from math import isfinite
+from math import isfinite,isclose
 import pandas as pd
 from src.production.pa import ObstacleEvidence, _target, _rr
 from src.production.g import Obstacle, _first_obstacle
@@ -59,8 +59,9 @@ class DynamicProjection:
     raw_model_digest:str
     model_version:int
     expiry_at:str
+    recognition:dict|None=None # original independent role-audit anchor contract, no signer
 
-    def valid(self,root,bounds):
+    def valid(self,root,bounds,method=None):
         if len(self.anchors)<2 or type(self.projected_idx) is not int or self.model_version<1:return False
         idxs=tuple(a[0] for a in self.anchors)
         times=tuple(_time(a[1]) for a in self.anchors)
@@ -70,10 +71,30 @@ class DynamicProjection:
         if any(t>_time(root.market_as_of) for t in times):return False
         if _time(self.projected_at)!=_time(root.market_as_of) or _time(self.expiry_at)<_time(root.market_as_of):return False
         if any(not isfinite(x) for x in (*vals,self.slope,self.intercept_lower,self.intercept_upper)):return False
-        if any(not (min(self.intercept_lower,self.intercept_upper)-1e-9<=v-self.slope*i<=max(self.intercept_lower,self.intercept_upper)+1e-9) for i,v in zip(idxs,vals)):return False
+        if self.recognition is None:
+            if method=="channel" and root.lane=="ACTUAL_REVIEW_ONLY":return False
+            if any(not (min(self.intercept_lower,self.intercept_upper)-1e-9<=v-self.slope*i<=max(self.intercept_lower,self.intercept_upper)+1e-9) for i,v in zip(idxs,vals)):return False
+            model_inputs=[self.anchors,self.slope,self.intercept_lower,self.intercept_upper,self.model_version]
+        else:
+            # The independently reconstructed recognition distinguishes base
+            # pivots from the opposite channel edge and the third tested pivot.
+            # Do not require them all to lie exactly on the projected edge.
+            raw=dict(self.recognition);pin=raw.pop("recognition_sha256",None)
+            if not _sha(pin) or digest(raw)!=pin or raw["method"]!=method:return False
+            ar=tuple(raw["anchor_time_price_confirmations"])
+            if len(ar)!=(3 if method=="trendline" else 5) or tuple((x[1],x[2],x[3])for x in ar)!=self.anchors:return False
+            if any(_time(x[4])>_time(root.market_as_of) for x in ar):return False
+            if raw.get("actual_publication_verified")is not False or raw.get("formal_role_or_version_verified")is not False:return False
+            slope=(vals[1]-vals[0])/(idxs[1]-idxs[0]);base=vals[0]-slope*idxs[0]
+            shift=0. if method=="trendline" else sum(vals[j]-(base+slope*idxs[j])for j in (3,4))/2
+            close=lambda a,b:isclose(a,b,rel_tol=1e-12,abs_tol=1e-12)
+            if not all((close(self.slope,slope),close(raw["slope_per_period"],slope),close(raw["parallel_offset"],shift),
+                        close(self.intercept_lower,base+shift),close(self.intercept_upper,base+shift))):return False
+            model_inputs=[self.anchors,self.slope,self.intercept_lower,self.intercept_upper,self.model_version,pin]
         predicted=(self.intercept_lower+self.slope*self.projected_idx,self.intercept_upper+self.slope*self.projected_idx)
-        return (_bounds(predicted) and self.projected_bounds==bounds==predicted
-            and self.raw_model_digest==digest([self.anchors,self.slope,self.intercept_lower,self.intercept_upper,self.model_version]))
+        return (_bounds(predicted) and self.projected_bounds==bounds
+            and all(isclose(a,b,rel_tol=1e-12,abs_tol=1e-12)for a,b in zip(bounds,predicted))
+            and self.raw_model_digest==digest(model_inputs))
 
 @dataclass(frozen=True)
 class Member:
@@ -171,7 +192,7 @@ def verify(universe):
             if x.method=="horizontal" and (type(x.stars) not in (float,int) or not isfinite(x.stars) or not 0<=x.stars<=5):return False,"HORIZONTAL_STAR_UNPROVED"
             if x.parent_id is not None and (x.parent_id==x.stable_id or x.parent_id not in members or not _sha(x.causal_linkage_digest)):return False,"PARENT_UNPROVED"
             if x.method in {"trendline","channel"}:
-                if x.dynamic is None or not x.dynamic.valid(r,x.bounds):return False,"DYNAMIC_PROJECTION_UNPROVED"
+                if x.dynamic is None or not x.dynamic.valid(r,x.bounds,x.method):return False,"DYNAMIC_PROJECTION_UNPROVED"
             elif x.dynamic is not None:return False,"UNEXPECTED_DYNAMIC_MODEL"
         fused=set();fused_ids=set()
         for f in u.fusions:
