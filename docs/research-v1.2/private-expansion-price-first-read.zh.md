@@ -30,3 +30,9 @@ python -B -m src.collectors.hybrid_personal_expansion_rights \
   --output "$HOME/GDT-Radar/private/rights/GDT-production-v1-expansion-policy.json"
 ```
 只有完全绑定才输出 PRIVATE_REGISTRATION_PACKAGE_READY_OFFLINE（不是生产授权或许可本身）；实际将该包安全存入既有专用私人Drive的唯一同名对象，须在真实独立审核及合法保管范围内由用户一次完成，绝不上传公开Git/Library。下一次已审核部署的正常云端程序自行读取登记并验证实际账户、Basic额度、元数据及首次capture；无需逐批人工dispatch。现真实权益凭证未知，不执行封装/上传。
+
+### 固定69资产后续扩展与真实许可缺口
+
+程序从 `config/production_instruments.json` 读取完整原注册表69项：37全球、24ETF、8备用；不自行增加研究标的。冻结规范第6.1及6.3规范化symbol交叉映射明确屏蔽科学第一阶段及六扩样共16项，G30无条件封存，ETF及备用未获授权不采。正常12资产保持优先；G31–37继续原已审批metadata/合法独立价格grant。G15 BTC/USDT、G16 ETH/USDT仅按固定目录精确币对做一次`symbol_search show_plan=true`，同云唯一采集者、同Basic额度、日报成功后才访问。不探earliest、不读取OHLC、不静默采用其他交易所/币对；即使目录单一精确候选、观察到Binance，也只保留候选源身份未核实和价格NOT_RUN。实际交易所、Twelve账户价格权利、专用非FX时钟/质量及可留存证明齐全后才可另审接线；Binance现有技术日历不能移植为Twelve权限或源事实，不调用Binance。其余G01/G02/G03/G13/G14分别因源身份/日历/收益率参考非OHLC/合约/实际权限未证保持NOT_RUN。公开Twelve历史QA的CORE及XAU均落冻结样本，不能用于此次扩大。ETF及8备用按原固定目录披露缺口，不自动替代主资产。
+
+私人日报运行摘要 `catalog_coverage` 保存逐资产全部69项，区分科学冻结、G30封存、正常扫描输入范围（不是合格机会）、等待实际权益/捕获、仅目录候选、收益率参考不当OHLC、未证合约/源/ETF及备用；已持久化的metadata状态作为下一日报私人摘要附加观察。公开日志仍仅状态行，无价格、私有排名或其他数据。新增目录查询与已有G31–37一样记录保守账本及单次尝试，下一日报不重复；真实API、Drive及部署在本候选中均NOT_RUN。

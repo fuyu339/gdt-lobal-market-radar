@@ -5,6 +5,7 @@ from hashlib import sha256
 import contextlib,fcntl,json,os,sqlite3,ssl,time,urllib.request,urllib.error,urllib.parse
 from . import hybrid_twelve_current as intake
 from . import hybrid_twelve_owner as owner
+from . import hybrid_personal_catalog as catalog
 from .windows_twelve_metadata_probe import usage,symbol_metadata,earliest
 
 UTC=timezone.utc
@@ -17,12 +18,16 @@ EXPANSION_BATCHES={
     '1':(('G31','GBP/CAD'),('G32','GBP/CHF'),('G33','CAD/CHF')),
     '2':(('G34','AUD/CAD'),('G35','NZD/CAD')),
     '3':(('G36','AUD/CHF'),('G37','NZD/CHF'))}
+CATALOG_DIRECTORY=dict(catalog.directory_candidates())
+METADATA_BATCHES={**EXPANSION_BATCHES,'catalog':tuple(CATALOG_DIRECTORY.items())}
 def _metadata_routes(symbol):
-    return (('/symbol_search',{'symbol':symbol,'show_plan':'true'}),
+    search=('/symbol_search',{'symbol':symbol,'show_plan':'true'})
+    if symbol in CATALOG_DIRECTORY.values():return (search,)
+    return (search,
             ('/earliest_timestamp',{'symbol':symbol,'interval':'1day'}),
             ('/earliest_timestamp',{'symbol':symbol,'interval':'4h','timezone':'UTC'}))
 def _metadata_route_allowed(path,params):
-    return any((path,params) in _metadata_routes(s) for group in EXPANSION_BATCHES.values() for _,s in group)
+    return any((path,params) in _metadata_routes(s) for group in METADATA_BATCHES.values() for _,s in group)
 
 def now(): return datetime.now(UTC)
 def _send(path,params,key):
@@ -81,8 +86,8 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
         raise ValueError('PERSONAL_NON_M5_SCOPE_STOP')
     if type(max_price_requests) is not int or not 0<=max_price_requests<=((38 if registered_expansion is not None else 24) if _batch else 4):raise ValueError('PERSONAL_REQUEST_CAP')
     if _batch and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
-    if metadata_batch is not None and (not _batch or metadata_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_METADATA_SCOPE')
-    if metadata_assets is not None and (metadata_batch is None or not metadata_assets or not set(metadata_assets)<=set(a for a,_ in EXPANSION_BATCHES[metadata_batch])):raise ValueError('PERSONAL_METADATA_SCOPE')
+    if metadata_batch is not None and (not _batch or metadata_batch not in METADATA_BATCHES):raise ValueError('PERSONAL_METADATA_SCOPE')
+    if metadata_assets is not None and (metadata_batch is None or not metadata_assets or not set(metadata_assets)<=set(a for a,_ in METADATA_BATCHES[metadata_batch])):raise ValueError('PERSONAL_METADATA_SCOPE')
     if price_batch is not None and (not _batch or metadata_batch is not None or price_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_EXPANSION_SCOPE')
     if price_batch is not None or registered_expansion is not None:
         from . import hybrid_personal_expansion_rights as rights
@@ -148,7 +153,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             return raw,received
         def metadata_pending():
             if metadata_batch is None:return []
-            return [(a,s) for a,s in EXPANSION_BATCHES[metadata_batch] if (metadata_assets is None or a in metadata_assets) and not q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(a,)).fetchone()]
+            return [(a,s) for a,s in METADATA_BATCHES[metadata_batch] if (metadata_assets is None or a in metadata_assets) and not q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(a,)).fetchone()]
         def capture_metadata(key,targets):
             # Same ordinary writer, same debit gate and credential. No new
             # asset OHLC allowed, even when directory/earliest are verified.
@@ -163,7 +168,19 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                     for i,(path,params) in enumerate(_metadata_routes(symbol)):
                         raw,received=request(path,params,key)
                         parsed=json.loads(raw,object_pairs_hook=intake._unique)
-                        if i==0:
+                        if i==0 and asset in CATALOG_DIRECTORY:
+                            # Multiple or missing exact rows are retained as an
+                            # ambiguous directory candidate, not a market match.
+                            from .windows_twelve_metadata_probe import _check_response
+                            _check_response(parsed)
+                            if parsed.get('status')!='ok' or not isinstance(parsed.get('data'),list):raise ValueError('CATALOG_DIRECTORY_UNVERIFIED')
+                            matches=[row for row in parsed['data'] if isinstance(row,dict) and row.get('symbol')==symbol]
+                            if any(any(k in row for k in ('values','price','quote','open','high','low','close')) for row in matches):raise ValueError('PROBE_METADATA_RESPONSE_BLOCKED')
+                            proof['directory']={'exact_match_count':len(matches),'source_identity':'UNVERIFIED','provider_exchange_candidate':'BINANCE' if len(matches)==1 and str(matches[0].get('exchange','')).upper()=='BINANCE' else 'UNVERIFIED','minimum_plan':'BASIC_DIRECTORY_CANDIDATE' if len(matches)==1 and isinstance(matches[0].get('access'),dict) and str(matches[0]['access'].get('plan','')).lower()=='basic' else 'HIGHER_OR_UNKNOWN_PLAN'}
+                            proof['status']='CATALOG_DIRECTORY_CANDIDATE_PRICE_NOT_RUN'
+                            proof['receipt_0']={'sha256':sha256(raw).hexdigest(),'received_at_utc':received.isoformat()}
+                            break
+                        elif i==0:
                             proof['directory']=symbol_metadata(parsed,symbol)
                             if proof['directory']['minimum_plan']!='BASIC_DIRECTORY':
                                 proof['status']='HIGHER_OR_UNKNOWN_PLAN';break

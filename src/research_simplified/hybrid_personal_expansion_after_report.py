@@ -20,7 +20,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
     # Directory/earliest metadata was separately authorized for exactly these
     # seven symbols. No price or grant assumed; no other roster is discovered.
     # Complete metadata first even when no lawful price registration exists.
-    for batch,items in collector.EXPANSION_BATCHES.items():
+    for batch,items in collector.METADATA_BATCHES.items():
         group=tuple(a for a,_ in items)
         with closing(sqlite3.connect((data/'personal-quota.sqlite').as_uri()+'?mode=ro',uri=True)) as q:
             table=q.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expansion_metadata'").fetchone()

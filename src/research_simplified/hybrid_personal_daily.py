@@ -157,6 +157,13 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         if enable_registered_expansion:
             from src.collectors import hybrid_personal_expansion_rights as rights
             result['expansion_coverage']={'admitted':list(admitted),'not_run':sorted(set(rights.ASSETS)-set(admitted))}
+            from src.collectors.hybrid_personal_catalog import coverage
+            try:
+                with closing(sqlite3.connect((data/EXTRA[0]).as_uri()+'?mode=ro',uri=True)) as q:
+                    present=q.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expansion_metadata'").fetchone()
+                    metadata=dict(q.execute('SELECT asset,status FROM expansion_metadata')) if present else {}
+            except sqlite3.Error:metadata={}
+            result['catalog_coverage']=coverage(tuple(assets)+admitted,metadata)
         scan_assets=tuple(assets)+admitted
         result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity','deferred_pages')}
         result['capture'].update({k:outcome[k] for k in ('quota_history_gap','quota_recovery_state') if k in outcome})
