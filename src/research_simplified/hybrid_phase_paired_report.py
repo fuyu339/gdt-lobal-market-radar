@@ -355,6 +355,20 @@ def _early_g12_scenario_display(detail,plan):
     return 'G1/G2提前参考目标及毛RR（局部已知障碍情景；非正式止损、非全局目标、非成交）',plan['early_reference_target_scenarios']
 
 
+def private_board_status(d):
+    """Status-only separation of private B candidates from unrun formal A.
+
+    Do not call the original OQ B scientific ranking, infer A zero
+    opportunities, or change the existing reliable-lower board selection.
+    """
+    if d.get('lane')!='PRIVATE_CURRENT_PRODUCT':return None
+    return {pool:{'A_formal':{'status':'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None},
+        'B_basic_candidate':{'status':d['pool_coverage'][pool]['ranking_status'],
+            'coverage':d['pool_coverage'][pool]['coverage'],'displayed_assets':len(d['boards']['new'][pool]),
+            'science_scope':'PRIVATE_BASIC_CANDIDATES_NOT_ORIGINAL_OQ_VALIDATION'}}
+        for pool in ('global','etf')}
+
+
 def _render_lines(d):
     esc=lambda x:escape(base._text(x))
     yield from ['<!doctype html><html lang="zh"><meta charset="utf-8"><title>雷达阶段评分同批对照</title><body>',
@@ -365,7 +379,11 @@ def _render_lines(d):
         yield from ['<p>经独立审核的阶段评分1.2（证据归属门禁）；当前同一证据上的原评分、1.0、1.1仅对照，不代表历史首次分数。定义 '+esc(d['stage_score_definition'])+'。仅1.2可靠下界作为新版排名。</p>']
     elif len(modes)==3:
         yield from ['<p>经独立审核的阶段评分1.1（当前条件性背景）；原评分、1.0仅比较，不替代旧日报或正式资格。定义 '+esc(d['stage_score_definition'])+'。本次新捕获同候选，未复算旧记录。</p>']
+    states=private_board_status(d)
     for pool,title in (('global','全球市场'),('etf','ETF')):
+        if states is not None:
+            b=states[pool]['B_basic_candidate']
+            yield '<h2>'+title+' A/B榜验收状态</h2><p>A榜（正式机会）：NOT_RUN 证据不足，不能解释为零机会。B榜（当前私人基础候选，非原OQ科学验证）：'+esc(b['status'])+'；覆盖 '+esc(b['coverage'])+'；展示资产 '+esc(b['displayed_assets'])+'。下表仅新版可靠下界为B基础候选排名，其他为同批版本对照；PA、G1/G2、G3/G4、G5/G6才是四套独立阶段评分，不是四列历史版本。</p>'
         yield from ['<h2>'+title+'</h2><p>实际扫描覆盖与缺口：'+esc(d['pool_coverage'][pool])+'</p>',
             '<table border="1"><tr><th>原评分 TOP10（同批基准）</th>'+('<th>阶段评分1.0（仅对照）</th>' if len(modes)>=3 else '')+('<th>阶段评分1.1（仅对照）</th>' if len(modes)==4 else '')+'<th>新版阶段评分 TOP10（探索）</th></tr>']
         for i in range(max([len(d['boards'][m][pool]) for m in modes]+[1])):

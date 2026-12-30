@@ -189,5 +189,6 @@ def run(root, assets, output, *, retained_pins=None):
     formal_gaps['conditional_cost_capacity']=summarize_cost_capacity(x['detail'] for x in built['pair_rows'])
     tails=[i['cutoff_diagnostic'] for i in summaries]
     formal_gaps['market_tail']={'required_scopes':2*len(assets),'observed_scopes':len(tails),'nominal_latest_verified_scopes':sum(t.get('source_nominal_latest_verified') is True for t in tails),'requestable_cutoff_verified_scopes':sum(t.get('source_requestable_cutoff_verified') is True for t in tails),'nominal_status_counts':dict(Counter(t.get('nominal_status','UNKNOWN') for t in tails)),'unavailable_scope_count':2*len(assets)-len(tails),'actual_latest_market_verified':False}
+    formal_gaps['A_B_board_status']=paired.private_board_status(built)
     saved=paired._write(built,Path(output));safe=saved['safe_summary']
     return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'formal_net_RR':'UNKNOWN','formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
