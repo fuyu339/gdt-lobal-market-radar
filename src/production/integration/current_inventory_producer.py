@@ -187,6 +187,8 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
         with ExitStack() as stack:
             candidates=defaultdict(list);archive=defaultdict(dict)
             for name in sorted(x['requests']):
+                pin=x['requests'][name]
+                if isinstance(pin,dict) and isinstance(pin.get('reviews'),dict) and set(pin['reviews'])=={'completion'}:continue
                 try:
                     e=stack.enter_context(transport.load_actual_evidence(root,name,trust_bytes=trust,analysis_at=now,assets=set(pins)))
                     a=e.universe.root.instrument_id

@@ -247,7 +247,10 @@ def evaluate(directory,*,assets,analysis_at,input_status=None):
               and type(parsed['requests'])is dict and parsed['requests'] and
               all(REQUEST_NAME.fullmatch(n) for n in parsed['requests']),'FORMAL_V2_TRUSTED_REQUESTS_INVALID')
         results=[];reasons=Counter();distinct={};conflicts=set()
-        for name in sorted(parsed['requests']):
+        # Independently pinned completion support files are inputs to a
+        # typed clock, not additional trade requests or negative candidates.
+        support={n for n,v in parsed['requests'].items() if isinstance(v,dict) and isinstance(v.get('reviews'),dict) and set(v['reviews'])=={'completion'}}
+        for name in sorted(set(parsed['requests'])-support):
             try:
                 with load_actual_evidence(root,name,trust_bytes=trust,analysis_at=analysis_at,assets=set(assets)) as ev:
                     one=execute_materialized(ev,assets=assets,analysis_at=analysis_at,synthetic=False)
@@ -267,7 +270,7 @@ def evaluate(directory,*,assets,analysis_at,input_status=None):
             actual_verified_path_count=sum(row['evidence'].get('formal_net_RR') is not None for row in paths),
             actual_fully_eligible_path_count=sum(row['original_decision'].get('formal_trade_eligible') is True for row in paths),
             classified_path_counts=dict(Counter(row['evidence']['classification'] for row in paths)),
-            request_count=len(results),request_results=results,request_reason_counts=dict(reasons),
+            request_count=len(results),completion_support_files=len(support),request_results=results,request_reason_counts=dict(reasons),
             conflicting_path_identity_count=len(conflicts))
         if result['actual_verified_path_count']:
             result.update(status='FORMAL_V2_VERIFIED_PATHS_PARTIAL',reason='FORMAL_V2_VERIFIED_RR_PATHS_NOT_COMPLETE_MARKET_INVENTORY',
