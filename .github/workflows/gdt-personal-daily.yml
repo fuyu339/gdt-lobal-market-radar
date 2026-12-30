@@ -15,6 +15,11 @@ on:
         type: choice
         options: ['none','1','2','3']
         default: 'none'
+      price_batch:
+        description: 'Private registered first OHLC (reviewed rights required)'
+        type: choice
+        options: ['none','1','2','3']
+        default: 'none'
       recover_private:
         description: 'Resolve staged recovery inside private Drive (no public proposal ID)'
         type: boolean
@@ -76,6 +81,7 @@ jobs:
           INITIAL: ${{ inputs.initial_seed }}
           RECOVER: ${{ inputs.recover_private }}
           METADATA_BATCH: ${{ inputs.metadata_batch }}
+          PRICE_BATCH: ${{ inputs.price_batch }}
         run: |
           set -eu
           args=(--expanded-private)
@@ -84,6 +90,11 @@ jobs:
             if [ "$INITIAL" = true ] && [ "$RECOVER" = true ]; then exit 3; fi
             case "$METADATA_BATCH" in
               1|2|3) if [ "$INITIAL" = true ] || [ "$RECOVER" = true ]; then exit 3; fi; args+=(--metadata-batch "$METADATA_BATCH");;
+              none|"") ;;
+              *) exit 3;;
+            esac
+            case "$PRICE_BATCH" in
+              1|2|3) if [ "$INITIAL" = true ] || [ "$RECOVER" = true ] || [[ "$METADATA_BATCH" =~ ^[123]$ ]]; then exit 3; fi; args+=(--registered-price --price-batch "$PRICE_BATCH");;
               none|"") ;;
               *) exit 3;;
             esac

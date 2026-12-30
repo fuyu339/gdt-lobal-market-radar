@@ -150,7 +150,7 @@ def build(scopes,*,synthetic,fixture_roster=None,now=None):
                 |{'cross_capture_identity':'UNKNOWN_NOT_LINKED','hard_blocked':bool(r['blocked_reasons'])} for r in candidates]}
 
 
-def _scope_from_owner(result,*,synthetic=False):
+def _scope_from_owner(result,*,synthetic=False,personal_expansion=False):
     """Same-process owner output; never fabricated from aggregates."""
     from collections import Counter
     from src.collectors import hybrid_twelve_owner as owner, hybrid_twelve_current as intake
@@ -160,7 +160,9 @@ def _scope_from_owner(result,*,synthetic=False):
              and result['publication']=='BLOCKED_PRIVATE_ONLY' and result['M5']=='LOCKED','REPORT_ACTUAL_OWNER_LANE')
     asset=result['roster_asset_id'];period=result['period'];roster=_roster(False)
     weekly=(synthetic is True and period=='W1'); monthly=(synthetic is True and period=='MN')
-    _require(asset in intake.ASSETS and asset in roster and (period in intake.MINIMUM or weekly or monthly),'REPORT_REGISTERED_ASSET')
+    from src.collectors.hybrid_personal_expansion_rights import ASSETS as expansion_assets
+    registered=asset in intake.ASSETS or (personal_expansion is True and not synthetic and asset in expansion_assets)
+    _require(registered and asset in roster and (period in intake.MINIMUM or weekly or monthly),'REPORT_REGISTERED_ASSET')
     if weekly:
         ws=result.get('weekly_independent')
         _require(type(ws)is dict and ws.get('lane')=='SYNTHETIC_ONLY' and ws.get('execution_period')=='W1'

@@ -82,7 +82,7 @@ def restore_v2_from_snapshot(snapshot,destination):
         backup.write(destination/name,raw)
     return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
 
-def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS):
+def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False):
     """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
 
     Only GitHub's single production concurrency group may call cloud mode.
@@ -99,7 +99,21 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         if h['status']=='CLOUD_HYDRATE_OK' and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
             result['status']='ALREADY_COMPLETE_CLOUD_BACKUP';return result
         # Do not mark complete before existing persisted data has been recovered.
-        outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock')
+        registered=None;capture_opts={}
+        if enable_registered_expansion:
+            from src.collectors import hybrid_personal_expansion_rights as rights
+            try:
+                registered=rights.private_registration(store,now)
+                result['expansion_registration']='REGISTERED' if registered else 'UNREGISTERED'
+            except (ValueError,OSError,KeyError,TypeError):
+                result['expansion_registration']='BLOCKED_INVALID_OR_UNAVAILABLE'
+            if registered is not None:capture_opts['registered_expansion']=registered
+        outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock',**capture_opts)
+        admitted=tuple(outcome.get('expansion_assets',())) if registered else ()
+        if enable_registered_expansion:
+            from src.collectors import hybrid_personal_expansion_rights as rights
+            result['expansion_coverage']={'admitted':list(admitted),'not_run':sorted(set(rights.ASSETS)-set(admitted))}
+        scan_assets=tuple(assets)+admitted
         result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity','deferred_pages')}
         result['capture']['scope_statuses']=[{k:page.get(k) for k in ('asset','period','status')} for page in outcome.get('pages',())]
         if not (data/DATA).exists() or not (data/EXTRA[0]).exists():
@@ -108,7 +122,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         output=reports/(day+'-'+uuid.uuid4().hex)
         report_files=[]
         try:
-            d=scan(data,assets,output)
+            d=scan(data,scan_assets,output,**({'registered_expansion':registered} if admitted else {}))
             result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors','formal_gap_summary')}
             ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
             if ready:report_files=archive_report(output,d)
@@ -130,9 +144,9 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
 
 def run_expanded(state,store,credential_getter,**kwargs):
     """Private twelve-asset extension; no remote workflow activation here."""
-    return run(state,store,credential_getter,assets=collector.ALLOWED,capture=collector.collect_batches,**kwargs)
+    return run(state,store,credential_getter,assets=collector.ALLOWED,capture=collector.collect_batches,enable_registered_expansion=True,**kwargs)
 
-def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect_batches,price_rights=None):
+def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect_batches,price_rights=None,registered_price=False):
     """Manual bounded discovery; never replaces or recomputes a healthy report."""
     if batch not in collector.EXPANSION_BATCHES:raise ValueError('METADATA_BATCH_SCOPE')
     if price_rights is not None:
@@ -141,6 +155,11 @@ def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect
     state=backup.private(Path(state));data=backup.private(state/'data');reports=backup.private(state/'reports')
     with daily_lock(state):
         h=backup.hydrate(state,store,DATA,extra_databases=EXTRA)
+        registered=None
+        if registered_price:
+            from src.collectors import hybrid_personal_expansion_rights as rights
+            registered=rights.private_registration(store,datetime.now(UTC))
+            if registered is None:raise ValueError('EXPANSION_RIGHTS_UNREGISTERED')
         if h['status']!='CLOUD_HYDRATE_OK' or h.get('recovered_without_report'):
             raise ValueError('METADATA_HEALTHY_EXISTING_BACKUP_REQUIRED')
         entry=backup.latest(store,DATA)
@@ -156,7 +175,7 @@ def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect
             if Path(name).name!=name or name in ('.','..'):raise ValueError('METADATA_REPORT_NAME')
             target=saved/name
             backup.reconstruct(store,manifest,name,target);files.append(target)
-        kwargs={'metadata_batch':batch} if price_rights is None else {'price_batch':batch,'expansion_rights':price_rights}
+        kwargs=({'price_batch':batch,'registered_expansion':registered} if registered_price else ({'metadata_batch':batch} if price_rights is None else {'price_batch':batch,'expansion_rights':price_rights}))
         outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,
                         lock_path=state/'production.lock',**kwargs)
         if outcome['actual_requests'] or outcome['status'] not in ('METADATA_NO_REPLAY','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):
@@ -170,7 +189,7 @@ def run_metadata(state,store,credential_getter,*,batch,capture=collector.collect
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
-    p.add_argument('--price-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--expansion-rights',type=Path);p.add_argument('--metadata-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true')
+    p.add_argument('--registered-price',action='store_true');p.add_argument('--price-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--expansion-rights',type=Path);p.add_argument('--metadata-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true')
     a=p.parse_args(argv)
     try:
         if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
@@ -178,13 +197,13 @@ def main(argv=None):
         if a.recover_private and (not a.manual or a.allow_new):raise ValueError('RECOVERY_NOT_INITIAL_SEED')
         if a.metadata_batch is not None and (not a.manual or a.allow_new or a.recover_private):raise ValueError('METADATA_MANUAL_EXISTING_ONLY')
         if a.price_batch is not None:
-            if a.expansion_rights is None or a.metadata_batch is not None or not a.manual or a.allow_new or a.recover_private:raise ValueError('EXPANSION_MANUAL_EXISTING_ONLY')
+            if (a.expansion_rights is None)==(not a.registered_price) or a.metadata_batch is not None or not a.manual or a.allow_new or a.recover_private:raise ValueError('EXPANSION_MANUAL_EXISTING_ONLY')
             from src.collectors.hybrid_personal_expansion_rights import load
-            load(a.expansion_rights,datetime.now(UTC))
-        elif a.expansion_rights is not None:raise ValueError('EXPANSION_MANUAL_EXISTING_ONLY')
+            if a.expansion_rights is not None:load(a.expansion_rights,datetime.now(UTC))
+        elif a.expansion_rights is not None or a.registered_price:raise ValueError('EXPANSION_MANUAL_EXISTING_ONLY')
         store=backup.DriveStore(a.credentials)
         if a.price_batch is not None:
-            r=run_metadata(a.state,store,_cloud_secret,batch=a.price_batch,price_rights=a.expansion_rights)
+            r=run_metadata(a.state,store,_cloud_secret,batch=a.price_batch,price_rights=a.expansion_rights,registered_price=a.registered_price)
         elif a.metadata_batch is not None:
             r=run_metadata(a.state,store,_cloud_secret,batch=a.metadata_batch)
         elif a.recover_private:
