@@ -1,0 +1,12 @@
+2026-12-30T13:06:57.740841957Z
+Python 3.12.16
+test_recomputed_seed_and_new_birth (test_active_seed_continuation_v2.TestNonemptySeed.test_recomputed_seed_and_new_birth) ... ok
+test_reject_forged_prior_new_prefix_and_actual_alias (test_active_seed_continuation_v2.TestNonemptySeed.test_reject_forged_prior_new_prefix_and_actual_alias) ... ok
+test_reject_missing_transition_and_atomic (test_active_seed_continuation_v2.TestNonemptySeed.test_reject_missing_transition_and_atomic) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.415s
+
+OK
+2026-12-30T13:06:58.656355082Z
+exit=0
