@@ -204,7 +204,7 @@ def produce_actual_v2_role_inputs(request,*,registry,registry_scope,logical_snap
         full=audit_full_fused_candidate_roles(frames,frames['H4'],market,detector,instrument_id=request.instrument_id,availability_cutoff=decision)
         records=_member_map(full,batch,registry,registry_scope,known)
         return _construct(detector,review,full,records,lane=lane,root_fields={
-            'snapshot_id':logical_snapshot_id,'source_snapshot_id':request.snapshot_id,'instrument_id':request.instrument_id,
+            'snapshot_id':logical_snapshot_id,'source_snapshot_id':request.snapshot_id,'source_id':source,'instrument_id':request.instrument_id,
             'execution_timeframe':request.execution_tf,'market_as_of':str(market),'decision_at':str(decision),
             'registry_known_at':str(known),'registry_batch_id':batch['batch_id'],'rules_hash':rule_hash(),
             'prefix_digests':historical_prefix_digests(frames,market),'availability_digests':_availability_digests(frames,market,decision)})
