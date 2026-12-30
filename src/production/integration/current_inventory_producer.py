@@ -45,8 +45,10 @@ def _current_trust(root,assets):
     _need(type(x)is dict and set(x)=={'schema','assets'} and x['schema']==SCHEMA and type(x['assets'])is dict,'FORMAL_A_CURRENT_TRUST_SHAPE')
     out={}
     for a,row in x['assets'].items():
-        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and set(row)=={'file','sha256'}
+        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and set(row) in ({'file','sha256'},{'file','sha256','pa_slots'})
               and row['file']==f'freshness-{a}.json' and NAME.fullmatch(row['file']) and SHA.fullmatch(row['sha256']),'FORMAL_A_CURRENT_TRUST_SCOPE')
+        if 'pa_slots' in row:
+            _need(type(row['pa_slots'])is dict and all(SHA.fullmatch(k) for k in row['pa_slots']), 'FORMAL_A_PA_SLOT_INDEX_SHAPE')
         if a in assets:out[a]=row
     return out
 
@@ -104,7 +106,7 @@ def _group(requests,now):
             _availability_digests(prefix,t,now)==_availability_digests(ev.frames,t,now),'FORMAL_A_CURRENT_PREFIX_CONFLICT')
     return _Group(primary.asset,snapshot,rules,now,market,tuple(requests),primary,primary.frames,source_snapshot)
 
-def _catalog_clocks(group):
+def _catalog_clocks(group,history=()):
     """Only independently pinned typed clocks read by actual loader. A path
     collection is not exhaustive: require exact canonical last 32 closed bars
     in every execution timeframe before passing to the actual enum verifier.
@@ -119,7 +121,7 @@ def _catalog_clocks(group):
         return (c.universe.proof_digest,c.independently_registered_review_sha256,c.source_snapshot_id,
                 c.registry_scope,str(c.db_path),_clock(c.decision_at),
                 None if c.native_calendar is None else c.native_calendar.independently_registered_sha256)
-    for ev in group.requests:
+    for ev in tuple(group.requests)+tuple(history):
         if ev.strategy=='PA':values=(ev.historical.prior_clock,ev.historical.signal_clock)
         else:values=(ev.request.zone.clock,ev.request.obstacles.clock,ev.request.quote.confirmation_clock)
         for c in values:
@@ -138,7 +140,8 @@ def _freshness(group,root,pin):
     _need(sha256(raw).hexdigest()==pin['sha256'],'FORMAL_A_CURRENT_FRESHNESS_PIN_MISMATCH')
     from src.production.structure.formal_current_freshness import CurrentFreshnessEvidence,verify_actual_current_freshness
     e=group.primary;q=ActualAttentionRequest(e.db_path,group.source_snapshot_id,group.asset['instrument_id'],e.universe.root.execution_timeframe,group.market_as_of,group.decision_at)
-    verdict=verify_actual_current_freshness(q,CurrentFreshnessEvidence(raw,pin['sha256']),native_calendar=e.native_calendar)
+    evidence=CurrentFreshnessEvidence(raw,pin['sha256'])
+    verdict=verify_actual_current_freshness(q,evidence,native_calendar=e.native_calendar)
     if (verdict.get('source_authority_verified') is not True or verdict.get('actual_latest_market_verified') is not True or verdict.get('M5')!='LOCKED'):
         raise ValueError(verdict.get('status') or 'FORMAL_A_CURRENT_FRESHNESS_UNKNOWN')
     _need(_clock(verdict['analysis_at'])==group.decision_at and _clock(verdict['market_as_of'])==group.market_as_of,'FORMAL_A_CURRENT_FRESHNESS_CLOCK_MISMATCH')
@@ -148,6 +151,7 @@ def _freshness(group,root,pin):
     _need(record['source_prefix_digests']==historical_prefix_digests(group.frames,group.market_as_of)
           and record['source_availability_digests']==_availability_digests(group.frames,group.market_as_of,group.decision_at),
           'FORMAL_A_CURRENT_FRESHNESS_PREFIX_MISMATCH')
+    return evidence
 
 def _run_verified(group,contexts,*,synthetic=False):
     """Same original typed runner in both lanes. Synthetic rehearsal never
@@ -181,19 +185,24 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
         # Keep each actual read-only registry alive until independent history
         # computations and the original runner finish. No dispatch replay.
         with ExitStack() as stack:
-            candidates=defaultdict(list)
+            candidates=defaultdict(list);archive=defaultdict(dict)
             for name in sorted(x['requests']):
                 try:
                     e=stack.enter_context(transport.load_actual_evidence(root,name,trust_bytes=trust,analysis_at=now,assets=set(pins)))
                     a=e.universe.root.instrument_id
-                    if a in pins and _decision(e)==now:candidates[a].append(e)
+                    if a in pins:
+                        archive[a][name]=e
+                        if _decision(e)==now:candidates[a].append(e)
                 except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,sqlite3.Error):continue
             for a in sorted(assets):
                 try:
                     _need(a in pins,'FORMAL_A_CURRENT_TRUST_NOT_REGISTERED')
                     group=_group(candidates[a],now)
-                    _freshness(group,root,pins[a])
-                    clocks=_catalog_clocks(group)
+                    freshness=_freshness(group,root,pins[a])
+                    scoped={n:e for n,e in archive[a].items() if e.asset==group.asset and e.db_path==group.primary.db_path
+                            and e.universe.root.snapshot_id==group.snapshot_id and e.universe.root.rules_hash==group.rules_hash
+                            and _decision(e)<=now}
+                    clocks=_catalog_clocks(group,tuple(scoped.values()))
                     from .historical_inventory_v2 import enumerate_actual_v2_requirements
                     requirements=enumerate_actual_v2_requirements(group.frames,group.asset,snapshot_id=group.snapshot_id,
                         cutoff=group.decision_at,rules_hash=group.rules_hash,catalog_clocks=clocks)
@@ -213,7 +222,11 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
                         from src.production.lifecycle.formal_current_inventory_state import load_seed_reference
                         prior=load_seed_reference(prior_state_db,a)
                         _need(prior.get('current_verified') is False and prior.get('status')!='FORMAL_STATE_SEED_CORRUPT_OR_UNKNOWN','FORMAL_A_PRIOR_STATE_CORRUPT_OR_UNKNOWN')
-                    ctx=build_verified_current_contexts(group,requirements,asset=group.asset,frames=group.frames,analysis_at=now,prior_seed_reference=prior)
+                    from .current_inventory_slot_inputs import assemble_slot_inputs
+                    slots=assemble_slot_inputs(group,requirements,named_requests=scoped,catalog_clocks=clocks,root=root,
+                                               pa_index=pins[a].get('pa_slots',{}),freshness=freshness)
+                    ctx=build_verified_current_contexts(group,requirements,asset=group.asset,frames=group.frames,analysis_at=now,
+                        slot_inputs=slots,catalog_clocks=clocks,prior_seed_reference=prior)
                     _need(type(ctx)is runner.VerifiedAssetContexts,'FORMAL_A_CURRENT_LIFECYCLE_CONTEXTS_UNPROVED')
                     out.append(_run_verified(group,ctx))
                 except ImportError:bad[a]='FORMAL_A_CURRENT_REQUIRED_VERIFIER_NOT_IMPLEMENTED'
