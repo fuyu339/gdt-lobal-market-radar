@@ -58,6 +58,39 @@ class FormalAConsumer(unittest.TestCase):
         bad=dict(item.runtime);p=dict(bad['formal_plans'][0],cost_verified=None);bad['formal_plans']=[p]
         revised=replace(f,evaluations=tuple(replace(x,runtime=bad) if x is item else x for x in f.evaluations))
         self.assertEqual(board._consume(revised,NOW,synthetic=True).pools['global']['status'],'NOT_RUN_EVIDENCE_INCOMPLETE')
+    def test_authorized_subset_must_be_complete_and_never_full_market_or_synthetic_actual(self):
+        f=fixture();allowed={'G20','G21','G22'}
+        scoped=replace(f,evaluations=tuple(x for x in f.evaluations if x.asset['instrument_id'] in allowed))
+        got=board._consume(scoped,NOW,synthetic=True,authorized_assets=allowed)
+        g=got.pools['global'];self.assertTrue(g['authorized_scope_complete']);self.assertFalse(g['target_scope_complete'])
+        self.assertEqual(g['required_assets'],3);self.assertEqual(g['verified_assets'],3)
+        self.assertEqual(g['target_assets'],45);self.assertEqual(g['uncovered_target_assets'],42)
+        self.assertEqual([x['instrument_id'] for x in g['synthetic_entries']],['G20','G21'])
+        self.assertEqual(got.pools['etf']['status'],'NOT_RUN_EVIDENCE_INCOMPLETE')
+        self.assertEqual(got.pools['etf']['reason'],'FORMAL_A_NO_AUTHORIZED_ASSETS_IN_POOL')
+        self.assertFalse(got.serialized()['formal_A_board_complete']);self.assertIsNone(got.actual_pool('global'))
+        missing=board._consume(replace(scoped,evaluations=scoped.evaluations[:-1]),NOW,synthetic=True,authorized_assets=allowed)
+        self.assertIsNone(missing.pools['global']['entries']);self.assertIsNone(missing.pools['global']['displayed_assets'])
+        self.assertEqual(missing.pools['global']['missing_or_unresolved_assets'],1)
+        self.assertEqual(board._consume(f,NOW,synthetic=True,authorized_assets=allowed).diagnostics['reason'],'FORMAL_A_ROSTER_SCOPE_MISMATCH')
+        with tempfile.TemporaryDirectory() as tmp:
+            for assets in ((),('G30',),('G04',),('A01',)):
+                self.assertEqual(board.production_current(Path(tmp),assets=assets,analysis_at=NOW).diagnostics['reason'],'FORMAL_A_AUTHORIZED_SCOPE_INVALID_OR_FROZEN')
+        # Renderer contract fixture ONLY (not an actual producer/inventory).
+        # A complete authorized range must not lead the full-market bool.
+        partial={'status':'PARTIAL_VERIFIED_SCOPE','entries':[],'displayed_assets':0,'verified_assets':3,'required_assets':3,'target_assets':45,'uncovered_target_assets':42}
+        demo=board._BoardResult('PRIVATE_CURRENT_PRODUCT',{'global':partial,'etf':got.pools['etf']},{'fixture_only':True})
+        self.assertEqual(demo.serialized()['status'],'PARTIAL_VERIFIED_SCOPE')
+        self.assertFalse(demo.serialized()['formal_market_inventory_complete'])
+        d={'lane':'PRIVATE_CURRENT_PRODUCT','boards':{'new':{'global':[],'etf':[]},'old':{'global':[],'etf':[]}},
+           'generated_at_utc':NOW.isoformat(),'pool_coverage':{'global':{'coverage':'PARTIAL','ranking_status':'PARTIAL_SCOPE_ONLY'},'etf':{'coverage':'NOT_RUN','ranking_status':'NOT_RUN'}},
+           'pair_rows':[],'coverage':[],'safe_summary':{}}
+        html=''.join(report._render_lines(d,formal_board=demo))
+        self.assertIn('仅已验合法授权范围，非全市场',html)
+        self.assertIn('未覆盖 42 个，不代表全市场完整',html)
+        self.assertIn('完整已验范围中无正式合格机会，不代表未覆盖市场',html)
+        self.assertEqual(report.private_board_status(d)['global']['A_formal']['status'],'NOT_RUN_EVIDENCE_INCOMPLETE')
+
     def test_actual_consumer_checks_exact_current_plan_clock_not_just_source_flag(self):
         f=fixture();item=next(x for x in f.evaluations if x.asset['instrument_id']=='G20')
         base=next(x for x in roster_rows() if x['instrument_id']=='G20')

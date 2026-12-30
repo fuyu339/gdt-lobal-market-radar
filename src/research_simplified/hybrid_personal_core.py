@@ -302,7 +302,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     built['formal_A_board']=a_status
     built['formal_v2_execution']=formal_execution
     built['safe_summary']['formal_v2_execution']=formal.safe_summary(formal_execution)
-    built['safe_summary']['formal_A_board']={p:{k:a_status['pools'][p][k] for k in ('status','displayed_assets')} for p in ('global','etf')}
+    built['safe_summary']['formal_A_board']={p:{k:a_status['pools'][p][k] for k in ('status','displayed_assets','verified_assets','required_assets','target_assets','uncovered_target_assets') if k in a_status['pools'][p]} for p in ('global','etf')}
     formal_gaps['formal_v2_execution']=formal.safe_summary(formal_execution)
     formal_gaps['A_B_board_status']=paired.private_board_status(built,formal_board=current_a)
     scored=time.perf_counter()

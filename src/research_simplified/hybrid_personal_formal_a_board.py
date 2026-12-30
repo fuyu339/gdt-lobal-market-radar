@@ -48,10 +48,11 @@ class _BoardResult:
     diagnostics:dict
     def actual_pool(self,pool):
         row=self.pools[pool]
-        return row if self.lane=='PRIVATE_CURRENT_PRODUCT' and row['status']=='CURRENT_FORMAL_A_COMPLETE' else None
+        return row if self.lane=='PRIVATE_CURRENT_PRODUCT' and row['status'] in ('CURRENT_FORMAL_A_COMPLETE','PARTIAL_VERIFIED_SCOPE') else None
     def serialized(self):
-        complete=all(self.actual_pool(k) is not None for k in ('global','etf'))
-        return {'status':'CURRENT_FORMAL_A_COMPLETE' if complete else 'CURRENT_FORMAL_A_INCOMPLETE',
+        complete=all(self.pools[k]['status']=='CURRENT_FORMAL_A_COMPLETE' and self.actual_pool(k) is not None for k in ('global','etf'))
+        any_verified=any(self.actual_pool(k) is not None for k in ('global','etf'))
+        return {'status':'CURRENT_FORMAL_A_COMPLETE' if complete else 'PARTIAL_VERIFIED_SCOPE' if any_verified else 'CURRENT_FORMAL_A_INCOMPLETE',
                 'formal_market_inventory_complete':complete,'formal_A_board_complete':complete,
                 'pools':self.pools,'diagnostics':self.diagnostics,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
 
@@ -114,12 +115,18 @@ def _consume(batch,analysis_at,*,synthetic=False,authorized_assets=None):
     if type(batch)is not CurrentInventory or batch.lane!=lane or _time(batch.decision_at)!=cut or type(batch.evaluations)is not tuple:
         return _unknown('FORMAL_A_RUNTIME_INVENTORY_NOT_CURRENT_OR_TYPED')
     bases={a['instrument_id']:a for a in roster_rows()}
+    # The authorized universe is fixed by the independently controlled daily
+    # caller before collection/analysis, never inferred from producer rows.
+    # Synthetic full-roster controls can omit it; actual calls must supply it.
+    scope=set(bases) if synthetic and authorized_assets is None else set(authorized_assets or ())
+    if not scope or not scope<=bases.keys() or (not synthetic and not _scope_allowed(scope,bases)):
+        return _unknown('FORMAL_A_AUTHORIZED_SCOPE_INVALID_OR_FROZEN')
     rows={};bad={};seen=set()
     for item in batch.evaluations:
         if type(item)is not CurrentAssetEvaluation or not isinstance(item.asset,dict):
             return _unknown('FORMAL_A_RUNTIME_INVENTORY_NOT_CURRENT_OR_TYPED')
         aid=item.asset.get('instrument_id')
-        if aid not in bases or (not synthetic and (authorized_assets is None or aid not in authorized_assets)):return _unknown('FORMAL_A_ROSTER_SCOPE_MISMATCH')
+        if aid not in scope:return _unknown('FORMAL_A_ROSTER_SCOPE_MISMATCH')
         if aid in seen:
             bad[aid]='FORMAL_A_DUPLICATE_ASSET';rows.pop(aid,None);continue
         seen.add(aid)
@@ -128,24 +135,35 @@ def _consume(batch,analysis_at,*,synthetic=False,authorized_assets=None):
             bad[aid]=str(e) if str(e).startswith('FORMAL_A_') else 'FORMAL_A_RUNTIME_EVIDENCE_INVALID'
     pools={}
     for pool in ('global','etf'):
-        # Original global rank uses reserve fallback; an unproved reserve is
-        # not silently an empty reserve. Independent ETF coverage stays separate.
-        expected={a['instrument_id'] for a in bases.values() if a['pool']==pool or (pool=='global' and a['pool']=='reserve')}
-        if not expected<=rows.keys():
+        # All genuinely authorized current assets in this pool must be
+        # independently complete before any A ranking. A nonauthorized target
+        # or locked asset is never silently a completed negative. Reserve
+        # fallback only uses authorized, complete reserve members.
+        target={a['instrument_id'] for a in bases.values() if a['pool']==pool or (pool=='global' and a['pool']=='reserve')}
+        expected=target & scope
+        coverage={'verified_assets':len(expected&rows.keys()),'required_assets':len(expected),
+                  'target_assets':len(target),'uncovered_target_assets':len(target-rows.keys())}
+        if not expected or not expected<=rows.keys():
             pools[pool]={'status':'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None,'entries':None,
-                         'verified_assets':len(expected&rows.keys()),'required_assets':len(expected),
-                         'missing_or_unresolved_assets':len(expected-rows.keys())}
+                         **coverage,'missing_or_unresolved_assets':len(expected-rows.keys())}
+            if not expected:pools[pool]['reason']='FORMAL_A_NO_AUTHORIZED_ASSETS_IN_POOL'
             continue
         ranking=rank_boards([rows[a] for a in sorted(expected)])
         entries=ranking['boards'][pool+'_opportunities']
         # Keep exact original decision and selected plan, never new score math.
-        pools[pool]={'status':'SYNTHETIC_RANKING_REHEARSAL_ONLY' if synthetic else 'CURRENT_FORMAL_A_COMPLETE',
+        pools[pool]={'status':'SYNTHETIC_RANKING_REHEARSAL_ONLY' if synthetic else 'CURRENT_FORMAL_A_COMPLETE' if expected==target else 'PARTIAL_VERIFIED_SCOPE',
                      'displayed_assets':None if synthetic else len(entries),'entries':None if synthetic else entries,
                      'synthetic_entries':entries if synthetic else None,
-                     'verified_assets':len(expected),'required_assets':len(expected),
+                     **coverage,'authorized_scope_complete':True,'target_scope_complete':expected==target,
                      'excluded':ranking['excluded'],'reserve_used':ranking['reserve_used']}
     return _BoardResult(lane,pools,{'reason_counts':dict(Counter(bad.values())),
                                    'synthetic_only':synthetic,'decision_at':cut.isoformat()})
+
+def _scope_allowed(scope,universe):
+    from src.collectors import hybrid_personal_catalog as catalog
+    return bool(scope) and scope<=universe.keys() and not any(
+        a=='G30' or universe[a]['symbol'].replace('/','').upper() in catalog.PRIMARY+catalog.SIX_EXPANSION for a in scope)
+
 
 def production_current(directory,*,assets,analysis_at):
     """The only production route to the A consumer. The exact module and
@@ -157,11 +175,9 @@ def production_current(directory,*,assets,analysis_at):
     both A pools remain UNKNOWN. No caller callback or success bool accepted.
     """
     if directory is None:return _unknown('FORMAL_A_CURRENT_EVIDENCE_UNAVAILABLE')
-    from src.collectors import hybrid_personal_catalog as catalog
     wanted=tuple(assets);authorized=set(wanted)
     universe={a['instrument_id']:a for a in roster_rows()}
-    if (not wanted or len(wanted)!=len(authorized) or any(a not in universe for a in authorized) or
-        any(a=='G30' or universe[a]['symbol'].replace('/','').upper() in catalog.PRIMARY+catalog.SIX_EXPANSION for a in authorized)):
+    if len(wanted)!=len(authorized) or not _scope_allowed(authorized,universe):
         return _unknown('FORMAL_A_AUTHORIZED_SCOPE_INVALID_OR_FROZEN')
     try:
         from src.production.integration.current_inventory_producer import produce_actual_current_inventory

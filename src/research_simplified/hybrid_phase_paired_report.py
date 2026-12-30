@@ -370,7 +370,7 @@ def private_board_status(d,*,formal_board=None):
         # new verified A board. This presentation receives only the in-memory
         # consumer result from the current production call.
         actual=formal_board.actual_pool(pool) if type(formal_board)is _BoardResult else None
-        if actual is not None:return {'status':actual['status'],'displayed_assets':actual['displayed_assets']}
+        if actual is not None:return {k:actual[k] for k in ('status','displayed_assets','verified_assets','required_assets','target_assets','uncovered_target_assets')}
         return {'status':'PARTIAL_FORMAL_PATHS_NOT_UNIVERSE' if pool in actual_pools else 'NOT_RUN_EVIDENCE_INCOMPLETE','displayed_assets':None}
     return {pool:{'A_formal':formal_state(pool),
         'B_basic_candidate':{'status':d['pool_coverage'][pool]['ranking_status'],
@@ -395,12 +395,13 @@ def _render_lines(d,*,formal_board=None):
             b=states[pool]['B_basic_candidate']
             ast=states[pool]['A_formal']
             a_status=('当前完整正式库存，按冻结资格及相关性规则排名，展示 '+esc(ast['displayed_assets'])+' 项。' if ast['status']=='CURRENT_FORMAL_A_COMPLETE' else
+                      '当期合法授权范围已全部验证，展示 '+esc(ast['displayed_assets'])+' 项；已验 '+esc(ast['verified_assets'])+'/'+esc(ast['target_assets'])+' 个目标资产，未覆盖 '+esc(ast['uncovered_target_assets'])+' 个，不代表全市场完整。' if ast['status']=='PARTIAL_VERIFIED_SCOPE' else
                       'NOT_RUN 证据不足，不能解释为零机会。' if ast['status']=='NOT_RUN_EVIDENCE_INCOMPLETE' else esc(ast['status'])+' 未完成全市场正式资格，不能解释为零机会。')
             yield '<h2>'+title+' A/B榜验收状态</h2><p>A榜（正式机会）：'+a_status+'B榜（当前私人基础候选，非原OQ科学验证）：'+esc(b['status'])+'；覆盖 '+esc(b['coverage'])+'；展示资产 '+esc(b['displayed_assets'])+'。下表仅新版可靠下界为B基础候选排名，其他为同批版本对照；PA、G1/G2、G3/G4、G5/G6才是四套独立阶段评分，不是四列历史版本。</p>'
-            if ast['status']=='CURRENT_FORMAL_A_COMPLETE':
+            if ast['status'] in ('CURRENT_FORMAL_A_COMPLETE','PARTIAL_VERIFIED_SCOPE'):
                 actual=formal_board.actual_pool(pool)
-                yield '<h3>'+title+'正式A榜 TOP10（完整当前库存）</h3>'
-                if not actual['entries']:yield '<p>完整已验范围中无正式合格机会。</p>'
+                yield '<h3>'+title+'正式A榜 TOP10（'+('全目标当前库存' if ast['status']=='CURRENT_FORMAL_A_COMPLETE' else '仅已验合法授权范围，非全市场')+'）</h3>'
+                if not actual['entries']:yield '<p>完整已验范围中无正式合格机会，不代表未覆盖市场。</p>'
                 for row in actual['entries']:
                     p=row['display_plan']
                     yield '<pre>'+esc({'资产':row['instrument_id'],'方向':row['formal_direction'],'策略':row['method_label'],'评分':row['rank_score'],
