@@ -26,7 +26,7 @@ class DailyViewScopeDetails(TestCase):
         # An altered detail cannot be emitted as exact same-event plan.
         p['trigger_condition']='TAMPERED'
         text=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='a'*64,synthetic=True).decode()
-        self.assertNotIn('TAMPERED',text);self.assertIn('当前UNKNOWN',text)
+        self.assertNotIn('TAMPERED',text);self.assertNotIn('参考毛RR 2',text);self.assertIn('当前UNKNOWN',text)
 
     def test_scope_count_does_not_use_roster_placeholders_or_reference_only(self):
         # Pure shape/aggregation fixture with no external data and no
@@ -40,3 +40,15 @@ class DailyViewScopeDetails(TestCase):
         expected=_observed_coverage(tbl,False)
         self.assertEqual(expected[None],(1,69,1));self.assertEqual(expected['global'],(1,37,1))
         self.assertEqual(expected['etf'],(0,24,0));self.assertIsNone(_observed_coverage(tbl,True))
+
+    def test_verified_early_reference_survives_missing_seven_path_receipt(self):
+        from tests.test_hybrid_private_daily_view import PrivateDailyView
+        d=PrivateDailyView().fixture();detail=d['pair_rows'][0]['detail'];detail.pop('known_seven_path_reference')
+        plan=detail['conditional_plan']
+        plan['early_reference_target_scenarios']=[{'path':'ZONE_LOWER','reference_entry':100,
+            'provisional_reference_stop':97,'known_subset_buffered_target':106,'gross_reference_RR':2,
+            'net_RR':None,'global_first_obstacle':None,'score_authority':False,
+            'scope':'EARLY_G12_REFERENCE_ONLY_KNOWN_LOCAL_EDGE_NOT_EFFECTIVE_FIRST_OBSTACLE'}]
+        plan['plan_sha256']=digest({k:x for k,x in plan.items()if k!='plan_sha256'})
+        text=render(d,analysis_at=PrivateDailyView.now,report_receipt_sha256='a'*64,synthetic=True).decode()
+        self.assertIn('提前局部情景',text);self.assertIn('参考毛RR 2',text);self.assertIn('正式净RR UNKNOWN',text)

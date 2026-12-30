@@ -154,32 +154,52 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
                     ('提前观察保护边界',plan.get('provisional_watch_boundary'))]))
             else:lines.append('   触发/失效及条件布局需原同事件证据；当前UNKNOWN。')
             seven=d.get('known_seven_path_reference')
-            if isinstance(seven,dict):
+            checked=False
+            if plan is not None and isinstance(seven,dict):
                 from .hybrid_math import digest
                 checked=(seven.get('schema')=='GDT_PRIVATE_KNOWN_SEVEN_PATH_REFERENCES_V1'
                     and seven.get('reference_sha256')==digest({k:v for k,v in seven.items()if k!='reference_sha256'})
                     and seven.get('candidate_id')==d.get('candidate_id') and seven.get('snapshot_id')==d.get('snapshot_id')
-                    and seven.get('plan_sha256')==(d.get('conditional_plan')or{}).get('plan_sha256')
-                    and seven.get('score_authority')is False and seven.get('global_first_obstacle')is None)
-                if checked:
-                    paths=seven.get('paths')or[]
-                    backup.need(type(paths)is list and len(paths)<=20,'DAILY_VIEW_B_PATH_SCOPE')
-                    for p in paths:
-                        lines.append('   条件路径 '+_line([('编号',p.get('path')),('状态',p.get('status')),
-                            ('参考入场',p.get('reference_entry')),('参考保护',p.get('reference_stop')),
-                            ('已证局部近障碍',p.get('nearest_known_raw_edge')),('障碍类型',p.get('nearest_known_raw_method')),
-                            ('风险距离',p.get('risk_distance')),('局部参考目标',p.get('known_subset_buffered_target')),('参考毛RR',p.get('gross_scenario_RR')),
-                            ('正式净RR',None)]))
-                    if paths:lines.append('   各路径独立或互斥，不合并收益；全局首障碍/正式目标及正式净RR未证。')
-                    else:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
-                else:lines.append('   原逐路径参考证据未核验，参考目标/RR保持UNKNOWN。')
-            else:
-                if plan is not None:
+                    and seven.get('plan_sha256')==plan.get('plan_sha256')
+                    and seven.get('score_authority')is False and seven.get('global_first_obstacle') is None)
+            shown=0
+            if checked:
+                paths=seven.get('paths')or[]
+                backup.need(type(paths)is list and len(paths)<=20,'DAILY_VIEW_B_PATH_SCOPE')
+                for p in paths:
+                    lines.append('   条件路径 '+_line([('编号',p.get('path')),('状态',p.get('status')),
+                        ('参考入场',p.get('reference_entry')),('参考保护',p.get('reference_stop')),
+                        ('已证局部近障碍',p.get('nearest_known_raw_edge')),('障碍类型',p.get('nearest_known_raw_method')),
+                        ('风险距离',p.get('risk_distance')),('局部参考目标',p.get('known_subset_buffered_target')),('参考毛RR',p.get('gross_scenario_RR')),
+                        ('正式净RR',None)]))
+                    shown+=1
+                if paths:lines.append('   各路径独立或互斥，不合并收益；全局首障碍/正式目标及正式净RR未证。')
+            elif isinstance(seven,dict):
+                lines.append('   原七路径参考证据未完整核验，不使用该逐路径目标/RR。')
+            if plan is not None and not shown:
+                # An earlier same-event plan may have explicitly verified
+                # local-only scenario arithmetic even without the seven-path
+                # receipt. Display its own sealed values, never call those
+                # a formal effective target/stop or known executable net RR.
+                groups=(('early_reference_target_scenarios','EARLY_G12_REFERENCE_ONLY_KNOWN_LOCAL_EDGE_NOT_EFFECTIVE_FIRST_OBSTACLE','提前局部情景'),
+                        ('conditional_local_target_scenarios','KNOWN_CURRENT_LOCAL_EDGE_IF_RETAINED_NOT_EFFECTIVE_FIRST_OBSTACLE','条件局部情景'))
+                for key,scope,label in groups:
+                    scenarios=plan.get(key)or[]
+                    backup.need(type(scenarios)is list and len(scenarios)<=20,'DAILY_VIEW_LOCAL_SCENARIO_SCOPE')
+                    for p in scenarios:
+                        if (p.get('scope')!=scope or p.get('score_authority')is not False
+                                or p.get('net_RR') is not None or p.get('global_first_obstacle') is not None):continue
+                        lines.append('   '+label+' '+_line([('编号',p.get('path')),('参考入场',p.get('reference_entry')),
+                            ('条件/临时保护',p.get('provisional_reference_stop',p.get('conditional_protection'))),
+                            ('局部参考目标',p.get('reference_target',p.get('known_subset_buffered_target'))),
+                            ('参考毛RR',p.get('gross_reference_RR',p.get('gross_scenario_RR'))),('正式净RR',None)]))
+                        shown+=1
+                if not shown:
                     for p in list(plan.get('reference_entry_paths')or[])+list(plan.get('provisional_watch_paths')or[]):
                         lines.append('   参考路径 '+_line([('编号',p.get('path')),('参考入场',p.get('reference_price')),
                             ('条件/临时保护',p.get('provisional_boundary',plan.get('conditional_model_protection'))),
                             ('条件',p.get('condition')),('正式净RR',None)]))
-                lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
+            if not shown:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
         if not b:lines.append('本次未展示B候选；覆盖缺口仍保留，不能解释为全市场无机会。')
         lines+=['Attention TOP10（独立关注，不代替A或B）：'+_line([('状态',att.get('coverage')),
                 ('已验资产',att.get('verified_asset_count'))])]

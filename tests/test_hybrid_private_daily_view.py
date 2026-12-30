@@ -12,8 +12,12 @@ from src.research_simplified.hybrid_math import digest
 class PrivateDailyView(TestCase):
     now=datetime(2026,12,30,22,tzinfo=timezone.utc);day='2026-12-31'
     def fixture(self):
+        plan={'schema':'GDT_PRIVATE_CONDITIONAL_PLAN_V1','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED',
+             'candidate_id':'selected','snapshot_id':'snap','actual_order':False,'actual_entry':None,'actual_stop':None,
+             'score_authority':False,'formal_trade_eligible':None}
+        plan['plan_sha256']=digest(plan)
         seven={'schema':'GDT_PRIVATE_KNOWN_SEVEN_PATH_REFERENCES_V1','candidate_id':'selected','snapshot_id':'snap',
-             'plan_sha256':'plan','score_authority':False,'global_first_obstacle':None,
+             'plan_sha256':plan['plan_sha256'],'score_authority':False,'global_first_obstacle':None,
              'paths':[{'path':'conditional1','status':'CONDITIONAL_KNOWN_ROLE_SUBSET_IF_RETAINED','reference_entry':100,
                        'reference_stop':97,'known_subset_buffered_target':106,'gross_scenario_RR':2}]}
         seven['reference_sha256']=digest(seven)
@@ -27,7 +31,7 @@ class PrivateDailyView(TestCase):
                 'independent_attention':{'coverage':'UNKNOWN','verified_asset_count':0,'global_attention':[],'etf_attention':[]},
                 'pair_rows':[{'asset':'SYNTHETIC_A','candidate_id':'selected','period':'D1','phase':'EARLY',
                   'new':{'score_lower':75,'display_eligible':True},'detail':{'candidate_id':'selected','snapshot_id':'snap',
-                    'conditional_plan':{'plan_sha256':'plan'},'known_seven_path_reference':seven}},
+                    'conditional_plan':plan,'known_seven_path_reference':seven}},
                     {'asset':'SYNTHETIC_B','candidate_id':'NOT_SELECTED','new':{'score_lower':99,'display_eligible':True},'detail':{'private_name':'NEVER_PRINT'}}]}
     def test_synthetic_view_only_existing_rank_and_readable_private_backup(self):
         with TemporaryDirectory() as td:
