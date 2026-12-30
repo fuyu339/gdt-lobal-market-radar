@@ -8,7 +8,7 @@ from datetime import datetime,timezone
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
-import json,re,sqlite3
+import json,re,sqlite3,time,resource,sys
 import pandas as pd
 from src.collectors import hybrid_twelve_current as intake,hybrid_twelve_owner as owner
 from src.indicators import compute_indicators
@@ -193,6 +193,7 @@ def formal_gap_summary(pair_rows):
         'conditional_gross_is_not_formal_net':True,'M5':'LOCKED'}
 
 def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
+    started=time.perf_counter()
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
     model.verify_definition();scopes=[];summaries=[];errors={};analysis_at=datetime.now(timezone.utc)
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True))as c:
@@ -210,6 +211,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
                     s,info=scan_scope(v,ps.get('D1'),h4=ps.get('H4'),private_root=root);scopes.append(s);summaries.append(info)
                 except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
     require(bool(scopes),'NO_ADMITTED_SCOPE')
+    scanned=time.perf_counter()
     built=paired._build(scopes,synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
     formal_gaps=formal_gap_summary(built['pair_rows'])
     from .hybrid_conditional_cost_capacity import summarize as summarize_cost_capacity
@@ -217,5 +219,8 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
     tails=[i['cutoff_diagnostic'] for i in summaries]
     formal_gaps['market_tail']={'required_scopes':2*len(assets),'observed_scopes':len(tails),'nominal_latest_verified_scopes':sum(t.get('source_nominal_latest_verified') is True for t in tails),'requestable_cutoff_verified_scopes':sum(t.get('source_requestable_cutoff_verified') is True for t in tails),'nominal_status_counts':dict(Counter(t.get('nominal_status','UNKNOWN') for t in tails)),'unavailable_scope_count':2*len(assets)-len(tails),'actual_latest_market_verified':False}
     formal_gaps['A_B_board_status']=paired.private_board_status(built)
+    scored=time.perf_counter()
     saved=paired._write(built,Path(output));safe=saved['safe_summary']
-    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'formal_net_RR':'UNKNOWN','formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
+    written=time.perf_counter()
+    metrics={'scan_seconds':scanned-started,'score_rank_and_diagnostics_seconds':scored-scanned,'report_write_seconds':written-scored,'core_total_seconds':written-started,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'source_sqlite_bytes':db.stat().st_size,'logical_report_bytes':sum(p.stat().st_size for p in Path(output).iterdir() if p.is_file())}
+    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':'UNKNOWN','formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}

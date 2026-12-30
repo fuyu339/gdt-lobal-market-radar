@@ -3,7 +3,7 @@ from contextlib import contextmanager,closing
 from datetime import datetime,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import argparse,fcntl,json,os,sqlite3,stat,uuid,tempfile
+import argparse,fcntl,json,os,sqlite3,stat,uuid,tempfile,shutil,time,resource,sys
 from . import hybrid_simple_backup as backup
 from . import hybrid_personal_core as core
 from . import hybrid_phase_segmented_archive_v2 as segments
@@ -133,7 +133,10 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
     day=_stamp(now)
     result={'status':'NOT_RUN','day':day,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','capture':None,'report':None,'backup':None}
     with daily_lock(state):
+        hydrate_started=time.perf_counter()
+        disk_before=shutil.disk_usage(state).free
         h=backup.hydrate(state,store,DATA,extra_databases=EXTRA)
+        hydrated=time.perf_counter()
         result['hydrate']=h['status']
         if h['status']=='NO_BACKUP_NEW_DATABASE' and not allow_new:raise ValueError('INITIAL_STATE_REQUIRES_EXPLICIT_SEED')
         # Do not mark complete before existing persisted data has been recovered.
@@ -152,7 +155,9 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
                 try:result['after_report_expansion']=_resume_committed_expansion(state,store,data,reports,day,h,credential_getter,registered,capture)
                 except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}
             return result
+        capture_started=time.perf_counter()
         outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock',**capture_opts)
+        captured=time.perf_counter()
         admitted=tuple(outcome.get('expansion_assets',())) if registered else ()
         if registered is not None and outcome['status'] in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL') and any(scope.get('incremental') is True for scope in registered[0]['scopes'].values()):
             # Existing FX daily first, then registered previously captured
@@ -188,13 +193,18 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         # Status DB is also backed up. A report failure must not discard completed capture/debits.
         output=reports/(day+'-'+uuid.uuid4().hex)
         report_files=[]
+        scan_started=time.perf_counter();scan_elapsed=None;archive_elapsed=None
         try:
             d=scan(data,scan_assets,output,**({'registered_expansion':registered} if admitted else {}))
-            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors','formal_gap_summary')}
+            scan_elapsed=time.perf_counter()-scan_started
+            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors','formal_gap_summary','runtime_metrics')}
             ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
-            if ready:report_files=archive_report(output,d)
+            if ready:
+                archive_started=time.perf_counter();report_files=archive_report(output,d);archive_elapsed=time.perf_counter()-archive_started
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
             ready=False
+        # Private-only ordinary metrics: no new guard, no extra remote operation.
+        result['runtime_measurements']={'hydrate_seconds':hydrated-hydrate_started,'daily_capture_seconds':captured-capture_started,'scan_and_report_seconds':scan_elapsed,'archive_and_verify_seconds':archive_elapsed,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'disk_free_before_bytes':disk_before,'disk_free_before_publish_bytes':shutil.disk_usage(state).free,'local_db_bytes':sum((data/name).stat().st_size for name in (DATA,*EXTRA) if (data/name).is_file()),'archive_physical_file_bytes':sum(p.stat().st_size for p in report_files),'recorded_before_publish_utc':datetime.now(UTC).isoformat()}
         # Detailed diagnostic is private backup content, never public Actions stdout.
         summary=reports/(output.name+'.run-summary.json')
         backup.write(summary,backup.canonical({**result,'status':'PRIVATE_REPORT_READY' if ready else 'PRIVATE_DATA_ONLY'}))
@@ -202,7 +212,9 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         with backup.locked(state):
             _set(data,day,'READY_WITH_REPORT' if ready else 'PARTIAL_DATA_ONLY')
             try:
+                publish_started=time.perf_counter()
                 result['backup']=backup.publish_locked(state,store,DATA,report_files,extra_databases=EXTRA)
+                result['backup']['measured_publish_seconds']=time.perf_counter()-publish_started
             except BaseException:
                 _set(data,day,'BACKUP_FAILED')
                 raise
