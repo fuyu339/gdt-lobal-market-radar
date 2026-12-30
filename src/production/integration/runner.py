@@ -72,6 +72,7 @@ class RuntimeInventoryProof:
     catalogs:dict
     slot_evaluations:tuple
     gr_lifecycle_inputs:tuple=()
+    lifecycle_component_inputs:tuple=()
 
 @dataclass(frozen=True)
 class VerifiedAssetContexts:
@@ -185,8 +186,10 @@ def _runtime_inventory_review(contexts,asset,frames,snapshot_id,cutoff,rules_has
         # recomputed against this actual prefix; never elevate their partial
         # proof into the full historical/event or current live inventory gate.
         gr_review=audit_gr_lifecycle_components(req,frames,proof.gr_lifecycle_inputs)
+        from src.production.integration.lifecycle_component_runtime import audit_lifecycle_components
+        component_review=audit_lifecycle_components(req,frames,asset,proof.catalogs,proof.lifecycle_component_inputs,cutoff=cutoff,rules_hash=rules_hash)
         r=bind_verified_replay(req,proof.slot_evaluations,asset=asset,frames=frames,cutoff=cutoff,rules_hash=rules_hash,replay_envelopes=contexts.first_run_replay)
-        return {**result,"status":"BLOCKED","reason":"INDEPENDENT_LIVE_AND_EVENT_MAPPING_NOT_RUN","g_reverse_lifecycle_components":gr_review,
+        return {**result,"status":"BLOCKED","reason":"INDEPENDENT_LIVE_AND_EVENT_MAPPING_NOT_RUN","g_reverse_lifecycle_components":gr_review,"pa_g_lifecycle_components":component_review,
                 "historical_requirements_sha256":req.get("requirements_sha256"),"historical_slot_count":len(req.get("slots",[])),
                 "historical_coverage_state":r.get("status"),"details":r.get("reasons",[])}
     except (ValueError,TypeError,KeyError,AttributeError) as exc:
