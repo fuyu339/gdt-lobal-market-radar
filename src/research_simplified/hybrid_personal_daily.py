@@ -116,12 +116,13 @@ def _resume_committed_expansion(state,store,data,reports,day,hydrate,credential_
         return advance(state,store,data,files,credential_getter,registered,capture,database=DATA,extra_databases=EXTRA)
 
 
-def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False,report_committed=None,enable_treasury_reference=False):
+def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False,report_committed=None,enable_treasury_reference=False,core_workers=1):
     """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
 
     Only GitHub's single production concurrency group may call cloud mode.
     Local daily lock covers this sequence; shared production.lock covers DB mutations.
     """
+    if type(core_workers)is not int or core_workers not in (1,2):raise ValueError("PERSONAL_CORE_WORKERS")
     now=now or datetime.now(UTC)
     if advance_registered_expansion or enable_registered_expansion:
         original_getter=credential_getter
@@ -204,6 +205,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         scan_started=time.perf_counter();scan_elapsed=None;archive_elapsed=None
         try:
             scan_opts={'registered_expansion':registered} if admitted else {}
+            if core_workers==2:scan_opts['workers']=2
             if result.get('reference_context',{}).get('kind')=='REFERENCE_ONLY':scan_opts['reference_context']=result['reference_context']
             d=scan(data,scan_assets,output,**scan_opts)
             scan_elapsed=time.perf_counter()-scan_started
@@ -298,11 +300,12 @@ def _hosted_report_committed():
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--state',required=True,type=Path);p.add_argument('--credentials',required=True,type=Path)
-    p.add_argument('--registered-price',action='store_true');p.add_argument('--price-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--expansion-rights',type=Path);p.add_argument('--metadata-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true');p.add_argument('--treasury-reference',action='store_true')
+    p.add_argument('--registered-price',action='store_true');p.add_argument('--price-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--expansion-rights',type=Path);p.add_argument('--metadata-batch',choices=tuple(collector.EXPANSION_BATCHES));p.add_argument('--schedule');p.add_argument('--manual',action='store_true');p.add_argument('--allow-new',action='store_true');p.add_argument('--expanded-private',action='store_true');p.add_argument('--recover-private',action='store_true');p.add_argument('--treasury-reference',action='store_true');p.add_argument('--core-workers',type=int,choices=(1,2),default=1)
     a=p.parse_args(argv)
     try:
         if not a.manual and not schedule_eligible(datetime.now(UTC),a.schedule):
             print(json.dumps({'status':'OTHER_SEASON_SKIP','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}));return 0
+        if a.core_workers==2 and (not a.expanded_private or a.metadata_batch is not None or a.price_batch is not None):raise ValueError('PERSONAL_CORE_WORKERS_DAILY_ONLY')
         if a.treasury_reference and (not a.expanded_private or a.metadata_batch is not None or a.price_batch is not None or a.recover_private):raise ValueError('TREASURY_REFERENCE_DAILY_ONLY')
         if a.recover_private and (not a.manual or a.allow_new):raise ValueError('RECOVERY_NOT_INITIAL_SEED')
         if a.metadata_batch is not None and (not a.manual or a.allow_new or a.recover_private):raise ValueError('METADATA_MANUAL_EXISTING_ONLY')
@@ -318,9 +321,13 @@ def main(argv=None):
             r=run_metadata(a.state,store,_cloud_secret,batch=a.metadata_batch)
         elif a.recover_private:
             from .hybrid_simple_mac_recovery import cloud_receive_and_run
-            r=cloud_receive_and_run(a.state,store,_cloud_secret,run_daily=run_expanded if a.expanded_private else run)
+            fn=run_expanded if a.expanded_private else run
+            if a.core_workers==2:
+                from functools import partial
+                fn=partial(fn,core_workers=2)
+            r=cloud_receive_and_run(a.state,store,_cloud_secret,run_daily=fn)
         else:
-            r=(run_expanded(a.state,store,_cloud_secret,allow_new=a.allow_new,report_committed=_hosted_report_committed,**({'enable_treasury_reference':True} if a.treasury_reference else {})) if a.expanded_private else run(a.state,store,_cloud_secret,allow_new=a.allow_new))
+            r=(run_expanded(a.state,store,_cloud_secret,allow_new=a.allow_new,report_committed=_hosted_report_committed,**({'enable_treasury_reference':True} if a.treasury_reference else {}),**({'core_workers':2} if a.core_workers==2 else {})) if a.expanded_private else run(a.state,store,_cloud_secret,allow_new=a.allow_new))
         # Hosted public repository logs reveal only generic execution status.
         # The detailed aggregate/report stays in the private Drive manifest.
         print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP','METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','EXPANSION_FIRST_READ_NO_REPLAY') else 3

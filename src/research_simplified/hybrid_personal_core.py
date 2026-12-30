@@ -3,7 +3,7 @@ Native capture formats are revalidated against original responses. No formal
 execution authority or historical publication-time claim is inferred.
 """
 from contextlib import closing
-from collections import Counter
+from collections import Counter,deque
 from datetime import datetime,timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -48,7 +48,7 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None,regi
             require((r.get('personal_scope')=='GDT_USER_20261230_PRIVATE_PERSONAL' and r.get('actual_network_verified') is True and r.get('source_owner_registered') is False) or admitted_seed(c,asset,period,sid,r),'PERSONAL_CAPTURE_MARKER')
         require((r['scope_id'],r['asset'],r['period'],r['request_start'],r['request_end'],r['plan_sha256'])==(sid,asset,period,lo,hi,ps),'CAPTURE_RECEIPT_IDENTITY')
         if expansion:require(r.get('expansion_rights_sha256')==grant_pin and r.get('expansion_provider_entitlement_sha256')==grant['provider_entitlement_evidence_sha256'] and r.get('private_only') is True and r['request_plan'].get('personal_expansion') is True,'EXPANSION_CAPTURE_BINDING')
-        cap=datetime.fromisoformat(r['captured_at_utc']);require(cap<=datetime.now(timezone.utc),'CAPTURE_FUTURE')
+        cap=datetime.fromisoformat(r['captured_at_utc']);require(cap<=(analysis_at or datetime.now(timezone.utc)),'CAPTURE_FUTURE')
         v,rows,bad=intake.validate_response(raw,r['request_plan'],cap)
         exclude={'schema','rights_receipt_sha256','account_lease_receipt_sha256','actual_network_verified','source_owner_registered'}
         require(all(v[k]==r.get(k) for k in v if k not in exclude),'RAW_RECEIPT_PARITY')
@@ -99,7 +99,8 @@ def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
     return {**counts,'status':'H4_ADVISORY_EVALUATED','candidate_statuses':dict(Counter(e['h4_aux_obstacle_status'] for e in selected))}
 
 
-def scan_scope(source,daily,*,h4=None,private_root=None):
+def scan_scope(source,daily,*,h4=None,private_root=None,analysis_at=None,broker_context=None):
+    analysis_at=analysis_at or datetime.now(timezone.utc)
     a=source['asset'];period=source['period']
     from src.collectors import hybrid_personal_crypto as crypto
     is_crypto=source.get('crypto_source')==crypto.CLOCK
@@ -137,22 +138,22 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
     if daily is not None and not is_crypto:
         # Preserve completed-bar cutoff and distinguish conditional context.
         try:
-            k,crows=evaluate_daily_candidates(daily,asset=a,instrument=symbol,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,execution_period=period)
+            k,crows=evaluate_daily_candidates(daily,asset=a,instrument=symbol,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=analysis_at,details=details,synthetic=False,execution_period=period)
             for e in details:e['candidate_higher_context']=crows[e['candidate_id']]
             ctx['context_counts']=k['counts']
         except (ValueError,TypeError,KeyError,ArithmeticError):ctx['context_counts']='UNKNOWN'
         try:
-            hs,hrows=higher_obstacles(daily,asset=a,instrument=symbol,source=intake.PROVIDER,execution_period=period,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,retain_inventory=True,v2_neutral_density=True)
+            hs,hrows=higher_obstacles(daily,asset=a,instrument=symbol,source=intake.PROVIDER,execution_period=period,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=analysis_at,details=details,synthetic=False,retain_inventory=True,v2_neutral_density=True)
             hr=hs.pop('private_path_inventory_receipt',None)
             for e in details:e['higher_obstacle_diagnostic']=hrows[e['candidate_id']]
             ctx['higher_counts']=hs['counts']
         except (ValueError,TypeError,KeyError,ArithmeticError):ctx['higher_counts']='UNKNOWN'
     if is_crypto:ctx['crypto_utc_higher_context']=crypto.utc_higher(daily,source)
     if period=='D1' and not is_crypto:
-        ctx['h4_aux_obstacle_counts']=attach_h4_auxiliary(source,h4,details,analysis_at=datetime.now(timezone.utc))
-    if private_root is not None and not is_crypto:
+        ctx['h4_aux_obstacle_counts']=attach_h4_auxiliary(source,h4,details,analysis_at=analysis_at)
+    if (private_root is not None or broker_context is not None) and not is_crypto:
         from .hybrid_private_broker_context import load,apply
-        bc=load(private_root)
+        bc=broker_context if broker_context is not None else load(private_root,now=analysis_at)
         ctx['owner_broker_context_statuses']=dict(Counter(apply(e,bc)['status'] for e in details))
     require(all(e['formal_trade_eligible'] is None and e['actual_order'] is False and e['target'] is None and e['reference_RR'] is None for e in details),'FORMAL_UNPROVEN')
     hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
@@ -210,24 +211,74 @@ def treasury_reference_scopes(context):
     return out
 
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None):
+def _scan_asset(job):
+    asset,ps,analysis_at,bc=job
+    scopes=[];summaries=[];errors={}
+    for p,v in ps.items():
+        try:
+            s,info=scan_scope(v,ps.get('D1'),h4=ps.get('H4'),analysis_at=analysis_at,broker_context=bc)
+            scopes.append(s);summaries.append(info)
+        except (ValueError,TypeError,KeyError,ArithmeticError) as e:
+            errors[asset+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e)) else type(e).__name__
+    return scopes,summaries,errors
+
+
+def _worker_offline():
+    # Workers receive only already validated private data frames. They have
+    # no Drive/market role and must never access network or credentials.
+    import socket,os
+    for name in ("GDT_TWELVE_API_KEY","GDT_DRIVE_OAUTH_JSON","GDT_RUNTIME_FILE_ID","GH_TOKEN","GITHUB_TOKEN"):
+        os.environ.pop(name,None)
+    def deny(*args,**kwargs):raise OSError('PERSONAL_CORE_WORKER_OFFLINE')
+    socket.socket.connect=deny;socket.socket.connect_ex=deny
+    socket.create_connection=deny;socket.getaddrinfo=deny
+
+
+def _scan_jobs(jobs,workers):
+    require(type(workers) is int and workers in (1,2),'PERSONAL_CORE_WORKERS')
+    if workers==1:
+        for job in jobs:yield _scan_asset(job)
+        return
+    # Bounded two independent process workers. The parent alone owns the
+    # read transaction and validated input. FIFO guarantees original order;
+    # unexpected process failure is explicit, never silently replayed.
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+    with ProcessPoolExecutor(max_workers=2,mp_context=multiprocessing.get_context('spawn'),initializer=_worker_offline) as ex:
+        q=deque();it=iter(jobs)
+        for _ in range(2):
+            job=next(it,None)
+            if job is not None:q.append(ex.submit(_scan_asset,job))
+        while q:
+            yield q.popleft().result()
+            job=next(it,None)
+            if job is not None:q.append(ex.submit(_scan_asset,job))
+
+
+
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None):
     started=time.perf_counter()
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
-    model.verify_definition();scopes=[];summaries=[];errors={};analysis_at=datetime.now(timezone.utc)
+    model.verify_definition();scopes=[];summaries=[];errors={}
+    analysis_at=analysis_at or datetime.now(timezone.utc)
+    require(analysis_at.tzinfo is not None and analysis_at<=datetime.now(timezone.utc),'PERSONAL_CORE_ANALYSIS_CLOCK')
+    require(type(workers)is int and workers in (1,2),'PERSONAL_CORE_WORKERS')
+    from .hybrid_private_broker_context import load as broker_load
+    bc=broker_load(root,now=analysis_at)
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True))as c:
         c.execute('PRAGMA trusted_schema=OFF');c.execute('PRAGMA query_only=ON');c.execute('BEGIN')
         require(c.execute('PRAGMA quick_check').fetchone()==('ok',),'DB_INTEGRITY')
         require(dict(c.execute('SELECT k,v FROM identity'))=={'schema':'GDT_HYBRID_PRIVATE_CUSTODY_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},'DB_IDENTITY')
         from src.collectors import hybrid_personal_crypto as crypto
-        for a in assets:
-            ps={}
-            for p in ('D1','H4'):
-                try:ps[p]=crypto.load_source(c,a,p,registered_expansion,analysis_at) if a in crypto.ASSETS else load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at,registered_expansion=registered_expansion)
-                except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
-            for p,v in ps.items():
-                try:
-                    s,info=scan_scope(v,ps.get('D1'),h4=ps.get('H4'),private_root=root);scopes.append(s);summaries.append(info)
-                except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
+        def jobs():
+            for a in assets:
+                ps={}
+                for p in ('D1','H4'):
+                    try:ps[p]=crypto.load_source(c,a,p,registered_expansion,analysis_at) if a in crypto.ASSETS else load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at,registered_expansion=registered_expansion)
+                    except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
+                yield a,ps,analysis_at,bc
+        for ss,ii,ee in _scan_jobs(jobs(),workers):
+            scopes.extend(ss);summaries.extend(ii);errors.update(ee)
     require(bool(scopes),'NO_ADMITTED_SCOPE')
     scanned=time.perf_counter()
     built=paired._build(scopes+treasury_reference_scopes(reference_context),synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
@@ -240,5 +291,5 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     scored=time.perf_counter()
     saved=paired._write(built,Path(output));safe=saved['safe_summary']
     written=time.perf_counter()
-    metrics={'scan_seconds':scanned-started,'score_rank_and_diagnostics_seconds':scored-scanned,'report_write_seconds':written-scored,'core_total_seconds':written-started,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'source_sqlite_bytes':db.stat().st_size,'logical_report_bytes':sum(p.stat().st_size for p in Path(output).iterdir() if p.is_file())}
+    metrics={'analysis_cutoff_utc':analysis_at.isoformat(),'workers':workers,'peak_child_process_RSS_bytes':resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'scan_seconds':scanned-started,'score_rank_and_diagnostics_seconds':scored-scanned,'report_write_seconds':written-scored,'core_total_seconds':written-started,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'source_sqlite_bytes':db.stat().st_size,'logical_report_bytes':sum(p.stat().st_size for p in Path(output).iterdir() if p.is_file())}
     return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':'UNKNOWN','formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
