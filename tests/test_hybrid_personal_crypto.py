@@ -237,7 +237,7 @@ class PersonalCrypto(unittest.TestCase):
         from src.research_simplified.hybrid_current_kernel import _frame_digest,_calculate_bound
         from src.research_simplified.hybrid_nonhorizontal_roles import _bind
         from src.research_simplified.hybrid_g3456_kernel import Scope
-        t=pd.date_range('2026-11-01',periods=250,freq='4h',tz='UTC')
+        t=pd.date_range('2026-06-01',periods=250,freq='4h',tz='UTC')
         f=pd.DataFrame({'open':[2.]*250,'high':[3.]*250,'low':[1.]*250,'close':[2.]*250,'is_closed':[True]*250},index=t)
         h=_frame_digest(f)[1];cap=(t[-1]+pd.Timedelta(hours=5)).isoformat()
         with self.assertRaisesRegex(ValueError,'CURRENT_H4_NATIVE_WALL_PHASE'):
@@ -245,3 +245,6 @@ class PersonalCrypto(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'NONHORIZONTAL_NATIVE_WALL_PHASE'):
             _bind(f,Scope('EURJPY',intake.PROVIDER,'H4',cap,h),False)
         self.assertEqual(_bind(f,Scope('BTCUSDT',crypto.CLOCK,'H4',cap,h),False)[1],h)
+        fx=f.copy();fx.index=fx.index+pd.Timedelta(hours=1);fxh=_frame_digest(fx)[1];fxcap=(fx.index[-1]+pd.Timedelta(hours=5)).isoformat()
+        self.assertEqual(_bind(fx,Scope('EURJPY',intake.PROVIDER,'H4',fxcap,fxh),False)[1],fxh)
+        with self.assertRaisesRegex(ValueError,'NONHORIZONTAL_NATIVE_WALL_PHASE'):_bind(fx,Scope('BTCUSDT',crypto.CLOCK,'H4',fxcap,fxh),False)
