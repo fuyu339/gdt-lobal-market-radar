@@ -1,0 +1,12 @@
+2026-12-30T13:13:04.664226799Z
+Python 3.12.16
+test_future_quote_and_same_bar_ambiguity (test_gb_confirmed_quote_v2.TestGBConfirmedQuote.test_future_quote_and_same_bar_ambiguity) ... ok
+test_g3_g4_clean_sixth_expiry (test_gb_confirmed_quote_v2.TestGBConfirmedQuote.test_g3_g4_clean_sixth_expiry) ... ok
+test_missing_quote_omission_and_actual_reject (test_gb_confirmed_quote_v2.TestGBConfirmedQuote.test_missing_quote_omission_and_actual_reject) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 1.064s
+
+OK
+2026-12-30T13:13:06.294223450Z
+exit=0
