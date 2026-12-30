@@ -24,9 +24,10 @@ class TestPrivateAttentionDailyEntry(TestCase):
                 self.assertEqual(status,'FORMAL_V2_INPUT_MATERIALIZED_NOT_ADMITTED')
                 self.assertTrue((folder/'attention-trust.json').is_file());self.assertFalse((folder/'trust.json').exists())
                 with patch('src.production.integration.formal_v2_transport.load_actual_evidence',side_effect=AssertionError('trade packet must not be loaded')):
-                    r=produce_private_current_attention(folder,assets=('G18',),analysis_at=now)
+                    with patch('src.production.structure.formal_raw_role_state.observe_actual_raw_roles',side_effect=AssertionError('unproved raw role must not persist')):
+                        r=produce_private_current_attention(folder,assets=('G18',),analysis_at=now,state_db=state/'daily-runs.sqlite')
                 self.assertEqual(r['coverage'],'UNKNOWN');self.assertEqual(r['verified_asset_count'],0);self.assertFalse(r['actual_A_board_complete'])
-                self.assertIn('G18',r['input_blockers'])
+                self.assertIn('G18',r['input_blockers']);self.assertEqual(r['raw_role_observations'],[]);self.assertFalse((state/'daily-runs.sqlite').exists())
             self.assertFalse(folder.exists())
     def test_private_report_independent_attention_unknown_B_remains(self):
         d={'lane':'PRIVATE_CURRENT_PRODUCT','generated_at_utc':'2026-12-30T00:00:00+00:00','boards':{'new':{'global':[{'symbol':'SYNTH','strategy':'G6','direction':'short','score_lower':60.6,'direction_conflict':False}],'etf':[]},'old':{'global':[],'etf':[]}},'pool_coverage':{'global':{'coverage':'PARTIAL','ranking_status':'PARTIAL_SCOPE_ONLY'},'etf':{'coverage':'NOT_RUN','ranking_status':'NOT_RUN'}},'pair_rows':[],'coverage':[],'safe_summary':{},'stage_score_definition':None,'independent_attention':{'coverage':'UNKNOWN','verified_asset_count':0,'requested_input_asset_count':1,'global_attention':[],'etf_attention':[]}}

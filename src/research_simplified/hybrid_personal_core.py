@@ -308,7 +308,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     if formal_v2_directory is not None:
         try:
             from src.production.integration.current_attention_producer import produce_private_current_attention
-            attention=produce_private_current_attention(formal_v2_directory,assets=assets,analysis_at=analysis_at)
+            attention=produce_private_current_attention(formal_v2_directory,assets=assets,analysis_at=analysis_at,state_db=formal_state_db)
         except (ValueError,TypeError,KeyError,AttributeError,OSError,sqlite3.Error,ImportError):pass
     built['independent_attention']=attention
     built['safe_summary']['independent_attention']={k:attention.get(k) for k in ('coverage','verified_asset_count','requested_input_asset_count')}

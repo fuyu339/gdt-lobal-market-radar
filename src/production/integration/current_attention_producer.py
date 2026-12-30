@@ -125,10 +125,28 @@ def load_current_attention_inputs(directory,*,assets,analysis_at):
             inputs.append(CurrentAttentionInput(source,fresh,clock,native_calendar=cal))
         yield tuple(inputs),bad
 
-def produce_private_current_attention(directory,*,assets,analysis_at):
-    """Independent private daily route. No actual A or B strategy dependency."""
+def produce_private_current_attention(directory,*,assets,analysis_at,state_db=None):
+    """Independent private daily route. No actual A or B strategy dependency.
+
+    Prospective raw role observations may be retained in the ordinary
+    already-backed-up private SQLite, using only a presently independently
+    verified actual source/role clock. No historical backfill or new authority.
+    """
     with load_current_attention_inputs(directory,assets=assets,analysis_at=analysis_at) as (inputs,bad):
-        result=compute_actual_attention_boards(inputs)
+        result=compute_actual_attention_boards(inputs);observations=[]
+        if state_db is not None:
+            proved={r['instrument_id'] for r in result.get('per_asset',()) if r.get('actual_source_verified') is True}
+            for inp in inputs:
+                if (type(inp.clock)is not V2SnapshotClockEvidence or inp.source.instrument_id not in proved):continue
+                try:
+                    from src.production.structure.formal_raw_role_state import observe_actual_raw_roles
+                    clock=inp.clock
+                    row=observe_actual_raw_roles(state_db,inp.source,registry=clock.registry,registry_scope=clock.registry_scope,
+                        logical_snapshot_id=clock.universe.root.snapshot_id,registry_known_at=clock.universe.root.registry_known_at,
+                        native_calendar=inp.native_calendar)
+                    observations.append({'instrument_id':inp.source.instrument_id,**{k:row[k] for k in ('status','reason','versioned_roles','unknown_roles','formal_role_ready') if k in row}})
+                except (ValueError,TypeError,AttributeError,KeyError,OSError,sqlite3.Error,ImportError):
+                    observations.append({'instrument_id':inp.source.instrument_id,'status':'UNKNOWN','formal_role_ready':False})
         return {**result,'input_blockers':bad,'requested_input_asset_count':len(tuple(assets)),
-                'publication':'BLOCKED_PRIVATE_ONLY',
+                'raw_role_observations':observations,'publication':'BLOCKED_PRIVATE_ONLY',
                 'actual_A_board_complete':False,'formal_trade_eligible':None}
