@@ -391,8 +391,11 @@ def build_historical_pa_evidence(prior,signal,zone_id,pattern_name):
 
 def _verified_exec_index(snapshot,execution_bars):
     """Require the exact snapshot's execution-prefix digest and cutoff."""
+    from src.production.integration.formal_v2_clock import V2VerifiedSnapshot
     tf=snapshot.execution_timeframe
-    if not snapshot.structure_verified or snapshot.status!="VERIFIED_HORIZONTAL_CASE" or not snapshot.proof_bound():
+    if type(snapshot) is V2VerifiedSnapshot:
+        if snapshot.status!="VERIFIED_V2_TYPED_CASE":raise ValueError("V2 actual snapshot unverified")
+    elif not snapshot.structure_verified or snapshot.status!="VERIFIED_HORIZONTAL_CASE" or not snapshot.proof_bound():
         raise ValueError("formal structural snapshot not verified")
     idx=pd.DatetimeIndex(execution_bars.index)
     if idx.tz is None or not idx.is_unique or not idx.is_monotonic_increasing:
@@ -425,6 +428,16 @@ def build_g_obstacle_archive(snapshot,execution_bars):
     if not snapshot.obstacle_set_verified:raise ValueError("signal obstacle universe unavailable")
     idx=pd.DatetimeIndex(execution_bars.index).tz_convert("UTC")
     result=[]
+    from src.production.integration.formal_v2_clock import V2VerifiedSnapshot
+    if type(snapshot) is V2VerifiedSnapshot:
+        from src.production.structure.formal_obstacle_v2 import _rows
+        for i,b,role,stars,kind,confirmed,created in _rows(snapshot.universe):
+            pos=int(idx.searchsorted(max(_utc(created),_utc(confirmed)),side="left"))
+            if pos>ix:raise ValueError("future V2 obstacle evidence")
+            result.append(Obstacle(i,*b,role,stars,kind,True,pos,True))
+        return GObstacleArchive(tuple(result),snapshot.obstacle_set_proof_id,snapshot.instrument_id,
+            snapshot.execution_timeframe,ix,snapshot.as_of,execution_bars.index[ix],prefix_digest(execution_bars,ix),
+            "causal_replay",True,True)
     for z in snapshot.zones:
         available=max(_utc(z.created_at),_utc(z.confirmed_at))
         pos=int(idx.searchsorted(available,side="left"))

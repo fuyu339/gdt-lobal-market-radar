@@ -34,7 +34,7 @@ def _member_map(full,batch,registry,scope,known):
         if (x['parent_zone_id'],x['parent_zone_version'])!=((p['zone_id'],p['zone_version'])if p else (None,None)):raise ValueError('FUSED_REGISTRY_PARENT_VERSION_MISMATCH')
     return records
 
-def read_actual_v2_registry(u,*,db_path,registry,registry_scope):
+def read_actual_v2_registry(u,*,db_path,registry,registry_scope,source_snapshot_id=None):
     """Read legally approved data, independently recompute and read registry.
     No caller-provided frames, booleans or hashes are treated as authority.
     No transport of source prices; no license grant or formal trade approval.
@@ -50,7 +50,7 @@ def read_actual_v2_registry(u,*,db_path,registry,registry_scope):
         if type(registry)is not ZoneRegistry or not isinstance(registry_scope,str) or not registry_scope.strip():return done('ACTUAL_REGISTRY_OBJECT_REQUIRED')
         r=u.root;market,decision,reviewed,known=map(_time,(r.market_as_of,r.decision_at,r.actual_verified_at,r.registry_known_at))
         if not market<=decision<=reviewed<=known<=pd.Timestamp.now(tz='UTC') or r.rules_hash!=rule_hash() or r.execution_timeframe not in {'D1','H4'}:return done('ACTUAL_ROOT_CLOCK_OR_RULESET_MISMATCH')
-        q=ActualAttentionRequest(db_path,r.snapshot_id,r.instrument_id,r.execution_timeframe,market,decision)
+        q=ActualAttentionRequest(db_path,r.snapshot_id if source_snapshot_id is None else source_snapshot_id,r.instrument_id,r.execution_timeframe,market,decision)
         frames,source,_=_approved_current_source(q,market,decision,lambda *a,**k:None)
         out['source_verified']=True
         if set(frames)!=set(PERIODS) or market not in frames[r.execution_timeframe].index:return done('ACTUAL_EXACT_FOUR_PERIOD_ROOT_REQUIRED')

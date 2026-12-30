@@ -171,6 +171,10 @@ def verify_snapshot_clock(evidence,frames,*,snapshot_id,instrument_id,timeframe,
     Explicit current Attention/watch use may verify structure/registry only;
     this never establishes a formal executable plan.
     """
+    from .formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
+    if type(evidence) is V2SnapshotClockEvidence:
+        return verify_actual_clock(evidence,frames,snapshot_id=snapshot_id,instrument_id=instrument_id,
+            timeframe=timeframe,market_as_of=market_as_of,latest_decision_at=latest_decision_at)
     from src.production.structure.formal_replay import FormalSnapshot,_availability_digests
     from src.production.structure.registry import ZoneRegistry
     if not isinstance(evidence,SnapshotClockEvidence) or not isinstance(evidence.snapshot,FormalSnapshot) or not isinstance(evidence.registry,ZoneRegistry):return None
@@ -384,6 +388,12 @@ def _verify_historical(h,frames,asset,context,snapshot_id,signal_idx,pattern_nam
         if sg is None:
             reasons.append("ACTUAL_SIGNAL_CLOCK_PROOF_UNVERIFIED")
         if p is not None and sg is not None:
+            from .formal_v2_clock import V2VerifiedSnapshot
+            if type(p)is V2VerifiedSnapshot or type(sg)is V2VerifiedSnapshot:
+                from src.production.structure.formal_obstacle_v2 import digest
+                if (type(p)is not V2VerifiedSnapshot or type(sg)is not V2VerifiedSnapshot
+                        or h.evidence_reference!=digest([p.evidence_reference,sg.evidence_reference])):
+                    reasons.append("ACTUAL_V2_PAIRED_REVIEW_REFERENCE_MISMATCH")
             lookup={z.zone_id:z for z in p.zones}
             expected=lookup.get(h.zone.zone_id) if h.zone else None
             parent=lookup.get(h.parent_zone.zone_id) if h.parent_zone else None
@@ -461,9 +471,15 @@ def _plan(result,path,ctx,h,asset,*,cutoff_idx,provenance):
     atr=result.evidence.get("atr20_before_pattern")
     # D1 ATR for ETF stop-distance is NOT inferred from H4 nor research.
     stop_atr=(abs(price-path.stop)/atr if result.timeframe=="D1" and valid_prices and _positive(atr) else None)
+    from .formal_v2_clock import V2SnapshotClockEvidence
+    def clock_batch(clock):
+        # Only called after historical validation has passed; the actual V2
+        # clock root is independently read by verify_snapshot_clock.
+        if type(clock)is V2SnapshotClockEvidence:return clock.universe.root.registry_batch_id
+        return getattr(getattr(clock,"snapshot",None),"registry_batch_id",None)
     source={"historical_evidence_ref":h.evidence_reference,"clock_scope":provenance.get("clock_scope"),
-            "prior_registry_batch":getattr(getattr(h.prior_clock,"snapshot",None),"registry_batch_id",None),
-            "signal_registry_batch":getattr(getattr(h.signal_clock,"snapshot",None),"registry_batch_id",None),
+            "prior_registry_batch":clock_batch(h.prior_clock),
+            "signal_registry_batch":clock_batch(h.signal_clock),
             "cost_review_status":provenance.get("cost_review_status"),
             "score_inputs_sha256":score_input_sha256(path.score_receipt)}
     live_path=next((x for x in reversed(path.life)

@@ -606,7 +606,12 @@ def run_g_adapter(request: GAdapterInput | None) -> GAdapterResult:
     if explicit:
         # The original signal-root structure—not a caller's current or
         # string-substituted trend—supplies the independent environment score.
-        try:expected_environment=dict(o.clock.snapshot.direction_by_tf)
+        try:
+            from .formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
+            snap=(verify_actual_clock(o.clock,{**request.approved_structure_frames,f.timeframe:bars},
+                    snapshot_id=f.snapshot_id,instrument_id=f.instrument_id,timeframe=f.timeframe,
+                    market_as_of=o.as_of,latest_decision_at=cutoff) if type(o.clock)is V2SnapshotClockEvidence else o.clock.snapshot)
+            expected_environment=dict(snap.direction_by_tf)
         except (TypeError,AttributeError,ValueError):
             return blocked("ACTUAL_SIGNAL_ENVIRONMENT_SNAPSHOT_MISSING")
         if not isinstance(request.environment,dict) or request.environment!=expected_environment:
