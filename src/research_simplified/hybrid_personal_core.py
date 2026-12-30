@@ -16,7 +16,7 @@ from src.collectors.hybrid_personal_retained_seed import admitted_seed
 from .hybrid_current_kernel import _frame_digest,_calculate_bound
 from .hybrid_g3456_kernel import PrefixCache,Scope,_compute
 from .hybrid_nonhorizontal_roles import inventory_handoff
-from .hybrid_seven_obstacle_inventory import compile_inventory,diagnose
+from .hybrid_seven_obstacle_inventory import compile_inventory,diagnose,entry_corridors
 from .hybrid_known_seven_path_reference import calculate as seven_paths,compact_reference_inventory
 from .hybrid_daily_candidate_context import evaluate_daily_candidates
 from .hybrid_higher_obstacles import evaluate as higher_obstacles
@@ -66,7 +66,30 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None):
             'cutoff_diagnostic':{'latest_market_verified':False},
             'price_texts':[v for l in labels[-250:]for v in values[l]]}
 
-def scan_scope(source,daily):
+def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
+    """Document the admitted H4 scope or explicitly withhold unbound capacity.
+    Earlier conditional references remain diagnostics, never an H4 certificate.
+    """
+    from .hybrid_h4_aux_obstacles import compare
+    selected=[e for e in details if e['strategy'] in ('PA','G1','G2')]
+    for e in selected:
+        e.pop('h4_aux_obstacle_advisory',None)
+        e['h4_aux_obstacle_status']='H4_SOURCE_NOT_ADMITTED' if h4 is None else 'H4_CANDIDATE_UNBOUND'
+    if not selected:return {'status':'H4_NO_APPLICABLE_CANDIDATES'}
+    if h4 is None:return {'status':'H4_SOURCE_NOT_ADMITTED','candidates':len(selected)}
+    try:
+        counts,advice=compare(daily,h4,selected,analysis_at=analysis_at)
+    except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error):
+        for e in selected:e['h4_aux_obstacle_status']='H4_AUDIT_FAILED'
+        return {'status':'H4_AUDIT_FAILED','candidates':len(selected)}
+    for e in selected:
+        if e['candidate_id'] in advice:
+            e['h4_aux_obstacle_advisory']=advice[e['candidate_id']]
+            e['h4_aux_obstacle_status']='H4_ADVISORY_BOUND'
+    return {**counts,'status':'H4_ADVISORY_EVALUATED','candidate_statuses':dict(Counter(e['h4_aux_obstacle_status'] for e in selected))}
+
+
+def scan_scope(source,daily,*,h4=None):
     a=source['asset'];period=source['period'];symbol=intake.ASSETS[a].replace('/','')
     f=source['frame'].iloc[-250:].copy();h=_frame_digest(f)[1];cap=source['captured_at'];tick=None
     texts=source['price_texts']
@@ -80,6 +103,15 @@ def scan_scope(source,daily):
     ri,roles=inventory_handoff(cache,synthetic=False,return_private_details=True);si=compile_inventory(cache,roles,synthetic=False)
     for e in details:
         e['roster_asset_id']=a;e['seven_obstacle_diagnostic']=diagnose(e,si);e['known_seven_path_reference']=seven_paths(e,si)
+        e['entry_local_corridors']=entry_corridors(e,si,e['known_seven_path_reference'])
+    if period=='D1':
+        from .hybrid_local_evidence import CurrentG12Evidence
+        from .hybrid_stage_evidence import attach_private_distinct_r_structure
+        try:
+            evi=CurrentG12Evidence(f,'D1')
+            for e in details:
+                if e['strategy'] in ('G1','G2'):attach_private_distinct_r_structure(e,source_record=source,evidence=evi)
+        except (ValueError,TypeError,KeyError,ArithmeticError):pass
     ctx={};hr=None
     if daily is not None:
         # Preserve completed-bar cutoff and distinguish conditional context.
@@ -94,6 +126,8 @@ def scan_scope(source,daily):
             for e in details:e['higher_obstacle_diagnostic']=hrows[e['candidate_id']]
             ctx['higher_counts']=hs['counts']
         except (ValueError,TypeError,KeyError,ArithmeticError):ctx['higher_counts']='UNKNOWN'
+    if period=='D1':
+        ctx['h4_aux_obstacle_counts']=attach_h4_auxiliary(source,h4,details,analysis_at=datetime.now(timezone.utc))
     require(all(e['formal_trade_eligible'] is None and e['actual_order'] is False and e['target'] is None and e['reference_RR'] is None for e in details),'FORMAL_UNPROVEN')
     hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
     if hr is not None:hand['known_higher_path_inventory_receipt']=hr
@@ -102,6 +136,27 @@ def scan_scope(source,daily):
     scope['scope_reason']='私人已观察行情；不证明当前最新或历史可知时间；正式净RR未知'
     summary={'asset':a,'period':period,'rows':len(source['frame']),'execution_rows':len(f),'strategy_status':scope['strategy_status'],'strategy_counts':dict(Counter(e['strategy']for e in details)),'candidate_count':len(details),'receipt_sha256s':source['receipt_sha256s'],'raw_normalized_parity':True,'source_frame_sha256':h,'known_local_reference_paths':sum(sum(p.get('gross_scenario_RR') is not None for p in e['known_seven_path_reference']['paths']) for e in details),'formal_net_RR':'UNKNOWN',**ctx}
     return scope,summary
+
+def formal_gap_summary(pair_rows):
+    """Count evidence gaps without converting a conditional gross RR to net RR."""
+    details=[x['detail'] for x in pair_rows]
+    paths=[p for x in details for p in x.get('known_seven_path_reference',{}).get('paths',())]
+    from math import isfinite
+    corridor=[p for x in details for p in x.get('entry_local_corridors',())]
+    floors=[p for p in corridor if type(p.get('local_conditional_gross_RR_floor')) in (float,int) and isfinite(p['local_conditional_gross_RR_floor'])]
+    conditional=[p for p in paths if type(p.get('gross_scenario_RR')) in (float,int) and isfinite(p['gross_scenario_RR'])]
+    return {'candidate_count':len(details),'formal_qualification_unknown_count':sum(x.get('formal_trade_eligible') is None for x in details),
+        'actual_directional_entry_missing':sum(x.get('actual_entry') is None for x in details),
+        'cost_unknown':sum(x.get('seven_obstacle_diagnostic',{}).get('cost_status')!='VERIFIED' for x in details),
+        'global_first_obstacle_unknown':sum(x.get('higher_obstacle_diagnostic',{}).get('global_first_obstacle') is None for x in details),
+        'H4_aux_candidate_status_counts':dict(Counter(x['h4_aux_obstacle_status'] for x in details if 'h4_aux_obstacle_status' in x)),
+        'local_obstacle_reasons':dict(Counter(x.get('seven_obstacle_diagnostic',{}).get('reason','UNKNOWN') for x in details)),
+        'conditional_path_count':len(paths),'conditional_path_statuses':dict(Counter(x.get('status','UNKNOWN') for x in paths)),
+        'conditional_gross_reference_count':len(conditional),'conditional_gross_reference_ge_1_5_count':sum(p['gross_scenario_RR']>=1.5 for p in conditional),
+        'local_corridor_path_count':len(corridor),'local_corridor_states':dict(Counter(p.get('status','UNKNOWN')for p in corridor)),
+        'local_corridor_gross_floor_count':len(floors),'local_corridor_gross_floor_ge_1_5_count':sum(p['local_conditional_gross_RR_floor']>=1.5 for p in floors),
+        'local_corridor_singleton_count':sum(p.get('singleton_local_reference_gross_RR') is not None for p in corridor),
+        'conditional_gross_is_not_formal_net':True,'M5':'LOCKED'}
 
 def run(root, assets, output, *, retained_pins=None):
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
@@ -117,8 +172,12 @@ def run(root, assets, output, *, retained_pins=None):
                 except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
             for p,v in ps.items():
                 try:
-                    s,info=scan_scope(v,ps.get('D1'));scopes.append(s);summaries.append(info)
+                    s,info=scan_scope(v,ps.get('D1'),h4=ps.get('H4'));scopes.append(s);summaries.append(info)
                 except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
     require(bool(scopes),'NO_ADMITTED_SCOPE')
-    saved=paired._write(paired._build(scopes,synthetic=False,model_definition_sha=model.DEFINITION_SHA256),Path(output));safe=saved['safe_summary']
-    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'formal_net_RR':'UNKNOWN','actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
+    built=paired._build(scopes,synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
+    formal_gaps=formal_gap_summary(built['pair_rows'])
+    from .hybrid_conditional_cost_capacity import summarize as summarize_cost_capacity
+    formal_gaps['conditional_cost_capacity']=summarize_cost_capacity(x['detail'] for x in built['pair_rows'])
+    saved=paired._write(built,Path(output));safe=saved['safe_summary']
+    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'formal_net_RR':'UNKNOWN','formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}

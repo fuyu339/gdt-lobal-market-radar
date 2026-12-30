@@ -26,4 +26,30 @@ class TestDistinctRStructure(unittest.TestCase):
             original=dict(d,lane='PRIVATE_CURRENT_PRODUCT')
             self.assertFalse(proof(original,evidence=e,identity=(),source='SYNTHETIC_FIXTURE',frame_sha=h,signal_indices=(249,)))
             self.assertFalse(proof(d,evidence=e,identity=(),source='SYNTHETIC_FIXTURE',frame_sha='wrong',signal_indices=(249,)))
+
+class TestPrivateDistinctRStructure(unittest.TestCase):
+    def test_bound_private_lane_no_score_promotion_and_tamper(self):
+        from copy import deepcopy
+        from src.collectors.hybrid_twelve_current import PROVIDER
+        from src.research_simplified.hybrid_stage_evidence import attach_private_distinct_r_structure as attach,private_distinct_r_structure_display as display
+        f=TestKernel().fixture();h=k._frame_digest(f)[1];cap='2024-12-01T00:00:00+00:00'
+        _,ds=k._calculate_bound(f,'TEST','TEST',PROVIDER,cap,h,synthetic=False,return_private_details=True)
+        e=CurrentG12Evidence(f,'D1')
+        src={'asset':'GTEST','period':'D1','frame':f,'frame_sha256':h,'captured_at':cap,'receipt_sha256s':['a'*64]}
+        passed=[]
+        for d in ds:
+            d['roster_asset_id']='GTEST'
+            old=deepcopy(d['stage_score_evidence'])
+            if attach(d,source_record=src,evidence=e):passed.append(d)
+            self.assertEqual(d['stage_score_evidence'],old)
+            self.assertIsNone(d['formal_trade_eligible'])
+        self.assertEqual(len(passed),4)
+        for d in passed:
+            self.assertFalse(display(d)['score_authority'])
+            self.assertEqual(v.assess_detail(d)['components']['background_attention']['atoms']['attention_incremental']['state'],'UNKNOWN')
+            bad=deepcopy(d);bad['conditional_distinct_r_structure']['R_structure']=25
+            self.assertIsNone(display(bad))
+            self.assertFalse(attach(d,source_record=dict(src,frame_sha256='b'*64),evidence=e))
+            self.assertFalse(attach(d,source_record=dict(src,captured_at='2024-11-01T00:00:00+00:00'),evidence=e))
+
 if __name__=='__main__':unittest.main()

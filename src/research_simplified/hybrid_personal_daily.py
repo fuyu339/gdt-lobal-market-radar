@@ -109,7 +109,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         report_files=[]
         try:
             d=scan(data,assets,output)
-            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors')}
+            result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors','formal_gap_summary')}
             ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
             if ready:report_files=archive_report(output,d)
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):

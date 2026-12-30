@@ -477,6 +477,22 @@ def _render_lines(d):
                     details['PA E1信号收盘锚定局部条件目标（实际第一报价未证；非入场/成交/全局目标/RR）']=e1
                 if seven.get('exclusive_pa_ranges'):
                     details['PA E8局部互斥条件毛RR范围（两分支均已证才有范围，非全局目标/净RR/成交）']=seven['exclusive_pa_ranges']
+        if c.get('lane')=='PRIVATE_CURRENT_PRODUCT':
+            from .hybrid_stage_evidence import private_distinct_r_structure_display
+            rs=private_distinct_r_structure_display(c)
+            if rs:details['独立六枢轴R结构及原始S条件贡献（仅本周期；跨周期独立、完整Attention及新增评分映射未证；不加分）']=rs
+            from .hybrid_h4_aux_obstacles import display as h4_aux_display
+            h4state=c.get('h4_aux_obstacle_status')
+            if h4state in ('H4_SOURCE_NOT_ADMITTED','H4_AUDIT_FAILED','H4_CANDIDATE_UNBOUND','H4_ADVISORY_BOUND'):
+                details['H4辅助障碍本次计算状态（缺证或未绑定时不回退旧路径成本上限；不等于正式目标）']=h4state
+            h4aux=h4_aux_display(c)
+            if h4aux:details['H4名义截点辅助水平障碍与已证动态、密集区障碍（只缩小或扣留旧条件参考；非正式全局首障碍及净RR，不计分）']=h4aux
+            from .hybrid_conditional_cost_capacity import evaluate as conditional_cost_capacity
+            cost_capacity=conditional_cost_capacity(c)
+            if cost_capacity:details['逐路径条件成本容纳上限（每单位持仓的本品种价格单位；C赢+1.5×C亏≤上限；负值仅指该参考路径零成本不足1.5；实际成本及正式净RR未知）']=cost_capacity
+            from .hybrid_seven_obstacle_inventory import corridor_display
+            corridor=corridor_display(c)
+            if corridor:details['逐布局本地七类障碍保守缓冲空间与毛RR下界（非全局首障碍、非实际净RR；未知近障碍仍保留）']=corridor
         if c.get('weekly_monthly_context') is not None:
             from .hybrid_weekly_independent_pa import verify_monthly_candidate_context
             if verify_monthly_candidate_context(c):

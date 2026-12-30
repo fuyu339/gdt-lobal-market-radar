@@ -88,3 +88,23 @@ class PersonalDaily(unittest.TestCase):
         self.assertIn('args=(--expanded-private)', workflow)
         self.assertIn("vars.GDT_ENABLE_PERSONAL_DAILY == 'true'",workflow)
         self.assertNotIn('upload-artifact',workflow)
+
+    def test_private_gap_summary_survives_backup_without_public_log(self):
+        gaps={'H4_aux_candidate_status_counts':{'H4_CANDIDATE_UNBOUND':1},
+              'conditional_cost_capacity':{'actual_costs':'UNKNOWN','formal_net_RR':'UNKNOWN'}}
+        def scan(root,assets,out):
+            return {**self.scan(root,assets,out),'formal_gap_summary':gaps}
+        result=d.run(self.root/'first',self.store,lambda:None,now=self.now,allow_new=True,
+                     capture=self.capture,scan=scan,archive_report=lambda o,r:list(o.iterdir()))
+        self.assertEqual(result['report']['formal_gap_summary'],gaps)
+        self.assertEqual(result['status'],'PRIVATE_DAILY_COMPLETE')
+        _,manifest=b.latest(self.store,d.DATA)
+        keys=[k for k in manifest['files'] if k.endswith('.run-summary.json')]
+        self.assertEqual(len(keys),1)
+        target=self.root/'summary.json'
+        b.reconstruct(self.store,manifest,keys[0],target)
+        self.assertEqual(json.loads(target.read_bytes())['report']['formal_gap_summary'],gaps)
+        out=io.StringIO()
+        with patch.object(d.backup,'DriveStore',return_value=None),patch.object(d,'run',return_value=result),redirect_stdout(out):
+            self.assertEqual(d.main(['--state',str(self.root/'first'),'--credentials',str(self.root/'secret'),'--manual']),0)
+        self.assertEqual(json.loads(out.getvalue()),{'status':'PRIVATE_DAILY_COMPLETE','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'})

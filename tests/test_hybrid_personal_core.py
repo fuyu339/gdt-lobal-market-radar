@@ -26,3 +26,58 @@ class PersonalCoreReader(unittest.TestCase):
     def test_unapproved_marker_rejected(self):
         self.r.pop('personal_scope');self.c.execute('UPDATE captures SET receipt_json=?',(json.dumps(self.r),))
         with self.assertRaisesRegex(ValueError,'PERSONAL_CAPTURE_MARKER'):load_source(self.c,'G18','D1')
+
+class FormalGapDisclosures(unittest.TestCase):
+    def test_conditional_gross_does_not_confer_formal_qualification(self):
+        from src.research_simplified.hybrid_personal_core import formal_gap_summary
+        x={'detail':{'formal_trade_eligible':None,'actual_entry':None,
+                     'seven_obstacle_diagnostic':{'cost_status':'UNKNOWN','reason':'KNOWN_RAW_GEOMETRY'},
+                     'higher_obstacle_diagnostic':{'global_first_obstacle':None},
+                     'known_seven_path_reference':{'paths':[{'gross_scenario_RR':2.0,'status':'CONDITIONAL'},{'gross_scenario_RR':None,'status':'NO_PATH'}]}}}
+        y=formal_gap_summary([x])
+        self.assertEqual(y['formal_qualification_unknown_count'],1)
+        self.assertEqual(y['conditional_gross_reference_ge_1_5_count'],1)
+        self.assertEqual(y['global_first_obstacle_unknown'],1)
+        self.assertEqual(y['cost_unknown'],1)
+        x['detail']['entry_local_corridors']=[{'status':'LOCAL_UNKNOWN','local_conditional_gross_RR_floor':0.0},
+                                             {'status':'INCOMPLETE','local_conditional_gross_RR_floor':None}]
+        z=formal_gap_summary([x]);self.assertEqual(z['local_corridor_path_count'],2)
+        self.assertEqual(z['local_corridor_gross_floor_count'],1);self.assertEqual(z['local_corridor_singleton_count'],0)
+        self.assertEqual(z['formal_qualification_unknown_count'],1)
+
+class DailyH4Entry(unittest.TestCase):
+    def test_scan_scope_tags_unavailable_h4_before_private_report_handoff(self):
+        from unittest.mock import patch
+        from src.research_simplified import hybrid_personal_core as m
+        from tests.test_hybrid_g12_entry_priority import G12EntryPriority
+        import pandas as pd
+        from contextlib import ExitStack
+        f=pd.DataFrame([(100.,101.,99.,100.,True)]*250,
+                       index=pd.date_range('2026-01-01',periods=250,tz='UTC'),
+                       columns=['open','high','low','close','is_closed'])
+        source={'asset':'G18','period':'D1','frame':f,'price_texts':['100'],
+                'captured_at':'2026-12-30T00:00:00+00:00','receipt_sha256s':['a'*64]}
+        d=G12EntryPriority().example('G1')
+        d.update(formal_trade_eligible=None,actual_order=False,target=None,reference_RR=None)
+        ref=d['known_seven_path_reference']
+        # All expensive strategy calculations and the owner schema validator
+        # are isolated; the genuine scan_scope handoff and H4 gate are exercised.
+        with ExitStack() as st:
+            for name, rv in (('_calculate_bound',({},[d])),('_compute',({},[])),
+                             ('inventory_handoff',({},[])),('compile_inventory',[]),
+                             ('diagnose',{}),('seven_paths',ref),('entry_corridors',[]),
+                             ('compact_reference_inventory',{})):
+                st.enter_context(patch.object(m,name,return_value=rv))
+            report=st.enter_context(patch.object(m.report,'_scope_from_owner',side_effect=lambda result,**kw: {'strategy_status':{},'private_result':result}))
+            ret,summary=m.scan_scope(source,None,h4=None)
+        self.assertEqual(report.call_count,1)
+        x=ret['private_result']['candidate_details']['candidates'][0]
+        self.assertEqual(x['h4_aux_obstacle_status'],'H4_SOURCE_NOT_ADMITTED')
+        self.assertEqual(summary['h4_aux_obstacle_counts']['status'],'H4_SOURCE_NOT_ADMITTED')
+        self.assertEqual(x['known_seven_path_reference'],ref)
+        from src.research_simplified.hybrid_conditional_cost_capacity import evaluate
+        rows=evaluate(x)
+        self.assertEqual(len(rows),2)
+        self.assertTrue(all(p['weighted_cost_capacity_price_per_unit'] is None for p in rows))
+        self.assertIsNone(x['formal_trade_eligible'])
+        self.assertEqual(m.formal_gap_summary([{'detail':x}])['H4_aux_candidate_status_counts'],{'H4_SOURCE_NOT_ADMITTED':1})

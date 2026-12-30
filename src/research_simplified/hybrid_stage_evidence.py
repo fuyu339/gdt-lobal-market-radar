@@ -197,11 +197,17 @@ def attach_synthetic_distinct_r_structure_diagnostic(detail,*,evidence,identity,
     Do not count any current approach, PA shape, original anchor, extra
     historical reaction, or higher-period direction contribution.
     """
+    if detail.get('lane')!='SYNTHETIC_ONLY' or source!='SYNTHETIC_FIXTURE':
+        return False
+    return _attach_distinct_r_structure(detail,evidence=evidence,identity=identity,source=source,
+                                      frame_sha=frame_sha,signal_indices=signal_indices)
+
+
+def _attach_distinct_r_structure(detail,*,evidence,identity,source,frame_sha,signal_indices):
     from .hybrid_current_kernel import _frame_digest
     from .hybrid_local_evidence import CurrentG12Evidence
     from src.production.structure import production_pivots
-    if (detail.get('lane')!='SYNTHETIC_ONLY' or detail.get('strategy') not in ('G1','G2')
-        or source!='SYNTHETIC_FIXTURE' or type(evidence)is not CurrentG12Evidence
+    if (detail.get('strategy') not in ('G1','G2') or type(evidence)is not CurrentG12Evidence
         or detail.get('origin_period')!='D1' or evidence.period!='D1'):
         return False
     f=evidence.frame;n=len(f);scope=[detail['instrument_id'],source,'D1']
@@ -245,9 +251,9 @@ def attach_synthetic_distinct_r_structure_diagnostic(detail,*,evidence,identity,
         own=o['atoms']['position_geometry']
         if len(own)!=1:return False
         t=own[0]
-        if (t['kind']!='POSITION_RAW_GEOMETRY' or t['subject_material']!={'source':scope,'identity':scope+[identity]}
+        if (t['kind']!='POSITION_RAW_GEOMETRY' or digest(t['subject_material'])!=digest({'source':scope,'identity':scope+[identity]})
             or t['observation_material']['source_frame_sha256']!=frame_sha
-            or t['observation_material']['evidence']['exact_origin_geometry']!=identity
+            or digest(t['observation_material']['evidence']['exact_origin_geometry'])!=digest(identity)
             or t['subject']!=digest(t['subject_material']) or t['observation']!=digest(t['observation_material'])):return False
     except (KeyError,TypeError,ValueError):return False
     # This is the existing S arithmetic, not a mapping onto the new
@@ -263,3 +269,57 @@ def attach_synthetic_distinct_r_structure_diagnostic(detail,*,evidence,identity,
          'proof_sha256':digest(proof),'score_authority':False,'incremental_mapping':'UNKNOWN_NO_FROZEN_MAPPING',
          'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
     return True
+
+def attach_private_distinct_r_structure(detail,*,source_record,evidence):
+    """Only an already source-validated private D1 scan/readback. No score authority."""
+    from datetime import datetime,timedelta
+    from .hybrid_current_kernel import _frame_digest
+    from src.collectors.hybrid_twelve_current import PROVIDER
+    try:
+        if (detail.get('lane')!='PRIVATE_CURRENT_PRODUCT' or detail.get('M5')!='LOCKED'
+            or detail.get('publication')!='BLOCKED_PRIVATE_ONLY' or detail.get('formal_trade_eligible') is not None
+            or detail.get('actual_order') is not False or detail.get('execution_period')!='D1'
+            or source_record['period']!='D1' or detail.get('roster_asset_id')!=source_record['asset']
+            or detail.get('actual_capture_at')!=source_record['captured_at']):
+            return False
+        f=source_record['frame']
+        if _frame_digest(f)[1]!=source_record['frame_sha256']:return False
+        frame_sha=_frame_digest(f.iloc[-250:])[1]
+        if (len(evidence.frame)!=250 or _frame_digest(evidence.frame)[1]!=frame_sha
+            or datetime.fromisoformat(source_record['captured_at']) < datetime.fromisoformat(_stamp(evidence.frame.index[-1]))+timedelta(days=1)):
+            return False
+        pins=source_record['receipt_sha256s']
+        if not pins or not all(isinstance(p,str) and len(p)==64 and all(c in '0123456789abcdef' for c in p) for p in pins):return False
+        sid=digest([detail['instrument_id'],PROVIDER,'D1',source_record['captured_at'],frame_sha])
+        if sid!=detail['snapshot_id']:return False
+        geom=detail['stage_proof_ownership']['atoms']['position_geometry'][0]['observation_material']['evidence']['exact_origin_geometry']
+        # JSON-restored tuple identity, including nested anchors.
+        identity=tuple(tuple(v) if isinstance(v,list) else v for v in geom)
+        if detail['candidate_id']!=digest([sid,detail['strategy'],identity,detail['direction']]):return False
+        if not _attach_distinct_r_structure(detail,evidence=evidence,identity=identity,source=PROVIDER,
+            frame_sha=frame_sha,signal_indices=(249,)):return False
+        x=detail['conditional_distinct_r_structure']
+        x.update(schema='GDT_PRIVATE_DISTINCT_R_STRUCTURE_V1',frame_sha256=frame_sha,
+                 capture_at=source_record['captured_at'],source_receipt_set_sha256=digest(sorted(pins)),
+                 full_attention='UNKNOWN',higher_period_independence='UNKNOWN')
+        x['diagnostic_sha256']=digest(x)
+        return True
+    except (KeyError,TypeError,ValueError,AttributeError,IndexError):return False
+
+
+def private_distinct_r_structure_display(detail):
+    x=detail.get('conditional_distinct_r_structure')
+    if not isinstance(x,dict):return None
+    try:
+        atom=detail['stage_proof_ownership']['atoms']['position_geometry'][0]
+        if (x['schema']!='GDT_PRIVATE_DISTINCT_R_STRUCTURE_V1' or detail['lane']!='PRIVATE_CURRENT_PRODUCT'
+            or x['diagnostic_sha256']!=digest({k:v for k,v in x.items() if k!='diagnostic_sha256'})
+            or any(x[k]!=detail[k] for k in ('candidate_id','snapshot_id'))
+            or x['capture_at']!=detail['actual_capture_at']
+            or x['frame_sha256']!=atom['observation_material']['source_frame_sha256']
+            or x['score_authority'] is not False or x['full_attention']!='UNKNOWN'
+            or x['higher_period_independence']!='UNKNOWN' or x['incremental_mapping']!='UNKNOWN_NO_FROZEN_MAPPING'
+            or x['pivot_count']!=6 or x['R_structure'] not in (0,25,50,75,100)
+            or x['original_S_contribution']!=.30*.40*x['R_structure']):return None
+        return {k:x[k] for k in ('R_structure','original_S_contribution','pivot_count','role_reactions_count','full_attention','higher_period_independence','incremental_mapping','score_authority')}
+    except (KeyError,TypeError,ValueError,IndexError):return None

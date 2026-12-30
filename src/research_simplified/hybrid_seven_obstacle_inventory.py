@@ -222,3 +222,25 @@ def entry_corridors(detail,inv,reference):
             else:result['status']='OUTSIDE_CURRENT_GRAPH_4ATR_SCOPE'
         result['receipt_sha256']=digest(result);out.append(result)
     return out
+
+
+def corridor_display(detail):
+    """Narrow private display of exact path-bound local observations only."""
+    ref=detail.get('known_seven_path_reference') or {}; rows=detail.get('entry_local_corridors')
+    if not isinstance(rows,list) or not rows:return []
+    refs=ref.get('paths',())
+    if (len(rows)!=len(refs) or ref.get('reference_sha256')!=digest({k:v for k,v in ref.items()if k!='reference_sha256'})
+            or ref.get('candidate_id')!=detail.get('candidate_id') or ref.get('snapshot_id')!=detail.get('snapshot_id')):return []
+    out=[]
+    for p,q in zip(rows,refs):
+        if (p.get('receipt_sha256')!=digest({k:v for k,v in p.items()if k!='receipt_sha256'})
+                or p.get('scope')!='CONDITIONAL_CURRENT_LOCAL_GEOMETRY_AT_PLANNED_ENTRY_ONLY'
+                or p.get('M5')!='LOCKED' or p.get('score_authority')is not False
+                or any(k not in p or p[k] is not None for k in ('formal','global_first_obstacle','effective_target','net_RR','actual_fill'))
+                or p.get('source_frame_sha256')!=ref.get('source_frame_sha256')
+                or p.get('reference_sha256')!=ref.get('reference_sha256')
+                or p.get('path')!=q.get('path') or p.get('entry')!=q.get('reference_entry')
+                or p.get('risk_distance')!=q.get('risk_distance')):return []
+        out.append({k:p[k] for k in ('path','status','local_conditional_buffered_reward_floor','local_conditional_gross_RR_floor',
+                                   'singleton_local_reference_target','singleton_local_reference_gross_RR')})
+    return out
