@@ -15,12 +15,13 @@ from . import hybrid_simple_backup as backup
 
 MANIFEST_NAME=backup.PREFIX+'formal-v2-input-manifest.json'
 TRUST_NAME=backup.PREFIX+'formal-v2-review-pins.json'
+CURRENT_TRUST_NAME=backup.PREFIX+'formal-v2-current-inventory-review-pins.json'
 SCHEMA='GDT_PRIVATE_FORMAL_V2_INPUT_MANIFEST_V1'
 FOLDER='formal-v2'
 PACKET='request.json'
 REQUIRED={'source.sqlite','registry.sqlite'}
 REQUEST_NAME=re.compile(r'request(?:-[A-Za-z0-9_-]{1,72})?\.json\Z')
-NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json|calendar-[A-Za-z0-9_-]{1,72}\.json)\Z')
+NAME=re.compile(r'(?:source\.sqlite|registry\.sqlite|request(?:-[A-Za-z0-9_-]{1,72})?\.json|review-[A-Za-z0-9_-]{1,72}\.json|calendar-[A-Za-z0-9_-]{1,72}\.json|freshness-[AGR][0-9]{2}\.json)\Z')
 REASON=re.compile(r'[A-Z0-9_:,]{1,160}\Z')
 UTC=timezone.utc
 
@@ -78,6 +79,15 @@ def stage_store(state,store):
             directory=backup.private(Path(tmp.name))
             for name in sorted(m['files']):backup.reconstruct(store,m,name,directory/name)
             backup.write(directory/'trust.json',trust)
+            # Optional independent current review registration is distinct
+            # from all uploaded request/manifest files. Absent or invalid
+            # current review cannot block ordinary per-path/B reporting.
+            try:
+                current_names=store.names(CURRENT_TRUST_NAME)
+                if current_names==[CURRENT_TRUST_NAME]:
+                    current=store.get(CURRENT_TRUST_NAME);_load(current)
+                    backup.write(directory/'current-inventory-trust.json',current)
+            except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
             status='FORMAL_V2_INPUT_MATERIALIZED_NOT_ADMITTED'
     except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):
         if tmp is not None:tmp.cleanup();tmp=None

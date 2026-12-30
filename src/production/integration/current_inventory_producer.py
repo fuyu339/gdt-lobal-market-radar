@@ -1,0 +1,200 @@
+"""Actual current private inventory orchestration (never a path-packet union).
+
+A separate registered current review is required before reopening existing
+formal path evidence. Read original approved SQLite/source/clocks via the
+ordinary typed loader. Current freshness and historical candidate requirements
+are independently recomputed; neither proves a complete active-event seed.
+Only a complete independently rebuilt VerifiedAssetContexts can proceed
+to the original frozen runner. Missing implementation/evidence is UNKNOWN.
+"""
+from contextlib import ExitStack
+from dataclasses import dataclass
+from collections import defaultdict
+from hashlib import sha256
+from pathlib import Path
+import re,sqlite3
+import pandas as pd
+from . import formal_v2_transport as transport,runner
+from .pa_adapter import historical_prefix_digests
+from .formal_v2_clock import V2SnapshotClockEvidence
+from src.production.structure.formal_replay import _availability_digests
+from src.production.structure.formal_obstacle_v2_source import ActualAttentionRequest
+from src.research_simplified.hybrid_personal_formal_a_board import CurrentAssetEvaluation,CurrentInventory
+
+SCHEMA='GDT_PRIVATE_CURRENT_INVENTORY_TRUST_V1'
+TRUST='current-inventory-trust.json'
+SHA=re.compile(r'[a-f0-9]{64}\Z')
+NAME=re.compile(r'freshness-[AGR][0-9]{2}\.json\Z')
+REASON=re.compile(r'[A-Z0-9_:,]{1,160}\Z')
+LANE='PRIVATE_CURRENT_PRODUCT'
+
+def _need(ok,reason):
+    if not ok:raise ValueError(reason)
+def _clock(x):
+    t=pd.Timestamp(x)
+    _need(t.tzinfo is not None and not pd.isna(t),'FORMAL_A_CURRENT_CLOCK_INVALID')
+    return t.tz_convert('UTC')
+def _reason(e):
+    msg=str(e)
+    return msg if REASON.fullmatch(msg) else 'FORMAL_A_CURRENT_EVIDENCE_REJECTED:'+type(e).__name__.upper()
+
+def _current_trust(root,assets):
+    # Separate owner/reviewer registration, not manifest or path self-pin.
+    if not (root/TRUST).exists():return {}
+    x=transport._json(transport._read(root,TRUST,1024*1024),1024*1024)
+    _need(type(x)is dict and set(x)=={'schema','assets'} and x['schema']==SCHEMA and type(x['assets'])is dict,'FORMAL_A_CURRENT_TRUST_SHAPE')
+    out={}
+    for a,row in x['assets'].items():
+        _need(re.fullmatch(r'[AGR][0-9]{2}',a) and type(row)is dict and set(row)=={'file','sha256'}
+              and row['file']==f'freshness-{a}.json' and NAME.fullmatch(row['file']) and SHA.fullmatch(row['sha256']),'FORMAL_A_CURRENT_TRUST_SCOPE')
+        if a in assets:out[a]=row
+    return out
+
+@dataclass(frozen=True)
+class _Group:
+    asset:dict
+    snapshot_id:str
+    rules_hash:str
+    decision_at:object
+    market_as_of:object
+    requests:tuple
+    primary:object
+    frames:dict
+
+def _decision(ev):
+    return _clock(ev.as_of if ev.strategy=='PA' else ev.request.cutoff)
+def _market(ev):
+    return _clock(ev.frames[ev.universe.root.execution_timeframe].index[-1])
+
+def _group(requests,now):
+    """Exact same-source decision batch. Different event roots are retained,
+    never rebound to create inventory identities. Scope prefix and revision
+    bytes must be consistent even when a D1 request has an older market cut.
+    Latest independently approved frame is subsequently freshness-verified.
+    """
+    _need(bool(requests),'FORMAL_A_CURRENT_REQUEST_GROUP_EMPTY')
+    first=requests[0];aid=first.universe.root.instrument_id
+    _need(all(type(ev)is transport.PreparedRequest and ev.synthetic is False and ev.universe.root.lane=='ACTUAL_REVIEW_ONLY' and
+        ev.universe.root.instrument_id==aid and ev.asset==first.asset and ev.db_path==first.db_path and
+        ev.current_source_snapshot_id==first.current_source_snapshot_id and ev.universe.root.rules_hash==first.universe.root.rules_hash and
+        _decision(ev)==now and _market(ev)<=now for ev in requests),'FORMAL_A_CURRENT_REQUEST_GROUP_CONFLICT')
+    snapshot=first.current_source_snapshot_id;rules=first.universe.root.rules_hash
+    _need(isinstance(snapshot,str) and bool(snapshot) and SHA.fullmatch(rules),'FORMAL_A_CURRENT_SOURCE_SCOPE')
+    primary=max(requests,key=_market);market=_market(primary)
+    _need(aid==primary.asset.get('instrument_id'),'FORMAL_A_CURRENT_SOURCE_SCOPE')
+    for ev in requests:
+        t=_market(ev)
+        _need(set(ev.frames)==set(primary.frames),'FORMAL_A_CURRENT_PREFIX_PERIODS')
+        prefix={tf:f.loc[f.index<=t] for tf,f in primary.frames.items()}
+        _need(all(len(ev.frames[tf])==len(f) for tf,f in prefix.items()) and
+            historical_prefix_digests(prefix,t)==historical_prefix_digests(ev.frames,t) and
+            _availability_digests(prefix,t,now)==_availability_digests(ev.frames,t,now),'FORMAL_A_CURRENT_PREFIX_CONFLICT')
+    return _Group(primary.asset,snapshot,rules,now,market,tuple(requests),primary,primary.frames)
+
+def _catalog_clocks(group):
+    """Only independently pinned typed clocks read by actual loader. A path
+    collection is not exhaustive: require exact canonical last 32 closed bars
+    in every execution timeframe before passing to the actual enum verifier.
+    """
+    expected=set()
+    for tf in group.asset.get('required_execution',()):
+        f=group.frames.get(tf);_need(f is not None and len(f)>=32,'FORMAL_A_HISTORICAL_CATALOG_WARMUP_MISSING')
+        expected.update((tf,_clock(t).isoformat()) for t in f.index[-32:])
+    _need(bool(expected),'FORMAL_A_HISTORICAL_CATALOG_SCOPE_MISSING')
+    clocks={}
+    def binding(c):
+        return (c.universe.proof_digest,c.independently_registered_review_sha256,c.source_snapshot_id,
+                c.registry_scope,str(c.db_path),_clock(c.decision_at),
+                None if c.native_calendar is None else c.native_calendar.independently_registered_sha256)
+    for ev in group.requests:
+        if ev.strategy=='PA':values=(ev.historical.prior_clock,ev.historical.signal_clock)
+        else:values=(ev.request.zone.clock,ev.request.obstacles.clock,ev.request.quote.confirmation_clock)
+        for c in values:
+            if type(c)is not V2SnapshotClockEvidence:continue
+            root=c.universe.root
+            key=(root.execution_timeframe,_clock(root.market_as_of).isoformat())
+            if key not in expected:continue
+            _need(root.instrument_id==group.asset['instrument_id'] and root.rules_hash==group.rules_hash and root.lane=='ACTUAL_REVIEW_ONLY','FORMAL_A_HISTORICAL_CATALOG_CLOCK_SCOPE')
+            if key in clocks:_need(binding(clocks[key])==binding(c),'FORMAL_A_HISTORICAL_CATALOG_CLOCK_CONFLICT')
+            else:clocks[key]=c
+    _need(set(clocks)==expected,'FORMAL_A_HISTORICAL_CATALOG_CLOCKS_INCOMPLETE')
+    return clocks
+
+def _freshness(group,root,pin):
+    raw=transport._read(root,pin['file'],transport.MAX_REVIEW)
+    _need(sha256(raw).hexdigest()==pin['sha256'],'FORMAL_A_CURRENT_FRESHNESS_PIN_MISMATCH')
+    from src.production.structure.formal_current_freshness import CurrentFreshnessEvidence,verify_actual_current_freshness
+    e=group.primary;q=ActualAttentionRequest(e.db_path,group.snapshot_id,group.asset['instrument_id'],e.universe.root.execution_timeframe,group.market_as_of,group.decision_at)
+    verdict=verify_actual_current_freshness(q,CurrentFreshnessEvidence(raw,pin['sha256']),native_calendar=e.native_calendar)
+    if (verdict.get('source_authority_verified') is not True or verdict.get('actual_latest_market_verified') is not True or verdict.get('M5')!='LOCKED'):
+        raise ValueError(verdict.get('status') or 'FORMAL_A_CURRENT_FRESHNESS_UNKNOWN')
+    _need(_clock(verdict['analysis_at'])==group.decision_at and _clock(verdict['market_as_of'])==group.market_as_of,'FORMAL_A_CURRENT_FRESHNESS_CLOCK_MISMATCH')
+    # Freshness verifier independently reopened the same immutable raw DB;
+    # also bind the read-back review's exact prefix/revision to our frames.
+    record=transport._json(raw,transport.MAX_REVIEW)
+    _need(record['source_prefix_digests']==historical_prefix_digests(group.frames,group.market_as_of)
+          and record['source_availability_digests']==_availability_digests(group.frames,group.market_as_of,group.decision_at),
+          'FORMAL_A_CURRENT_FRESHNESS_PREFIX_MISMATCH')
+
+def _run_verified(group,contexts,*,synthetic=False):
+    """Same original typed runner in both lanes. Synthetic rehearsal never
+    yields an actual-current source or eligibility. Production callers reach
+    this only after actual independent current/lifecycle verification above.
+    """
+    _need(type(contexts)is runner.VerifiedAssetContexts,'FORMAL_A_CURRENT_VERIFIED_CONTEXT_REQUIRED')
+    r=runner.orchestrate_verified_asset(group.asset,group.frames,snapshot_id=group.snapshot_id,
+        cutoff=group.decision_at,rules_hash=group.rules_hash,contexts=contexts,synthetic_fixture=synthetic)
+    rev=r.get('independent_runtime_inventory')or{}
+    _need(r.get('status')=='COMPLETED' and r.get('synthetic_fixture') is synthetic and all(r.get(m+'_analysis_completed') is True for m in ('pa','g'))
+          and (synthetic or (r.get('formal_replay_verified') is True and rev.get('formal_replay_verified') is True and rev.get('live_inventory_ready') is True)),
+          'FORMAL_A_CURRENT_ORIGINAL_RUNNER_INCOMPLETE')
+    return CurrentAssetEvaluation(group.asset,group.snapshot_id,group.decision_at,group.market_as_of,not synthetic,r)
+
+def produce_actual_current_inventory(directory,*,assets,analysis_at):
+    """Fixed actual callable from shared cloud/Mac current-A consumer.
+    No path dispatcher or B recalculation here. VerifiedAssetContexts is
+    never deserialized or inferred from the request list, and an absent
+    initial lifecycle seed is NOT treated as an empty inventory.
+    """
+    now=_clock(analysis_at);assets=set(assets);out=[];bad={}
+    try:
+        root=transport.private_dir(Path(directory));pins=_current_trust(root,assets)
+        if not pins:
+            return CurrentInventory(LANE,now,(),tuple((a,'FORMAL_A_CURRENT_TRUST_NOT_REGISTERED') for a in sorted(assets)))
+        trust=transport._read(root,'trust.json',transport.MAX_REVIEW);x=transport._json(trust,transport.MAX_REVIEW)
+        _need(type(x)is dict and set(x)=={'schema','requests'} and x['schema']==transport.TRUST_SCHEMA and type(x['requests'])is dict,'FORMAL_A_PATH_TRUST_SHAPE')
+        # Keep each actual read-only registry alive until independent history
+        # computations and the original runner finish. No dispatch replay.
+        with ExitStack() as stack:
+            candidates=defaultdict(list)
+            for name in sorted(x['requests']):
+                try:
+                    e=stack.enter_context(transport.load_actual_evidence(root,name,trust_bytes=trust,analysis_at=now,assets=set(pins)))
+                    a=e.universe.root.instrument_id
+                    if a in pins and _decision(e)==now:candidates[a].append(e)
+                except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,sqlite3.Error):continue
+            for a in sorted(assets):
+                try:
+                    _need(a in pins,'FORMAL_A_CURRENT_TRUST_NOT_REGISTERED')
+                    group=_group(candidates[a],now)
+                    _freshness(group,root,pins[a])
+                    clocks=_catalog_clocks(group)
+                    from .historical_inventory_v2 import enumerate_actual_v2_requirements
+                    requirements=enumerate_actual_v2_requirements(group.frames,group.asset,snapshot_id=group.snapshot_id,
+                        cutoff=group.decision_at,rules_hash=group.rules_hash,catalog_clocks=clocks)
+                    _need(isinstance(requirements,dict) and requirements.get('requirements_verified') is True,'FORMAL_A_V2_HISTORICAL_REQUIREMENTS_INCOMPLETE')
+                    # The actual independent lifecycle assembler must replay
+                    # all requirements and the independently proved earlier
+                    # active seed, then create real contexts. No caller flags
+                    # or request-union substitute. Currently not implemented.
+                    try:
+                        from .current_inventory_contexts import build_verified_current_contexts
+                    except ImportError as e:raise ValueError('FORMAL_A_CURRENT_LIFECYCLE_SEED_AND_CONTEXTS_NOT_IMPLEMENTED') from e
+                    ctx=build_verified_current_contexts(group,requirements,asset=group.asset,frames=group.frames,analysis_at=now)
+                    _need(type(ctx)is runner.VerifiedAssetContexts,'FORMAL_A_CURRENT_LIFECYCLE_CONTEXTS_UNPROVED')
+                    out.append(_run_verified(group,ctx))
+                except ImportError:bad[a]='FORMAL_A_CURRENT_REQUIRED_VERIFIER_NOT_IMPLEMENTED'
+                except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,sqlite3.Error) as e:bad[a]=_reason(e)
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,sqlite3.Error) as e:
+        bad={a:_reason(e) for a in assets}
+    return CurrentInventory(LANE,now,tuple(out),tuple(sorted(bad.items())))

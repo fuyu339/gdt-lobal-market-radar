@@ -40,6 +40,7 @@ class CurrentInventory:
     lane:str
     decision_at:datetime
     evaluations:tuple
+    producer_blockers:tuple=()
 
 @dataclass(frozen=True)
 class _BoardResult:
@@ -156,7 +157,9 @@ def _consume(batch,analysis_at,*,synthetic=False,authorized_assets=None):
                      'synthetic_entries':entries if synthetic else None,
                      **coverage,'authorized_scope_complete':True,'target_scope_complete':expected==target,
                      'excluded':ranking['excluded'],'reserve_used':ranking['reserve_used']}
-    return _BoardResult(lane,pools,{'reason_counts':dict(Counter(bad.values())),
+    # Blockers are diagnostic only, never an inventory-completion input.
+    producer={a:r for a,r in batch.producer_blockers if a in scope and isinstance(r,str)}
+    return _BoardResult(lane,pools,{'reason_counts':dict(Counter(list(bad.values())+list(producer.values()))),
                                    'synthetic_only':synthetic,'decision_at':cut.isoformat()})
 
 def _scope_allowed(scope,universe):
