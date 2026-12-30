@@ -43,3 +43,7 @@ python -B -m src.collectors.hybrid_personal_expansion_rights \
 ### 已审核独立UTC现货源的私用计算与跨日增量
 独立crypto读回必须当前合法私有登记、相同grant pin（或新审核明确指定prior_first_grant_sha256）、原始BLOB SHA256、规范化逐行完全一致和两期各250根连续已闭合UTC尾窗。使用真实独立Binance现货源ID；H4 UTC phase0，不套用FX Sydney phase3。在全部原候选证据及四模型门槛验证后仅保留现货long方向；短方向观测只用于诊断，不进入机会榜。未证成本/正式资格维持UNKNOWN，W1/MN从完整UTC D1组派生背景，预热不足不补分、不计未经证实的多周期贡献。
 默认grant仍为首次250根有限读取。只有实际单一受审核授权明确 `incremental:true` 并具当前有效期，才在已存在首读前缀后合规请求新闭合UTC标签；新增不超过250根/页。旧首次grant复用必须新授权scope明确写入 `prior_first_grant_sha256` 且绑定实际保存的旧pin，不自动延长/更换已捕获旧增量授权。每页预扣、与有效旧尾相邻、原始/规范化验证、缺尾或未知阻断该周期，不重放，不越过缺口。已存在长期授权且前次已捕获资产，正常每日FX日采之后、核心计算前先增量刷新；首次仍日报后进行。实际账户权益/真实UTC行情及云端运行仍待正式验收。
+
+### G02/G03 官方期限收益率（可选引用，非机会行情）
+原冻结 `source_use_matrix.json` 已明确允许 Treasury 的 PRIVATE_DAILY_RADAR / REFERENCE_ONLY / ATTRIBUTED_REFERENCE_ONLY 自动来源，不允许伪造OHLC或参与正式评级。官方接口说明：https://home.treasury.gov/treasury-daily-interest-rate-xml-feed 。新候选在原12资产正规采集后、报告前可选择固定5秒单次官方月度参数查询（不占Twelve Data额度），NY日期之前原始官方参考，去重保存、未知请求同日不重放、修订不覆盖、错误不阻日报。私人中文报告标明2年/10年收益率、日期和U.S. Treasury归属，仅参考不作OHLC、评分、Attention、RR或榜单；G02/G03真实OHLC仍NOT_RUN。
+生产候选默认不启用：只有用户集中审核批准后设置普通变量 `GDT_ENABLE_TREASURY_REFERENCE=true` 才使用 `--treasury-reference`，无需新Secret/账户，无额外费用；不是现役部署，本轮真实官方接口调用0。

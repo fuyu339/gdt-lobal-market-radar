@@ -80,6 +80,7 @@ jobs:
           NOMINAL: ${{ github.event.schedule }}
           INITIAL: ${{ inputs.initial_seed }}
           RECOVER: ${{ inputs.recover_private }}
+          TREASURY_REFERENCE: ${{ vars.GDT_ENABLE_TREASURY_REFERENCE }}
           METADATA_BATCH: ${{ inputs.metadata_batch }}
           PRICE_BATCH: ${{ inputs.price_batch }}
         run: |
@@ -103,5 +104,6 @@ jobs:
           else
             args+=(--schedule "$NOMINAL")
           fi
+          if [[ "$TREASURY_REFERENCE" = true && "$RECOVER" != true && ! "$METADATA_BATCH" =~ ^[123]$ && ! "$PRICE_BATCH" =~ ^[123]$ ]]; then args+=(--treasury-reference); fi
           "$GDT_REVIEWED_PYTHON" -B -m src.research_simplified.hybrid_personal_daily --state "$RUNNER_TEMP/gdt-personal-state" --credentials "$RUNNER_TEMP/gdt-personal-credentials" "${args[@]}"
       # No report artifacts, Pages, public outputs, secrets logs, repository changes, or V2/V3.

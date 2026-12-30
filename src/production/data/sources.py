@@ -89,10 +89,15 @@ def binance_probe(asset,as_of):
             "source_log":logs,"scan_attempted":True,"source_id":source,"source_status":"BLOCKED_LICENSE","primary_first_pass":False,
             "special_data":spot_details,"blockers":[reason,"no independent equivalent-source verification"],"approved_rows":[]}
 
-def treasury_probe(assets,as_of):
+def treasury_probe(assets,as_of,*,month=None,fetcher=None):
     """Official US2Y/US10Y reference daily observations; NOT fabricated OHLC."""
-    year=dt(as_of).year;url=f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value={year}"
-    blob,orig=fetch(url,"G02","treasury_daily_reference")
+    year=dt(as_of).year
+    if month is not None:
+        if not isinstance(month,str) or re.fullmatch(r'[0-9]{4}(0[1-9]|1[0-2])',month) is None:raise ValueError('TREASURY_REFERENCE_MONTH')
+        param='field_tdr_date_value_month='+month
+    else:param='field_tdr_date_value='+str(year)
+    url='https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&'+param
+    blob,orig=(fetch if fetcher is None else fetcher)(url,"G02","treasury_daily_reference")
     result={};refs=[]
     series={a["instrument_id"]:[] for a in assets}
     if blob:
@@ -106,6 +111,7 @@ def treasury_probe(assets,as_of):
                 date_el=next((x for x in props if x.tag.split("}")[-1] in ("NEW_DATE","NEW_DATE_STR")),None)
                 if date_el is None or not date_el.text:continue
                 day=datetime.fromisoformat(date_el.text).date()
+                if month is not None and day.strftime('%Y%m')!=month:raise ValueError('TREASURY_REFERENCE_MONTH_MISMATCH')
                 # Conservative as-of gate: don't take even today's possibly published value.
                 if day>=cutoff:continue
                 for a in assets:

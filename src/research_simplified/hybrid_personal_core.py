@@ -192,7 +192,25 @@ def formal_gap_summary(pair_rows):
         'local_corridor_singleton_count':sum(p.get('singleton_local_reference_gross_RR') is not None for p in corridor),
         'conditional_gross_is_not_formal_net':True,'M5':'LOCKED'}
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
+def treasury_reference_scopes(context):
+    """Attributed observation in private report, zero strategy cells/ranks."""
+    from src.collectors.hybrid_personal_treasury_reference import ASSETS as IDS,SOURCE,ATTRIBUTION
+    if not isinstance(context,dict) or context.get('source')!=SOURCE or context.get('kind')!='REFERENCE_ONLY' or context.get('actual_market_ohlc') is not False or context.get('attribution')!=ATTRIBUTION:return []
+    roster=report._roster(False);out=[]
+    for row in context.get('assets',[]):
+        a=row.get('asset');latest=row.get('latest')
+        if a not in IDS or not isinstance(latest,dict) or latest.get('date') is None:continue
+        d=latest['date'];v=latest.get('value_percent')
+        try:
+            d=datetime.fromisoformat(d).date()
+            n=float(v)
+            if not __import__('math').isfinite(n) or d>=datetime.fromisoformat(context['as_of_new_york_exclusive_date']).date():continue
+        except (ValueError,TypeError,KeyError):continue
+        out.append({**roster[a],'period':'D1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','source':SOURCE,'actual_capture_at':None,'last_market_label':d.isoformat(),'strategy_status':dict.fromkeys(report.METHODS,'NOT_RUN'),'candidates':[],'scope_reason':f'官方美债期限收益率参考：{n:g}%（{d.isoformat()}）；数据来源：{ATTRIBUTION}。仅每日参考值，非OHLC；不参与关键位置、PA/G、评分、Attention、RR或机会排名。'})
+    return out
+
+
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None):
     started=time.perf_counter()
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
     model.verify_definition();scopes=[];summaries=[];errors={};analysis_at=datetime.now(timezone.utc)
@@ -212,7 +230,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None):
                 except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
     require(bool(scopes),'NO_ADMITTED_SCOPE')
     scanned=time.perf_counter()
-    built=paired._build(scopes,synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
+    built=paired._build(scopes+treasury_reference_scopes(reference_context),synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
     formal_gaps=formal_gap_summary(built['pair_rows'])
     from .hybrid_conditional_cost_capacity import summarize as summarize_cost_capacity
     formal_gaps['conditional_cost_capacity']=summarize_cost_capacity(x['detail'] for x in built['pair_rows'])
