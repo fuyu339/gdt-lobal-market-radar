@@ -178,7 +178,7 @@ def _read(root,name,limit):
     need(len(raw)<=limit,'FORMAL_PRIVATE_FILE_SIZE');return raw
 
 @contextmanager
-def load_actual_evidence(root,packet_name='request.json',*,trust_bytes=None,analysis_at=None,assets=None):
+def load_actual_evidence(root,packet_name='request.json',*,trust_bytes=None,analysis_at=None,assets=None,raw_state_db=None):
     """Owner-provisioned trust document is separate from the immutable request bundle."""
     root=private_dir(root);need(NAME.fullmatch(packet_name) and packet_name!='trust.json','FORMAL_PRIVATE_PACKET_NAME')
     trust=_json(_read(root,'trust.json',MAX_REVIEW) if trust_bytes is None else trust_bytes,MAX_REVIEW)
@@ -188,10 +188,14 @@ def load_actual_evidence(root,packet_name='request.json',*,trust_bytes=None,anal
     need(type(pin['reviews'])is dict and SHA.fullmatch(pin['packet_sha256']),'FORMAL_TRUST_PIN')
     raw=_read(root,packet_name,MAX_PACKET);need(sha256(raw).hexdigest()==pin['packet_sha256'],'FORMAL_ACTUAL_PACKET_UNREGISTERED')
     x=_json(raw);need(x.get('schema')==PACKET_SCHEMA and x.get('lane')=='ACTUAL_REVIEW_ONLY','FORMAL_REQUEST_LANE')
-    u=universe(x['universe']);need(u.root.lane=='ACTUAL_REVIEW_ONLY','FORMAL_REQUEST_LANE')
+    from src.production.structure.formal_obstacle_v2_materialization import parse_completion_reference,resolve_actual_completion
+    top_ref=parse_completion_reference(x['universe'])
+    u=universe(x['universe']) if top_ref is None else None
+    r=u.root if top_ref is None else top_ref
+    need(top_ref is not None or r.lane=='ACTUAL_REVIEW_ONLY','FORMAL_REQUEST_LANE')
     market,decision=v._time(x['market_as_of']),v._time(x['analysis_at']);now=pd.Timestamp.now(tz='UTC') if analysis_at is None else v._time(analysis_at)
-    need(v._time(u.root.market_as_of)<=market<=decision<=now,'FORMAL_CURRENT_CLOCK')
-    iid=u.root.instrument_id;need(assets is None or iid in assets,'FORMAL_ASSET_OUTSIDE_RUNTIME_SCOPE')
+    need(v._time(r.market_as_of)<=market<=decision<=now,'FORMAL_CURRENT_CLOCK')
+    iid=r.instrument_id;need(assets is None or iid in assets,'FORMAL_ASSET_OUTSIDE_RUNTIME_SCOPE')
     db=private_file(root,'source.sqlite');regpath=private_file(root,'registry.sqlite');scope=x['registry_scope'];need(type(scope)is str and scope.strip(),'FORMAL_REGISTRY_SCOPE')
     for p in (db,regpath):
         need(not any(Path(str(p)+s).exists() or Path(str(p)+s).is_symlink() for s in ('-wal','-shm','-journal')),'FORMAL_SOURCE_IMMUTABLE_SIDECAR')
@@ -211,13 +215,6 @@ def load_actual_evidence(root,packet_name='request.json',*,trust_bytes=None,anal
         native_calendar=calendar('current',x.get('current_calendar_file'))
     else:
         need('current_calendar_file' not in x and all('calendar_file' not in o for o in clocks.values()),'FORMAL_NATIVE_CALENDAR_UNREGISTERED')
-    query=ActualAttentionRequest(db,x['current_source_snapshot_id'],iid,u.root.execution_timeframe,market,decision)
-    frames,source,_=_approved_current_source(query,market,decision,lambda *a,**k:None,**({} if native_calendar is None else {'native_calendar':native_calendar}))
-    # Native exact nesting was checked against the independent calendar inside
-    # the approved source read. No calendar means original UTC path unchanged.
-    need(market==frames[u.root.execution_timeframe].index[-1] and (native_calendar is not None or _utc_nested_prefix_receipt(frames,market,decision,iid,source)['verified'] is True),'FORMAL_SOURCE_NESTING_UNVERIFIED')
-    with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
-        row=conn.execute('SELECT metadata_json FROM instruments WHERE snapshot_id=? AND instrument_id=?',(query.snapshot_id,iid)).fetchone();need(row is not None,'FORMAL_CURRENT_ASSET_MISSING');asset=json.loads(row[0])
     # Existing registry reader's constructor initializes tables. Open exact
     # immutable copy read-only instead, retaining its typed read methods.
     reg=ZoneRegistry.__new__(ZoneRegistry);reg.path=regpath
@@ -228,9 +225,33 @@ def load_actual_evidence(root,packet_name='request.json',*,trust_bytes=None,anal
         for role,o in clocks.items():
             clock_keys={'universe','review_file','decision_at','source_snapshot_id'}
             if native_calendar is not None:clock_keys.add('calendar_file')
-            shape(o,clock_keys);cu=universe(o['universe'])
-            need(cu.root.lane=='ACTUAL_REVIEW_ONLY' and cu.root.instrument_id==iid and cu.root.execution_timeframe==u.root.execution_timeframe,'FORMAL_CLOCK_SCOPE')
+            shape(o,clock_keys)
+            ref=parse_completion_reference(o['universe']);cu=universe(o['universe']) if ref is None else None
+            cr=cu.root if ref is None else ref
+            need((ref is not None or cr.lane=='ACTUAL_REVIEW_ONLY') and cr.instrument_id==iid and cr.execution_timeframe==r.execution_timeframe,'FORMAL_CLOCK_SCOPE')
             name=o['review_file'];need(NAME.fullmatch(name) and name not in ('trust.json',packet_name),'FORMAL_REVIEW_FILENAME')
             review=_read(root,name,MAX_REVIEW);rp=pin['reviews'][role];need(type(rp)is str and SHA.fullmatch(rp) and sha256(review).hexdigest()==rp,'FORMAL_CLOCK_REVIEW_UNREGISTERED')
-            clock_objects[role]=V2SnapshotClockEvidence(cu,db,reg,scope,o['decision_at'],review,rp,o['source_snapshot_id'],calendar(role,o['calendar_file']) if native_calendar is not None else None)
+            role_cal=calendar(role,o['calendar_file']) if native_calendar is not None else None
+            if ref is not None:
+                need(v._time(ref.registry_known_at)<=v._time(o['decision_at'])<=decision,'FORMAL_COMPLETION_CLOCK_SCOPE')
+                completed=resolve_actual_completion(root,ref,db_path=db,registry=reg,native_calendar=role_cal,
+                    latest_decision_at=o['decision_at'],expected_asset=iid,expected_timeframe=r.execution_timeframe,
+                    expected_source_snapshot=o['source_snapshot_id'],expected_registry_scope=scope,
+                    expected_review_bytes=review,expected_review_sha256=rp,raw_state_db=raw_state_db)
+                cu=completed.universe
+            clock_objects[role]=V2SnapshotClockEvidence(cu,db,reg,scope,o['decision_at'],review,rp,o['source_snapshot_id'],role_cal)
+        if top_ref is not None:
+            # The top-level original strategy signal Universe is exactly the
+            # same independently reviewed historical signal/obstacle clock.
+            # No second self-declared logical event or source is allowed.
+            signal_role='signal' if x['strategy']=='PA' else 'obstacle'
+            need(top_ref==parse_completion_reference(clocks[signal_role]['universe']),'FORMAL_COMPLETION_TOP_SIGNAL_REFERENCE_MISMATCH')
+            u=clock_objects[signal_role].universe
+        query=ActualAttentionRequest(db,x['current_source_snapshot_id'],iid,u.root.execution_timeframe,market,decision)
+        frames,source,_=_approved_current_source(query,market,decision,lambda *a,**k:None,**({} if native_calendar is None else {'native_calendar':native_calendar}))
+        # Native exact nesting was checked against the independent calendar inside
+        # the approved source read. No calendar means original UTC path unchanged.
+        need(market==frames[u.root.execution_timeframe].index[-1] and (native_calendar is not None or _utc_nested_prefix_receipt(frames,market,decision,iid,source)['verified'] is True),'FORMAL_SOURCE_NESTING_UNVERIFIED')
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
+            row=conn.execute('SELECT metadata_json FROM instruments WHERE snapshot_id=? AND instrument_id=?',(query.snapshot_id,iid)).fetchone();need(row is not None,'FORMAL_CURRENT_ASSET_MISSING');asset=json.loads(row[0])
         yield _prepare(x,u,frames,asset,clock_objects,db=db,scope=scope,native_calendar=native_calendar)

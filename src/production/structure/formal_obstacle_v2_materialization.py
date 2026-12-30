@@ -184,3 +184,64 @@ def materialize_actual_v2_clock(directory,packet_name,request,*,registry,registr
                 'formal_obstacle_set_verified':True,'clock':clock,'snapshot':snap,'universe_sha256':u.proof_digest}
     except (ValueError,KeyError,TypeError,AttributeError,IndexError,OverflowError,OSError,sqlite3.Error,Blocked) as ex:
         return {**result,'reason':'V2_COMPLETION_UNVERIFIED:'+type(ex).__name__}
+
+# Reference is scope metadata only. The actual owner trust and full independent
+# review remain separate private objects.
+REFERENCE_SCHEMA='GDT_V2_MATERIALIZATION_REFERENCE_V1'
+from dataclasses import dataclass
+import pandas as pd
+
+@dataclass(frozen=True)
+class V2CompletionReference:
+    completion_file:str
+    instrument_id:str
+    execution_timeframe:str
+    logical_snapshot_id:str
+    source_snapshot_id:str
+    market_as_of:str
+    decision_at:str
+    registry_known_at:str
+    registry_scope:str
+
+def parse_completion_reference(value):
+    if not isinstance(value,dict) or value.get('schema')!=REFERENCE_SCHEMA:return None
+    keys={'schema',*V2CompletionReference.__dataclass_fields__}
+    t.shape(value,keys)
+    x=V2CompletionReference(**{k:v for k,v in value.items()if k!='schema'})
+    _need(all(type(v)is str and bool(v.strip()) for v in asdict(x).values()) and
+          t.NAME.fullmatch(x.completion_file) and x.completion_file.startswith('request-')
+          and x.execution_timeframe in {'D1','H4'} and
+          _time(x.market_as_of)<=_time(x.decision_at)<=_time(x.registry_known_at)<=pd.Timestamp.now(tz='UTC'),
+          'V2_COMPLETION_REFERENCE_INVALID')
+    return x
+
+def resolve_actual_completion(directory,ref,*,db_path,registry,native_calendar,latest_decision_at,
+                              expected_asset=None,expected_timeframe=None,expected_source_snapshot=None,
+                              expected_registry_scope=None,expected_market_as_of=None,
+                              expected_review_bytes=None,expected_review_sha256=None,raw_state_db=None):
+    """Strict actual reference resolver used by ordinary private consumers."""
+    _need(type(ref)is V2CompletionReference and _time(ref.registry_known_at)<=_time(latest_decision_at)
+          and (expected_asset is None or ref.instrument_id==expected_asset)
+          and (expected_timeframe is None or ref.execution_timeframe==expected_timeframe)
+          and (expected_source_snapshot is None or ref.source_snapshot_id==expected_source_snapshot)
+          and (expected_registry_scope is None or ref.registry_scope==expected_registry_scope)
+          and (expected_market_as_of is None or _time(ref.market_as_of)==_time(expected_market_as_of)),
+          'V2_COMPLETION_REFERENCE_SCOPE_MISMATCH')
+    from .formal_obstacle_v2_source import ActualAttentionRequest
+    q=ActualAttentionRequest(db_path,ref.source_snapshot_id,ref.instrument_id,ref.execution_timeframe,
+                             ref.market_as_of,ref.decision_at)
+    result=materialize_actual_v2_clock(directory,ref.completion_file,q,registry=registry,registry_scope=ref.registry_scope,
+             logical_snapshot_id=ref.logical_snapshot_id,registry_known_at=ref.registry_known_at,
+             native_calendar=native_calendar,raw_state_db=raw_state_db)
+    _need(result.get('status')=='ACTUAL_V2_CLOCK_INDEPENDENTLY_VERIFIED'
+          and result.get('actual_source_verified') is True and result.get('formal_obstacle_set_verified') is True
+          and type(result.get('clock'))is V2SnapshotClockEvidence,'V2_COMPLETION_ACTUAL_REFERENCE_UNVERIFIED')
+    c=result['clock'];r=c.universe.root
+    _need((r.instrument_id,r.execution_timeframe,r.snapshot_id,c.source_snapshot_id,c.registry_scope)==
+           (ref.instrument_id,ref.execution_timeframe,ref.logical_snapshot_id,ref.source_snapshot_id,ref.registry_scope)
+          and _time(r.market_as_of)==_time(ref.market_as_of) and _time(r.decision_at)==_time(ref.decision_at)
+          and _time(r.registry_known_at)==_time(ref.registry_known_at)
+          and (expected_review_bytes is None or c.independent_review_bytes==expected_review_bytes)
+          and (expected_review_sha256 is None or c.independently_registered_review_sha256==expected_review_sha256),
+          'V2_COMPLETION_RESOLVED_CLOCK_OR_REVIEW_PIN_MISMATCH')
+    return c

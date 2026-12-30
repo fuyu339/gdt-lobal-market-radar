@@ -66,10 +66,15 @@ def _packet(root,iid,pin,now):
     _need(x['schema']==PACKET_SCHEMA and x['lane']=='ACTUAL_REVIEW_ONLY','ATTENTION_CURRENT_PACKET_LANE')
     market,decision=_clock(x['market_as_of']),_clock(x['analysis_at'])
     _need(market<=decision==now<=pd.Timestamp.now(tz='UTC'),'ATTENTION_CURRENT_PACKET_CLOCK')
-    u=tr.universe(x['universe']);r=u.root
-    _need(r.lane=='ACTUAL_REVIEW_ONLY' and r.instrument_id==iid and _clock(r.market_as_of)==market
+    from src.production.structure.formal_obstacle_v2_materialization import parse_completion_reference
+    ref=parse_completion_reference(x['universe'])
+    u=tr.universe(x['universe']) if ref is None else ref
+    r=u.root if ref is None else ref
+    _need((ref is not None or r.lane=='ACTUAL_REVIEW_ONLY') and r.instrument_id==iid and _clock(r.market_as_of)==market
           and isinstance(x['source_snapshot_id'],str) and bool(x['source_snapshot_id'].strip())
           and isinstance(x['registry_scope'],str) and bool(x['registry_scope'].strip()),'ATTENTION_CURRENT_UNIVERSE_SCOPE')
+    _need(ref is None or (ref.source_snapshot_id==x['source_snapshot_id'] and ref.registry_scope==x['registry_scope']
+                           and _clock(ref.registry_known_at)<=decision),'ATTENTION_COMPLETION_REFERENCE_SCOPE')
     name=x['review_file'];_need(type(name)is str and REVIEW.fullmatch(name),'ATTENTION_CURRENT_REVIEW_NAME')
     review=_registered(root,name,pin['review_sha256'],tr.MAX_REVIEW)
     cname=x['calendar_file'];cal=None
@@ -81,7 +86,7 @@ def _packet(root,iid,pin,now):
     return x,u,review,cal
 
 @contextmanager
-def load_current_attention_inputs(directory,*,assets,analysis_at):
+def load_current_attention_inputs(directory,*,assets,analysis_at,raw_state_db=None):
     """Yield admitted typed inputs + per-asset blockers; registry read-only."""
     wanted=tuple(assets);bad={};inputs=[]
     try:
@@ -120,9 +125,20 @@ def load_current_attention_inputs(directory,*,assets,analysis_at):
     with closing(conn):
         conn.row_factory=sqlite3.Row;conn.execute('PRAGMA query_only=ON');reg.db=conn
         for iid,x,u,review,cal,fresh in records:
-            source=ActualAttentionRequest(db,x['source_snapshot_id'],iid,u.root.execution_timeframe,_clock(x['market_as_of']),now)
-            clock=V2SnapshotClockEvidence(u,db,reg,x['registry_scope'],now,review,pins[iid]['review_sha256'],source.snapshot_id,cal)
-            inputs.append(CurrentAttentionInput(source,fresh,clock,native_calendar=cal))
+            try:
+                from src.production.structure.formal_obstacle_v2_materialization import V2CompletionReference,resolve_actual_completion
+                if type(u)is V2CompletionReference:
+                    clock=resolve_actual_completion(root,u,db_path=db,registry=reg,native_calendar=cal,
+                        latest_decision_at=now,expected_asset=iid,expected_source_snapshot=x['source_snapshot_id'],
+                        expected_registry_scope=x['registry_scope'],expected_market_as_of=x['market_as_of'],
+                        expected_review_bytes=review,expected_review_sha256=pins[iid]['review_sha256'],raw_state_db=raw_state_db)
+                    universe=clock.universe
+                else:
+                    universe=u
+                    clock=V2SnapshotClockEvidence(u,db,reg,x['registry_scope'],now,review,pins[iid]['review_sha256'],x['source_snapshot_id'],cal)
+                source=ActualAttentionRequest(db,x['source_snapshot_id'],iid,universe.root.execution_timeframe,_clock(x['market_as_of']),now)
+                inputs.append(CurrentAttentionInput(source,fresh,clock,native_calendar=cal))
+            except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,OSError,ImportError,sqlite3.Error) as ex:bad[iid]=_reason(ex)
         yield tuple(inputs),bad
 
 def produce_private_current_attention(directory,*,assets,analysis_at,state_db=None):
@@ -132,7 +148,7 @@ def produce_private_current_attention(directory,*,assets,analysis_at,state_db=No
     already-backed-up private SQLite, using only a presently independently
     verified actual source/role clock. No historical backfill or new authority.
     """
-    with load_current_attention_inputs(directory,assets=assets,analysis_at=analysis_at) as (inputs,bad):
+    with load_current_attention_inputs(directory,assets=assets,analysis_at=analysis_at,raw_state_db=state_db) as (inputs,bad):
         result=compute_actual_attention_boards(inputs);observations=[]
         if state_db is not None:
             # Prospective raw versions must not be circularly contingent on
