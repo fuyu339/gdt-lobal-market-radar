@@ -430,7 +430,7 @@ def build_verified_current_contexts(group,requirements,*,asset,frames,analysis_a
             raise ValueError('FORMAL_A_CURRENT_EXACT_SLOT_LIFECYCLE_COVERAGE_UNVERIFIED')
     raise ValueError(seed_reason)
 
-def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None):
+def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None,synthetic_gb_requests=None):
     """Deterministic source-independent synthetic local scope exercise.
 
     No hand-entered slot outcomes: re-enumerate actual frozen pattern/role
@@ -446,9 +446,9 @@ def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synth
     if req.get('synthetic_requirements_rehearsed')is not True:
         return {'status':'NOT_RUN','actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
                 'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED','reasons':req.get('reasons',[])}
-    return _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs)
+    return _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs,synthetic_gb_requests)
 
-def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs=None):
+def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshots,synthetic_gr_requests,synthetic_pa_inputs=None,synthetic_gb_requests=None):
     from src.production.g import FrozenZone,Obstacle,replay_g
     from src.production.pa import PAContext,evaluate_pa
     from src.production.structure.formal_obstacle_v2 import _rows
@@ -458,6 +458,10 @@ def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshot
     if not isinstance(synthetic_gr_requests,Mapping) or set(synthetic_gr_requests)-{s.slot_id for s in req['slots'] if s.rule in ('G1','G2')}:
         return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
                 'reason':'SYNTHETIC_GR_EXTRA_OR_WRONG_SLOT_INPUT'}
+    synthetic_gb_requests={} if synthetic_gb_requests is None else synthetic_gb_requests
+    if not isinstance(synthetic_gb_requests,Mapping) or set(synthetic_gb_requests)-{s.slot_id for s in req['slots'] if s.rule in ('G3','G4')}:
+        return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
+                'reason':'SYNTHETIC_GB_EXTRA_OR_WRONG_SLOT_INPUT'}
     synthetic_pa_inputs={} if synthetic_pa_inputs is None else synthetic_pa_inputs
     if not isinstance(synthetic_pa_inputs,Mapping) or set(synthetic_pa_inputs)-{s.slot_id for s in req['slots'] if s.method=='PA' and s.zone_id is not None}:
         return {**_aggregate(req,[],synthetic=True),'status':'NOT_RUN','technical_slot_coverage_complete':False,
@@ -538,7 +542,39 @@ def _rehearse_recomputed_requirements(req,frames,asset,cutoff,synthetic_snapshot
                     if p.get('status')=='WAIT_RETEST' and p.get('phase_clock_verified')is True:
                         rows.append(_row(s,'PENDING','ORIGINAL_GB_WAIT_RETEST_AT_LATEST_CLOSE',event_id=p['canonical_birth_v1']['event_id'],last_bar=s.cutoff))
                     else:rows.append(_unknown(s,'SYNTHETIC_GB_BIRTH_OR_TRANSITION_UNVERIFIED'))
-                else:rows.append(_unknown(s,'SYNTHETIC_GB_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED'))
+                else:
+                    from .gb_confirmed_quote_v2 import rehearse_gb_clean_confirmed_window
+                    from .g_adapter import GAdapterInput,run_g_adapter
+                    from .current_event_candidate_v2 import _g_current_plan,_gb_binding
+                    from .runner import GCandidate
+                    p=replay_phase_v2(f,frozen,obs,instrument_id=s.instrument_id,instrument=asset['symbol'],timeframe=s.timeframe,
+                        tick_size=asset['tick_size'],path=s.rule,expected_bar_ends=f.index,obstacles_complete=True)
+                    _need(p.get('phase_clock_verified') is True and p.get('breakout_index')==i,'SYNTHETIC_GB_ORIGINAL_PHASE_UNVERIFIED')
+                    eid=p['canonical_birth_v1']['event_id'];ci=p.get('confirmation_index');last=len(f)-1
+                    if ci is None:
+                        if p['status'] in TERMINAL:
+                            rows.append(_row(s,'TERMINAL','ORIGINAL_GB_PRE_RETEST_TERMINAL',event_id=eid,last_bar=f.index[p['last_processed_index']]));continue
+                        if p['status']=='WAIT_RETEST' and p['last_processed_index']==last:
+                            rows.append(_row(s,'PENDING','ORIGINAL_GB_WAIT_RETEST_AT_LATEST_CLOSE',event_id=eid,last_bar=f.index[-1]));continue
+                        rows.append(_unknown(s,'SYNTHETIC_GB_RETEST_OR_ORDER_UNKNOWN'));continue
+                    end=min(last,ci+6);requests=synthetic_gb_requests.get(s.slot_id,())
+                    _need(type(requests)is tuple and requests and len(requests)==end-ci,'SYNTHETIC_GB_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED')
+                    for n,q in enumerate(requests,1):
+                        _need(type(q)is GAdapterInput and q.synthetic_fixture is True and q.zone.zone==frozen
+                              and q.obstacles.obstacles==obs and q.frame.bars.equals(f.iloc[:ci+n+1]),
+                              'SYNTHETIC_GB_TYPED_CURRENT_PREFIX_OR_ORIGIN_MISMATCH')
+                    h=rehearse_gb_clean_confirmed_window(requests,allow_verified_terminal=True)
+                    _need(h.get('status') in ('SYNTHETIC_CLEAN_GB_WINDOW','SYNTHETIC_TERMINAL_GB_WINDOW'),
+                          'SYNTHETIC_GB_ORIGINAL_QUOTE_LIFECYCLE_UNVERIFIED')
+                    if h.get('original_status') in TERMINAL:
+                        rows.append(_row(s,'TERMINAL','ORIGINAL_GB_VERIFIED_TYPED_TERMINAL',event_id=eid,
+                            last_bar=h['closed_bar_receipts'][-1]['closed_bar_at']));continue
+                    q=requests[-1]
+                    _need(q.frame.bars.equals(f) and _utc(q.cutoff)==_utc(cutoff),'SYNTHETIC_GB_CURRENT_DECISION_MISMATCH')
+                    native,_=_g_current_plan(s,run_g_adapter(q),asset,last,synthetic=True)
+                    _gb_binding(s,p,native,g,last)
+                    rows.append(_row(s,'CURRENT','SYNTHETIC_ORIGINAL_TYPED_GB_CURRENT_EVENT_MAPPED',event_id=eid,
+                        candidate=GCandidate(eid,q),last_bar=f.index[-1]))
         except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError) as ex:
             rows.append(_unknown(s,_clean_reason(str(ex))))
     review=_aggregate(req,rows,synthetic=True)

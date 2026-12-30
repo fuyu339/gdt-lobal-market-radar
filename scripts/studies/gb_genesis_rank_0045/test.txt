@@ -1,0 +1,14 @@
+Positive standalone prior execution (UTC start/end not captured; unittest duration only)
+FULL_GENESIS_GB_SYNTHETIC G3 2 2 95.0 3.3673469387755013
+FULL_GENESIS_GB_SYNTHETIC G4 2 2 95.0 3.3673469387755013
+Ran 1 test in 10.874s, OK
+2026-12-30T14:09:33.507465122Z
+Python 3.12.16
+test_missing_or_wrong_quote_component_cannot_rank (test_v2_genesis_gb_full_rank.TestV2GenesisGB.test_missing_or_wrong_quote_component_cannot_rank) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 10.049s
+
+OK
+2026-12-30T14:09:44.082659411Z
+exit=0
