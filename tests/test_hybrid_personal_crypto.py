@@ -107,7 +107,11 @@ class PersonalCrypto(unittest.TestCase):
                 self.assertEqual(crypto.admitted_assets(db,g,f.t),('G15',))
                 higher=crypto.utc_higher(a,h);self.assertEqual(higher['MN']['status'],'INSUFFICIENT_WARMUP');self.assertFalse(higher['MN']['score_authority'])
                 with self.assertRaisesRegex(ValueError,'CRYPTO_READ_NOT_REGISTERED'):crypto.load_source(db,'G15','D1',None,f.t)
-            r=core.run(Path(d),('G15',),Path(d)/'report',registered_expansion=g)
+            from src.collectors import hybrid_personal_treasury_reference as tr
+            today=datetime.now(timezone.utc).date()
+            refs={'source':tr.SOURCE,'kind':'REFERENCE_ONLY','attribution':tr.ATTRIBUTION,'actual_market_ohlc':False,'as_of_new_york_exclusive_date':today.isoformat(),'assets':[{'asset':x,'latest':{'date':(today-timedelta(days=2)).isoformat(),'value_percent':3.1}}for x in tr.ASSETS]}
+            r=core.run(Path(d),('G15',),Path(d)/'report',registered_expansion=g,reference_context=refs)
+            self.assertIn('官方美债期限收益率参考',(Path(d)/'report'/'paired-report.zh.html').read_text())
             self.assertEqual(r['status'],'PRIVATE_PERSONAL_REPORT_WRITTEN');self.assertEqual(len(r['scopes']),2);self.assertFalse(r['errors'])
             self.assertEqual(r['formal_net_RR'],'UNKNOWN');self.assertFalse(r['actual_latest_market_verified'])
             for s in r['scopes']:self.assertNotIn('FAILED',s['strategy_status'].values())
