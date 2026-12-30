@@ -7,7 +7,7 @@ from src.production.structure.formal_obstacle_v2 import PERIODS,_rows
 from src.production.integration.historical_inventory import CandidateSlot,_digest
 from src.production.integration.formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
 from src.production.integration.gb_lifecycle_phase_v2 import replay_phase_v2,RETEST_TTL,CONFIRMED_TTL
-from src.production.g import FrozenZone,Obstacle
+from src.production.g import FrozenZone,Obstacle,replay_g
 
 def _utc(x):
     t=pd.Timestamp(x)
@@ -123,6 +123,22 @@ def project_actual_gb(slot,frames,clocks,*,latest_decision_at):
         if type(tick) not in (int,float) or not isfinite(tick) or tick<=0:return _blocked('ACTUAL_GB_CONFIGURED_TICK_UNVERIFIED')
         if any(abs(float(v)/tick-round(float(v)/tick))>1e-7 for v in bars[['open','high','low','close']].to_numpy().ravel()):
             return _blocked('ACTUAL_GB_TICK_GRID_UNVERIFIED')
+        # A no-birth result is scoped to this exact first-admission B close.
+        # Never use later rows to classify a prior slot, or infer a negative
+        # from absent quotes/unknown ATR/zone/lifecycle. All typed source,
+        # calendar, quality, original member, tick and obstacle gates above
+        # are mandatory even for this narrow technical negative.
+        if len(idx)==i+1:
+            at_b=replay_g(bars,frozen,tuple(obs),instrument=asset['symbol'],timeframe=slot.timeframe,
+                    tick_size=tick,obstacles_complete=True,history_complete=True)[slot.rule]
+            if (at_b.status=='WATCH' and at_b.signal_idx is None and at_b.breakout_idx is None
+                and at_b.confirmation_idx is None and not at_b.flags and at_b.last_status_idx==i
+                and all(at_b.gates.get(k) is True for k in ('history','timeframe','zone','active'))
+                and at_b.transitions[-1]['reason']=='AWAIT_FIRST_TOUCH_OR_CLOSED_BREAKOUT'):
+                return {**_blocked('ORIGINAL_FIRST_ADMISSION_B_CLOSE_NO_BREAKOUT'),
+                        'status':'NO_BIRTH_TECHNICALLY_VERIFIED','actual_clock_binding_verified':True,
+                        'slot_id':slot.slot_id,'root_clock_bindings':proven,'technical_no_birth':True,
+                        'formal_slot_exhaustive':False}
         result=replay_phase_v2(bars,frozen,tuple(obs),instrument_id=slot.instrument_id,instrument=asset['symbol'],
                     timeframe=slot.timeframe,tick_size=tick,path=slot.rule,expected_bar_ends=bars.index,obstacles_complete=True)
         if result.get('breakout_index')!=i or not result.get('phase_clock_verified'):

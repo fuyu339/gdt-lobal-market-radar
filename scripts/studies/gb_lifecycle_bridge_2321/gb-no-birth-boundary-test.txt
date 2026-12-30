@@ -1,0 +1,11 @@
+2026-12-30T13:17:25.077523486Z
+Python 3.12.16
+test_missing_clock_old_zone_or_tick_never_negative (test_gb_no_birth_actual_boundary.NoBirthBoundary.test_missing_clock_old_zone_or_tick_never_negative) ... ok
+test_original_watch_only_exact_root (test_gb_no_birth_actual_boundary.NoBirthBoundary.test_original_watch_only_exact_root) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.061s
+
+OK
+2026-12-30T13:17:25.790657945Z
+exit=0

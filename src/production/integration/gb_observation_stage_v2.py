@@ -55,6 +55,9 @@ def observe_actual_gb_stage(slot,frames,clocks,*,latest_decision_at):
     """Always recompute independently verified actual original phase."""
     result=project_actual_gb(slot,frames,clocks,latest_decision_at=latest_decision_at)
     if result.get('actual_clock_binding_verified') is not True:return _unknown(result.get('reason'))
+    if result.get('status')=='NO_BIRTH_TECHNICALLY_VERIFIED':
+        return {**_unknown(result.get('reason')),'status':'NO_BIRTH_TECHNICALLY_VERIFIED',
+                'actual_source_verified':True,'technical_no_birth':True}
     return _observe(result['phase_projection'],True)
 
 def rehearse_gb_stage(bars,zone,obstacles=(),**options):
