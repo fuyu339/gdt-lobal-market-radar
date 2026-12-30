@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-import os,sqlite3,unittest
+import os,sqlite3,unittest,json
 from src.research_simplified import hybrid_personal_daily as d
 from src.research_simplified import hybrid_simple_backup as b
 from src.research_simplified import hybrid_simple_mac_recovery as r
@@ -51,12 +51,20 @@ class RecoveryEntry(unittest.TestCase):
         self.assertEqual(self.assist()['status'],'RECOVERY_ALREADY_REQUESTED_OR_UNKNOWN')
         self.assertEqual(self.dispatches,1)
         fresh=b.private(self.root/'fresh')
+        gaps={'H4_aux_candidate_status_counts':{'H4_AUDIT_FAILED':1},'conditional_cost_capacity':{'formal_net_RR':'UNKNOWN'}}
+        def scan(state,assets,output):return {**self.scan(state,assets,output),'formal_gap_summary':gaps}
         def daily(state,store,key):
-            return d.run(state,store,key,now=self.now,capture=self.capture,scan=self.scan,archive_report=lambda o,r:list(o.iterdir()))
+            return d.run(state,store,key,now=self.now,capture=self.capture,scan=scan,archive_report=lambda o,r:list(o.iterdir()))
         out=r.cloud_receive_and_run(fresh,self.store,lambda:None,run_daily=daily)
         self.assertEqual(out['status'],'PRIVATE_DAILY_COMPLETE')
         self.assertEqual(out['recovery_status'],'CLOUD_RECOVERY_COMMITTED')
         self.assertEqual(self.calls,2)
+        _,m=b.latest(self.store,d.DATA)
+        keys=[k for k in m['files'] if k.endswith('.run-summary.json')]
+        self.assertEqual(len(keys),1)
+        receipt=self.root/'post-recovery-summary.json'
+        b.reconstruct(self.store,m,keys[0],receipt)
+        self.assertEqual(json.loads(receipt.read_bytes())['report']['formal_gap_summary'],gaps)
         with closing(sqlite3.connect(fresh/'data'/d.EXTRA[0])) as c:
             self.assertEqual(c.execute('SELECT count(*) FROM fixture WHERE x=99').fetchone(),(1,))
         again=b.private(self.root/'again')
