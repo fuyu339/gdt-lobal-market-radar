@@ -53,6 +53,7 @@ def _small_source(store,manifest,day,scratch):
     summary=seg.safe._load(sr);pin=seg.safe._load(pr)
     backup.need((summary.get('day'),summary.get('status'),summary.get('M5'),summary.get('publication'))==
                 (day,'PRIVATE_REPORT_READY','LOCKED','BLOCKED_PRIVATE_ONLY'),'LEGACY_VIEW_RUN_SUMMARY_NOT_READY')
+    backup.need('daily_view' not in summary,'LEGACY_VIEW_NEW_REPORT_MISSING_COMPACT_VIEW_NOT_LEGACY')
     report=summary.get('report')or{}
     backup.need(report.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN' and
                 pin.get('schema')=='GDT_PERSONAL_DAILY_V2_BACKUP_PIN' and

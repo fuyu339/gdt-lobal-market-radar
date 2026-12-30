@@ -63,3 +63,17 @@ class LegacyDailyView(TestCase):
             got=v.publish_legacy_same_day_view(self.store,self.name,self.manifest,self.day,synthetic=True)
         self.assertEqual(got['status'],'PRIVATE_LEGACY_DAILY_VIEW_EXISTING_UNVERIFIED_BACKUP_PRESERVED')
         self.assertEqual(self.store.get(name),b'unbound fixture bytes')
+    def test_new_report_with_missing_view_is_not_mislabeled_legacy(self):
+        import json
+        key=next(k for k in self.manifest['files'] if k.endswith('.run-summary.json'))
+        path=self.fixture.reports/key
+        obj=json.loads(path.read_bytes());obj['daily_view']={'status':'PRIVATE_VIEW_NOT_PREPARED'}
+        path.unlink();b.write(path,b.canonical(obj))
+        pin=self.fixture.reports/next(k for k in self.manifest['files'] if k.endswith('-v2-pin.json'))
+        dest=self.fixture.reports/'old-v2'
+        b.publish(self.root,self.store,v.DATA,[*sorted(dest.iterdir()),pin,path],extra_databases=v.DBS[1:])
+        name,manifest=b.latest(self.store,v.DATA)
+        with patch.object(seg,'verify',side_effect=AssertionError('new report cannot become legacy')):
+            with self.assertRaisesRegex(ValueError,'NEW_REPORT_MISSING_COMPACT_VIEW_NOT_LEGACY'):
+                v.publish_legacy_same_day_view(self.store,name,manifest,self.day,synthetic=True)
+        self.assertEqual(self.store.names(v._receipt_name(self.day,True)),[])
