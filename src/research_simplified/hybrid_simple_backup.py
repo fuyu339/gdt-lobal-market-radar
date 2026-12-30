@@ -227,17 +227,41 @@ def integrity(p):
     with closing(sqlite3.connect(p.as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
         return db.execute('PRAGMA integrity_check').fetchall()==[('ok',)]
 def day():return datetime.now(ZoneInfo('Australia/Adelaide')).date().isoformat()
+def _local_snapshot_matches(root,hashes,databases):
+    """False only for demonstrated missing/corrupt content; unknown I/O raises."""
+    need(type(hashes) is dict and hashes and all(type(k) is str and Path(k).name==k and k not in ('.','..') and type(v) is str and HEX.fullmatch(v) for k,v in hashes.items())
+         and type(databases) is list and databases and all(type(k) is str and DBNAME.fullmatch(k) and k in hashes for k in databases),'LOCAL_BACKUP_MARKER')
+    try: st=root.lstat()
+    except FileNotFoundError: return False
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700,'LOCAL_BACKUP_DIRECTORY')
+    for k,v in hashes.items():
+        p=root/k
+        try:p.lstat()
+        except FileNotFoundError:return False
+        if digest(source(p))!=v:return False
+    for k in databases:
+        try:
+            if not integrity(root/k):return False
+        except sqlite3.DatabaseError as e:
+            if getattr(e,'sqlite_errorcode',None) in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB):return False
+            raise
+    return True
+
 def pull(state,store,database):
-    """Mac daily local backup, keeps all successful snapshots; latest only."""
+    """Mac daily backup; repair proven local damage only from verified cloud bytes."""
     need(DBNAME.fullmatch(database),'DB_NAME')
     with locked(state):
         backup=private(state/'backups'); marker=backup/('day-'+day()+'-'+database+'.json')
+        damaged_marker=False
         if marker.exists():
             m=json.loads(source(marker).read_bytes())
-            need(all(digest(source(backup/m['directory']/k))==v for k,v in m['hashes'].items()) and all(integrity(backup/m['directory']/k) for k in m['databases']),'LOCAL_BACKUP_CORRUPT')
-            return {'status':'ALREADY_BACKED_UP_TODAY'}
+            need(type(m.get('directory')) is str and m['directory'].startswith('snapshot-') and STAMP.fullmatch(m['directory'][9:]),'LOCAL_BACKUP_MARKER')
+            if _local_snapshot_matches(backup/m['directory'],m['hashes'],m['databases']):
+                return {'status':'ALREADY_BACKED_UP_TODAY'}
+            damaged_marker=True
         entry=latest(store,database);need(entry is not None,'NO_CLOUD_BACKUP')
         name,m=entry
+        hashes={k:v['sha256'] for k,v in m['files'].items()}
         with tempfile.TemporaryDirectory(prefix='.download-',dir=backup) as tmp:
             root=Path(tmp)
             for key in m['files']:
@@ -245,12 +269,30 @@ def pull(state,store,database):
                 reconstruct(store,m,key,root/key)
             need(all(integrity(root/db) for db in m['databases']),'RESTORE_DB_INTEGRITY')
             target=backup/('snapshot-'+m['created'])
+            damaged_target=False
             if target.exists():
-                need(all(digest(source(target/key))==spec['sha256'] for key,spec in m['files'].items()),'EXISTING_LOCAL_CONFLICT')
-            else:
+                damaged_target=not _local_snapshot_matches(target,hashes,m['databases'])
+                if damaged_target:
+                    # An untracked conflict is not evidence of a corrupt backup.
+                    # Only isolate a generation already pinned by a local marker
+                    # that names the exact cloud manifest and expected full hashes.
+                    def pins(p):
+                        q=json.loads(source(p).read_bytes())
+                        return q.get('directory')==target.name and q.get('manifest')==name and q.get('hashes')==hashes and q.get('databases')==m['databases']
+                    need(any(pins(p) for p in backup.glob('day-*-'+database+'.json')),'EXISTING_LOCAL_CONFLICT')
+            # Full immutable cloud readback and integrity checks precede any
+            # local mutation. Preserve evidence under the same private root.
+            if damaged_target or damaged_marker:
+                quarantine=private(backup/'quarantine')
+                preserved=Path(tempfile.mkdtemp(prefix='local-damage-',dir=quarantine))
+                if damaged_target:os.rename(target,preserved/target.name)
+                if damaged_marker:os.rename(marker,preserved/marker.name)
+                fsync_dir(preserved);fsync_dir(quarantine);fsync_dir(backup)
+            if not target.exists():
                 os.rename(root,target);fsync_dir(backup)
-            write(marker,canonical({'directory':target.name,'sha256':m['files'][database]['sha256'],'hashes':{k:v['sha256'] for k,v in m['files'].items()},'databases':m['databases'],'manifest':name}))
+            write(marker,canonical({'directory':target.name,'sha256':m['files'][database]['sha256'],'hashes':hashes,'databases':m['databases'],'manifest':name}))
         return {'status':'MAC_DAILY_BACKUP_OK','manifest':name}
+
 def hydrate_locked(state,store,database,extra_databases=()):
     """Cloud fresh-runner hydrate only missing DB. Valid DB untouched; unreadable blocked."""
     need(DBNAME.fullmatch(database),'DB_NAME')
