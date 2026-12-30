@@ -39,7 +39,11 @@ def validate_grant(raw,now):
         or obj['private_only'] is not True or not utc(obj['valid_from_utc'])<=now<utc(obj['valid_until_utc'])
         or any(not isinstance(obj[k],str) or not HEX.fullmatch(obj[k]) for k in ('provider_entitlement_evidence_sha256','retention_evidence_sha256','independent_review_evidence_sha256','account_salt','account_binding'))
         or not isinstance(obj['scopes'],dict) or not obj['scopes']):raise ValueError('EXPANSION_RIGHTS_INVALID')
+    from . import hybrid_personal_crypto as crypto
     for a,s in obj['scopes'].items():
+        if a in crypto.ASSETS:
+            if s!=crypto.scope_spec(a):raise ValueError('EXPANSION_CRYPTO_RIGHTS_SCOPE')
+            continue
         if a not in ASSETS or s!={'symbol':ASSETS[a],'periods':['D1','H4'],'private_history':True}:raise ValueError('EXPANSION_RIGHTS_SCOPE')
     return obj,pin
 
@@ -95,6 +99,7 @@ def admitted_assets(db,q,registered):
     grant,pin=registered
     admitted=[]
     for asset in grant['scopes']:
+        if asset not in ASSETS:continue
         batch='1' if asset in ('G31','G32','G33') else ('2' if asset in ('G34','G35') else '3')
         try:
             if metadata_window(q,asset,batch) is None:continue

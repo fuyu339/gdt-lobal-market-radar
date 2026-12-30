@@ -15,6 +15,8 @@ class MetaFake(Fake):
         if path=='/symbol_search':
             if params['symbol']==self.unknown:raise ValueError('PERSONAL_NETWORK_OR_HTTP_STOP')
             obj={'status':'ok','data':[{'symbol':params['symbol'],'access':{'plan':'basic' if params['symbol']!=self.bad else 'pro'}}]}
+        elif path=='/cryptocurrencies':
+            obj={'data':[{'symbol':params['symbol'],'available_exchanges':['Binance'],'currency_quote':'Tether'}]}
         elif path=='/earliest_timestamp':
             stamp=datetime(2025,1,1,tzinfo=timezone.utc)
             obj={'datetime':stamp.strftime('%Y-%m-%d %H:%M:%S'),'unix_time':int(stamp.timestamp())}

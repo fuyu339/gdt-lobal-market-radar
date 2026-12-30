@@ -54,4 +54,10 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             if outcome['actual_requests'] or outcome['status'] not in ('METADATA_NO_REPLAY','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):
                 with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
             if outcome['status'] not in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):break
+    from src.collectors import hybrid_personal_crypto as crypto
+    if (not stages or stages[-1]['status'] in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE')) and any(a in grant['scopes'] for a in crypto.ASSETS):
+        outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',crypto_price=True,registered_expansion=registered)
+        if outcome['status']!='CRYPTO_NO_ADMITTED_OR_PENDING_SCOPE':
+            stages.append({'batch':'crypto','stage':'first_read','status':outcome['status'],'requests':outcome['actual_requests']})
+            with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
     return {'status':'OPTIONAL_EXPANSION_RECORDED' if stages else 'NO_PENDING_REGISTERED_EXPANSION','stages':stages}

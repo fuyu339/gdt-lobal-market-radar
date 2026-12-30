@@ -22,7 +22,7 @@ CATALOG_DIRECTORY=dict(catalog.directory_candidates())
 METADATA_BATCHES={**EXPANSION_BATCHES,'catalog':tuple(CATALOG_DIRECTORY.items())}
 def _metadata_routes(symbol):
     search=('/symbol_search',{'symbol':symbol,'show_plan':'true'})
-    if symbol in CATALOG_DIRECTORY.values():return (search,)
+    if symbol in CATALOG_DIRECTORY.values():return (search,('/cryptocurrencies',{'symbol':symbol,'exchange':'Binance'}))
     return (search,
             ('/earliest_timestamp',{'symbol':symbol,'interval':'1day'}),
             ('/earliest_timestamp',{'symbol':symbol,'interval':'4h','timezone':'UTC'}))
@@ -76,11 +76,12 @@ def locked(path):
         yield
     finally:os.close(fd)
 
-def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None):
+def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False):
     """Only ordinary private current product, no scientific holdout or publication.
     Call inside single cloud owner. All requests counted before send; no retry
     on any unknown outcome. Existing exact snapshots aren't downloaded again.
     """
+    if crypto_price and (registered_expansion is None or metadata_batch is not None or price_batch is not None or not _batch):raise ValueError('CRYPTO_SCOPE')
     root=owner._private_dir(root)
     if not assets or any(a not in ALLOWED for a in assets) or len(assets)!=len(set(assets)):
         raise ValueError('PERSONAL_NON_M5_SCOPE_STOP')
@@ -144,7 +145,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
         def request(path,params,key):
             if awaiting_gap and path!='/api_usage' and provider_usage is None:raise ValueError('RECOVERY_PROVIDER_USAGE_REQUIRED')
             t=gate()
-            if (price_batch is not None or registered_expansion is not None) and path=='/time_series' and params.get('symbol') in rights.ASSETS.values() and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
+            if (price_batch is not None or registered_expansion is not None) and path=='/time_series' and (params.get('symbol') in rights.ASSETS.values() or crypto_price) and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
             cur=q.execute('INSERT INTO debits(start_utc,kind,outcome) VALUES(?,?,?)',(t.isoformat(),path,'ATTEMPTED'));q.commit()
             result['actual_requests']+=1
             raw,received=_send(path,params,key)
@@ -179,6 +180,17 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                             proof['directory']={'exact_match_count':len(matches),'source_identity':'UNVERIFIED','provider_exchange_candidate':'BINANCE' if len(matches)==1 and str(matches[0].get('exchange','')).upper()=='BINANCE' else 'UNVERIFIED','minimum_plan':'BASIC_DIRECTORY_CANDIDATE' if len(matches)==1 and isinstance(matches[0].get('access'),dict) and str(matches[0]['access'].get('plan','')).lower()=='basic' else 'HIGHER_OR_UNKNOWN_PLAN'}
                             proof['status']='CATALOG_DIRECTORY_CANDIDATE_PRICE_NOT_RUN'
                             proof['receipt_0']={'sha256':sha256(raw).hexdigest(),'received_at_utc':received.isoformat()}
+                            continue
+                        elif asset in CATALOG_DIRECTORY:
+                            from .windows_twelve_metadata_probe import _check_response
+                            _check_response(parsed)
+                            data=parsed.get('data')
+                            if not isinstance(data,list):raise ValueError('CATALOG_REFERENCE_UNVERIFIED')
+                            exact=[r for r in data if isinstance(r,dict) and r.get('symbol')==symbol]
+                            if any(any(k in r for k in ('values','price','quote','open','high','low','close')) for r in exact):raise ValueError('PROBE_METADATA_RESPONSE_BLOCKED')
+                            proof['directory']['binance_pair_reference_verified']=len(exact)==1 and isinstance(exact[0].get('available_exchanges'),list) and any(isinstance(x,str) and x.casefold()=='binance' for x in exact[0]['available_exchanges'])
+                            proof['receipt_1']={'sha256':sha256(raw).hexdigest(),'received_at_utc':received.isoformat()}
+                            proof['status']='CATALOG_DIRECTORY_CANDIDATE_PRICE_NOT_RUN'
                             break
                         elif i==0:
                             proof['directory']=symbol_metadata(parsed,symbol)
@@ -195,7 +207,15 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                     # Preserve unknown reservation + debit; never repeat this asset.
                     summary.append({'asset':asset,'status':'ATTEMPTED_UNKNOWN_NO_REPLAY'});break
             return summary
+        def observe_crypto_usage(raw,t):
+            nonlocal provider_usage,provider_seen_at
+            provider_usage=usage(json.loads(raw),t);provider_seen_at=now()
+            result['usage']=provider_usage
+            return provider_usage
         try:
+            if crypto_price:
+                from .hybrid_personal_crypto import capture_crypto
+                return capture_crypto(request,gate,q,db,result,credential_getter,registered_expansion,now,observe_crypto_usage)
             latest={(a,p):label for a,p,label in db.execute("SELECT a.asset,a.period,max(r.source_label) FROM attempts a JOIN rows r USING(scope_id) WHERE a.status='CAPTURED' GROUP BY a.asset,a.period")}
             # Disjoint pairs and exact unattempted new ranges only. Skip prior
             # captures/uncertain attempts before consuming any price allowance.
@@ -319,7 +339,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     return result
 
 
-def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None):
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False):
     """Candidate daily collector for the twelve approved non-M5 assets.
     One writer, one usage probe if work exists, disjoint groups of up to two
     assets/four pages, at most 24 price requests. Wait at most four minutes
@@ -327,4 +347,4 @@ def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),lega
     """
     return collect(root,assets=assets,credential_getter=credential_getter,
         old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
-        max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion,metadata_assets=metadata_assets)
+        max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion,metadata_assets=metadata_assets,crypto_price=crypto_price)
