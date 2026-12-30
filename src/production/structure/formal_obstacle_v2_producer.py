@@ -43,6 +43,7 @@ class RawRoleDraft:
     impulse_review_digest: str | None
     raw_formal_version: int | None = None
     historical_role_known_at: str | None = None
+    auxiliary_witness: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -96,7 +97,7 @@ def _singleton_stars(row):
     return None
 
 
-def _construct(detected,review,full,records,*,lane,root_fields):
+def _construct(detected,review,full,records,*,lane,root_fields,frames=None):
     inv=inspect_independent_audits(review,full)
     keys={(p,m) for p in PERIODS for m in METHODS}
     if len(inv.get('inventory',()))!=28 or len(review.method_results)!=28:
@@ -147,13 +148,15 @@ def _construct(detected,review,full,records,*,lane,root_fields):
             disposition in {'VERIFIED_HORIZONTAL','VERIFIED_AUXILIARY','VERIFIED_CONVERTED'})
         fid=members.get(ident);fr=full['rows'].get(fid,{})
         record=records.get(fid,{})
+        from .formal_raw_role_auxiliary import auxiliary_witness
+        witness=auxiliary_witness(a,z,review,frames)
         roles.append(RawRoleDraft(ident,p,m,a['raw_digest'],disposition if verified else 'UNKNOWN',
             _hash(a),tuple(a['geometry']) if verified else None,a['current_role'] if verified else None,
             str(z.created_at),a['raw_confirmed_at'],a['known_at'],tuple(a['reaction_event_ids']) if verified else (),
             _singleton_stars(fr) if fr and verified else None,record.get('zone_id'),record.get('zone_version'),
             _hash(a['dynamic_role_audit']) if a.get('dynamic_role_audit') else None,
             _hash(a['role_path']) if verified and disposition=='VERIFIED_CONVERTED' else None,
-            _hash(a['impulse_completion']) if a.get('impulse_completion') else None))
+            _hash(a['impulse_completion']) if a.get('impulse_completion') else None,auxiliary_witness=witness))
     by_ex={e.raw_id:e for e in exclusions};methods=[]
     for p,m in sorted(keys):
         ids=tuple(sorted(i for i,(p1,m1,z) in raw.items() if (p,m)==(p1,m1)))
@@ -207,7 +210,7 @@ def produce_actual_v2_role_inputs(request,*,registry,registry_scope,logical_snap
             'snapshot_id':logical_snapshot_id,'source_snapshot_id':request.snapshot_id,'source_id':source,'instrument_id':request.instrument_id,
             'execution_timeframe':request.execution_tf,'market_as_of':str(market),'decision_at':str(decision),
             'registry_known_at':str(known),'registry_batch_id':batch['batch_id'],'rules_hash':rule_hash(),
-            'prefix_digests':historical_prefix_digests(frames,market),'availability_digests':_availability_digests(frames,market,decision)})
+            'prefix_digests':historical_prefix_digests(frames,market),'availability_digests':_availability_digests(frames,market,decision)},frames=frames)
     except Blocked as ex:return _empty(lane,str(ex).split(':',1)[0])
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,sqlite3.Error,OSError) as ex:
         return _empty(lane,'ACTUAL_V2_INPUT_UNVERIFIED:'+type(ex).__name__)

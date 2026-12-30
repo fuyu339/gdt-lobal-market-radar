@@ -48,8 +48,17 @@ def _scope(inputs,registry_scope):
     return digest([inputs.lane,registry_scope,r['instrument_id'],r['source_id'],r['execution_timeframe'],r['rules_hash']])
 
 def _version_fields(d):
-    # Stable original horizontal identity only.  Dynamic/converted/adjunct
-    # and ambiguous geometry/role replacements cannot inherit this lineage.
+    # Dynamic observation proves the immutable original model separately
+    # from changing native projections. No converted or adjunct role grant.
+    from .formal_raw_role_auxiliary import dynamic_model_for_draft
+    model=dynamic_model_for_draft(d)
+    if model is not None:
+        return {'raw_id':d.stable_id,'period':d.period,'method':d.method,'role':d.current_role,
+                'bounds':None,'created':_stamp(d.raw_created_at),'confirmed':_stamp(d.raw_confirmed_at),
+                'reaction_ids':list(d.reaction_ids),'stars_observed':d.stars,'dynamic_model':model,
+                'parent_raw_identity':None,'formal_role_ready':False}
+    # Stable original horizontal identity only. Ambiguous geometry and
+    # unverified dynamic/converted/adjunct candidates stay UNKNOWN.
     if (d.disposition!='VERIFIED_HORIZONTAL' or d.method!='horizontal' or d.current_role not in {'support','resistance'}
             or d.bounds is None or not d.raw_digest or not _sha(d.proof_digest)
             or not d.reaction_ids or len(set(d.reaction_ids))!=len(d.reaction_ids)
@@ -129,6 +138,10 @@ def _persist(path,inputs,registry_scope,*,observed_at,lane):
                 rf=_version_fields(d)
                 if rf is None:
                     version=None;status='UNKNOWN_UNPROVED_RAW_ROLE'
+                    w=getattr(d,'auxiliary_witness',None)
+                    if (type(w)is dict and w.get('kind') in {'DENSITY_NEUTRAL_SNAPSHOT_ONLY','IMPULSE_COMPLETION_ONLY','FIBONACCI_CONFLUENCE_ONLY','GAP_REVIEW_DIAGNOSTIC_ONLY','INDEPENDENT_CONVERSION_RETEST_ONLY'}
+                            and w.get('proof_sha256')==digest({k:v for k,v in w.items() if k!='proof_sha256'})):
+                        status='AUXILIARY_EVIDENCE_ONLY'
                 else:
                     history=_history(db,scope,d.stable_id)
                     prev=history[-1] if history else None
@@ -139,7 +152,7 @@ def _persist(path,inputs,registry_scope,*,observed_at,lane):
                     # set of independently established reactions extending
                     # that prior observation can preserve/increment version.
                     stable_fields=('raw_id','period','method','role','bounds','created','confirmed')
-                    if prev and (not last_link or last_link['version']!=prev['version'] or any(rf[k]!=old[k] for k in stable_fields) or not set(old['reaction_ids'])<=set(rf['reaction_ids'])):
+                    if prev and (not last_link or last_link['version']!=prev['version'] or rf.get('dynamic_model')!=old.get('dynamic_model') or any(rf[k]!=old[k] for k in stable_fields) or not set(old['reaction_ids'])<=set(rf['reaction_ids'])):
                         version=None;status='UNKNOWN_RAW_IDENTITY_OR_REACTION_LINEAGE_CHANGED'
                     elif prev and rf==old:
                         version=prev['version'];status='REOBSERVED_EXISTING_VERSION'
@@ -181,7 +194,12 @@ def read_raw_role_observation(path,observation_id,raw_id,*,known_by):
             raise ValueError('RAW_OBSERVATION_BINDING_INVALID')
         roles=[x for x in payload['roles'] if x['stable_id']==raw_id]
         link=db.execute('SELECT * FROM raw_observation_roles WHERE observation_id=? AND raw_id=?',(observation_id,raw_id)).fetchone()
-        if not link or len(roles)!=1 or link['version'] is None:
+        if not link or len(roles)!=1:return {'status':'UNKNOWN_AT_OBSERVATION','formal_role_ready':False}
+        if link['version'] is None:
+            w=roles[0].get('auxiliary_witness')
+            if link['status']=='AUXILIARY_EVIDENCE_ONLY' and type(w)is dict and w.get('proof_sha256')==digest({k:v for k,v in w.items() if k!='proof_sha256'}):
+                return {'status':'LOCAL_AUXILIARY_OBSERVATION_ONLY','lane':payload['lane'],'observed_at':row['observed_at'],
+                        'reviewed_raw':roles[0],'version':None,'formal_role_ready':False}
             return {'status':'UNKNOWN_AT_OBSERVATION','formal_role_ready':False}
         versions=_history(db,row['scope'],raw_id)
         if not 1<=link['version']<=len(versions):raise ValueError('RAW_ROLE_VERSION_MISSING')
