@@ -1,0 +1,12 @@
+2026-12-30T13:25:09.115381152Z
+Python 3.12.16
+test_complete_original_score_and_rank_independent_of_rr (test_independent_attention_v2.TestIndependentAttention.test_complete_original_score_and_rank_independent_of_rr) ... ok
+test_missing_t_and_actual_missing_dont_promote (test_independent_attention_v2.TestIndependentAttention.test_missing_t_and_actual_missing_dont_promote) ... ok
+test_v2_verified_role_without_t_is_only_partial (test_independent_attention_v2.TestIndependentAttention.test_v2_verified_role_without_t_is_only_partial) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.121s
+
+OK
+2026-12-30T13:25:09.779570286Z
+exit=0
