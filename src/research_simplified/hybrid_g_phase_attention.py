@@ -69,12 +69,22 @@ class PhaseAttention:
         # original R_retracement, Attention or score from this hypothesis.
         if synthetic:
             if signal not in self.d01_by_event:
-                from .hybrid_d01_event_diagnostic import synthetic_d01_at
-                try:self.d01_by_event[signal]=synthetic_d01_at(f,s,signal)
-                except (ValueError,TypeError,KeyError,ArithmeticError,AttributeError):
-                    self.d01_by_event[signal]=None
+                try:
+                    from .hybrid_d01_event_diagnostic import synthetic_d01_at
+                except ModuleNotFoundError as exc:
+                    # Public delivery does not export the separately frozen
+                    # private D01 research adapter. Do not fail the actual
+                    # frozen G arithmetic or invent a synthetic R score.
+                    if exc.name!=__package__+'.hybrid_d01_event_diagnostic':raise
+                    self.d01_by_event[signal]={'status':'NOT_RUN_PRIVATE_RESEARCH_ADAPTER_ABSENT'}
+                else:
+                    try:self.d01_by_event[signal]=synthetic_d01_at(f,s,signal)
+                    except (ValueError,TypeError,KeyError,ArithmeticError,AttributeError):
+                        self.d01_by_event[signal]=None
             d01=self.d01_by_event[signal]
-            if d01 is not None:
+            if d01 is not None and d01.get('status')=='NOT_RUN_PRIVATE_RESEARCH_ADAPTER_ABSENT':
+                q['synthetic_d01_research_status']=d01['status']
+            elif d01 is not None:
                 if d01.get('event_prefix_sha256')!=ph or d01.get('signal_nominal')!=q['signal_nominal']:
                     raise ValueError('G_PHASE_D01_PREFIX_BINDING')
                 rr=_interval([r['R_structure'],r['R_slope'],d01['research_R_retracement']],[.4,.3,.3])
