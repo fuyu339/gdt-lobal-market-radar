@@ -32,7 +32,7 @@ def _blocked(r):
     return {'schema':'GDT_GB_CONFIRMED_QUOTE_V2','status':'UNKNOWN','reason':r,'M5':'LOCKED',
             'actual_source_verified':False,'formal_exhaustive':False,'formal_trade_eligible':None,
             'live_inventory_ready':False,'actual_fill':None,'actual_pnl':None,'closed_bar_receipts':[]}
-def _step(req,phase,n,previous,*,synthetic,original_frozen_idx=None):
+def _step(req,phase,n,previous,*,synthetic,original_frozen_idx=None,allow_verified_terminal=False):
     ci=phase['confirmation_index'];bi=phase['breakout_index'];f=req.frame;b=f.bars;j=ci+n;q=req.quote
     frozen=phase['canonical_birth_v1']['frozen'];birth=phase['canonical_birth_v1']
     need(type(req)is GAdapterInput and req.synthetic_fixture is synthetic and req.path==birth['strategy']
@@ -81,8 +81,21 @@ def _step(req,phase,n,previous,*,synthetic,original_frozen_idx=None):
             source=q.quote_archive.source,ref_source=q.quote_archive.source,ref_at=q.reference_at,ref_price=q.quote.reference_price,
             current_at=q.current_at,current_bid=q.current_bid,current_ask=q.current_ask,last_completed=known,
             known_not_before=known,cutoff=cut)
-    need(conflict is None,'GB_CONFIRMED_QUOTE_BOUNDARY_OR_ORDER_UNRESOLVED')
-    if n<6:
+    terminal=None
+    if conflict is not None and allow_verified_terminal:
+        from .g_terminal_quote_v2 import verify_closed_native_terminal
+        terminal=verify_closed_native_terminal(g,conflict,b,j,q.reference_at,prior_status='CONFIRMED' if n==1 else 'ELIGIBLE')
+        # GB two-phase OHLC projection may see a target before quote
+        # admission and call it COMPLETED; only exact original native
+        # typed quote evidence determines MISSED vs COMPLETED here.
+        need(phase['last_processed_index']==j and (phase['status']==terminal['status'] or
+             phase['status']=='COMPLETED' and terminal['status']=='MISSED'),
+             'GB_CONFIRMED_TERMINAL_PHASE_OR_NATIVE_DISAGREEMENT')
+    else:
+        need(conflict is None,'GB_CONFIRMED_QUOTE_BOUNDARY_OR_ORDER_UNRESOLVED')
+    if terminal is not None:
+        pass
+    elif n<6:
         plan=decision_plan_from_g_event(g,evidence=result.evidence)
         rr=verify_join_for_plan(plan,allow_synthetic=synthetic)
         need(g.status=='ELIGIBLE' and rr.get('receipt_verified') is True and rr.get('gate') is True,
@@ -91,26 +104,37 @@ def _step(req,phase,n,previous,*,synthetic,original_frozen_idx=None):
         need(g.status=='EXPIRED' and any(x.get('reason')=='POST_CONFIRM_SIX_BAR_TRACKING_EXPIRED' and x.get('idx')==j
             and x.get('history_freshness')==1 for x in g.transitions),'GB_CONFIRMED_ORIGINAL_SIXTH_EXPIRY_UNVERIFIED')
     return {'confirmed_age':n,'wait_retest_age':ci-bi,'original_status':g.status,'closed_bar_at':_iso(b.index[j]),
-            'quote_reference_at':ref.isoformat(),'decision_at':cut.isoformat(),'quote_tape_sha256':tape.evidence_sha256,
+            'quote_reference_at':ref.isoformat(),'decision_at':cut.isoformat(),'quote_tape_sha256':tape.evidence_sha256,'closed_terminal_proof':terminal,
             'actual_source_verified':not synthetic,'technical_only':True,'actual_fill':None,'formal_trade_eligible':None}
 
-def _consume(phase,requests,*,synthetic):
+def _consume(phase,requests,*,synthetic,allow_verified_terminal=False):
     need(phase.get('phase_clock_verified') is True and type(phase.get('confirmation_index'))is int
          and phase.get('canonical_birth_v1',{}).get('status')=='WAIT_RETEST'
          and 1<=len(requests)<=6,'GB_CONFIRMED_PHASE_OR_SCOPE_UNVERIFIED')
-    ci=phase['confirmation_index'];n=len(requests)
+    ci=phase['confirmation_index'];supplied=len(requests);n=supplied
+    if allow_verified_terminal and phase['status'] in ('INVALID','COMPLETED','MISSED'):
+        terminal_n=phase['last_processed_index']-ci
+        need(1<=terminal_n<=n,'GB_CONFIRMED_TERMINAL_CLOSED_PREFIX_REQUIRED')
+        # All earlier causal packets must still be independently verified.
+        # The original technical projection is terminal; packets after
+        # that bar cannot revive it and need not be used for its proof.
+        requests=requests[:terminal_n];n=terminal_n
     need(phase['last_processed_index']==ci+n and phase['confirmed_age']==n
-         and phase['status']==('EXPIRED' if n==6 else 'WAIT_ENTRY'),
+         and (phase['status']==('EXPIRED' if n==6 else 'WAIT_ENTRY') or
+              allow_verified_terminal and phase['status'] in ('INVALID','COMPLETED','MISSED')),
          'GB_CONFIRMED_TECHNICAL_PROJECTION_NOT_CLEAN')
     out=[];prev=None
     for age,req in enumerate(requests,1):
-        out.append(_step(req,phase,age,prev,synthetic=synthetic));prev=req
+        out.append(_step(req,phase,age,prev,synthetic=synthetic,allow_verified_terminal=allow_verified_terminal));prev=req
+        if out[-1]['closed_terminal_proof'] is not None:
+            need(age==n,'GB_CONFIRMED_TERMINAL_PHASE_INDEX_MISMATCH');break
     return {**_blocked('CLEAN_TECHNICAL_COMPONENT_ONLY_NO_TRANSACTION'),
-            'status':'SYNTHETIC_CLEAN_GB_WINDOW' if synthetic else 'ACTUAL_CLEAN_GB_WINDOW_COMPONENT',
+            'status':(('SYNTHETIC_TERMINAL_GB_WINDOW' if synthetic else 'ACTUAL_TERMINAL_GB_WINDOW_COMPONENT')
+                      if out[-1]['closed_terminal_proof'] is not None else ('SYNTHETIC_CLEAN_GB_WINDOW' if synthetic else 'ACTUAL_CLEAN_GB_WINDOW_COMPONENT')),
             'actual_source_verified':not synthetic,'closed_bar_receipts':out,'confirmed_age':n,
-            'wait_retest_age':phase['wait_retest_age'],'original_status':out[-1]['original_status']}
+            'wait_retest_age':phase['wait_retest_age'],'original_status':out[-1]['original_status'],'unused_later_packets':supplied-len(out)}
 
-def rehearse_gb_clean_confirmed_window(requests):
+def rehearse_gb_clean_confirmed_window(requests,*,allow_verified_terminal=False):
     """No actual admission; recompute the technical seed from same fixtures."""
     try:
         need(type(requests)is tuple and 1<=len(requests)<=6 and all(type(x)is GAdapterInput and x.synthetic_fixture is True for x in requests),
@@ -119,10 +143,10 @@ def rehearse_gb_clean_confirmed_window(requests):
         phase=replay_phase_v2(f.bars,r.zone.zone,r.obstacles.obstacles,instrument_id=f.instrument_id,instrument=f.symbol,
                              timeframe=f.timeframe,tick_size=r.tick_size,path=r.path,expected_bar_ends=f.bars.index,
                              obstacles_complete=r.obstacles.complete)
-        return _consume(phase,requests,synthetic=True)
+        return _consume(phase,requests,synthetic=True,allow_verified_terminal=allow_verified_terminal)
     except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError) as ex:return _blocked(str(ex) if type(ex)is ValueError else 'GB_SYNTHETIC_CLEAN_WINDOW_UNVERIFIED')
 
-def verify_actual_gb_clean_confirmed_window(slot,frames,clocks,*,prepared_requests,latest_decision_at):
+def verify_actual_gb_clean_confirmed_window(slot,frames,clocks,*,prepared_requests,latest_decision_at,allow_verified_terminal=False):
     """Exact in-process replay with actual V2 sources; no caller phase JSON."""
     try:
         need(type(prepared_requests)is tuple and 1<=len(prepared_requests)<=6 and all(type(x)is PreparedRequest and
@@ -150,6 +174,6 @@ def verify_actual_gb_clean_confirmed_window(slot,frames,clocks,*,prepared_reques
             _actual_current_source(prep.universe.root,prep.frames,prep.db_path,prep.current_source_snapshot_id,
                     req.market_as_of,req.cutoff,prep.native_calendar)
             requests.append(req)
-        return _consume(phase,tuple(requests),synthetic=False)
+        return _consume(phase,tuple(requests),synthetic=False,allow_verified_terminal=allow_verified_terminal)
     except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError,sqlite3.Error,OSError) as ex:
         return _blocked(str(ex) if type(ex)is ValueError else 'GB_ACTUAL_TYPED_WINDOW_UNVERIFIED')

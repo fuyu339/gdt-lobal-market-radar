@@ -238,7 +238,7 @@ def rehearse_gr_replay_mapping(slot,bars,zone,obstacles,*,symbol,tick_size,step,
         return _match_original_replay(slot,birth,step,later,transition_steps if transition_steps else next_step)
     except (ValueError,TypeError,AttributeError,KeyError,IndexError,OverflowError) as ex:return _blocked(str(ex),True)
 
-def _clean_typed_confirmed_step(current,slot,request,confirmation_idx,n,*,synthetic):
+def _clean_typed_confirmed_step(current,slot,request,confirmation_idx,n,*,synthetic,allow_verified_terminal=False):
     """Actual adapter is executed in process on the same closed prefix.
 
     Deliberately supports only clean surviving technical paths, or the
@@ -286,10 +286,17 @@ def _clean_typed_confirmed_step(current,slot,request,confirmation_idx,n,*,synthe
         source=archive.source,ref_source=archive.source,ref_at=q.reference_at,ref_price=q.quote.reference_price,
         current_at=q.current_at,current_bid=q.current_bid,current_ask=q.current_ask,last_completed=known,
         known_not_before=known,cutoff=cut)
-    _need(conflict is None,'G_REVERSE_CONFIRMED_QUOTE_BOUNDARY_OR_ORDER_UNRESOLVED')
+    terminal=None
+    if conflict is not None and allow_verified_terminal:
+        from .g_terminal_quote_v2 import verify_closed_native_terminal
+        terminal=verify_closed_native_terminal(g,conflict,bars,j,q.reference_at,prior_status=current['status'])
+    else:
+        _need(conflict is None,'G_REVERSE_CONFIRMED_QUOTE_BOUNDARY_OR_ORDER_UNRESOLVED')
     # This is the clean subset only. No assumption about simultaneous OHLC
     # entry/target/stop or a stale/current quote after an earlier boundary.
-    if n<6:
+    if terminal is not None:
+        expected=terminal['status']
+    elif n<6:
         plan=decision_plan_from_g_event(g,evidence=r.evidence)
         join=verify_join_for_plan(plan,allow_synthetic=synthetic)
         _need(g.status=='ELIGIBLE' and join.get('receipt_verified') is True and join.get('gate')is True,
@@ -302,16 +309,18 @@ def _clean_typed_confirmed_step(current,slot,request,confirmation_idx,n,*,synthe
         expected='EXPIRED'
     bar={k:float(bars.iloc[j][k]) for k in ('open','high','low','close')}
     bar.update(bar_end=_iso(bars.index[j]),is_closed=True)
-    if n==1:
+    if terminal is not None:
+        bar.update(terminal['advance_flags'])
+    elif n==1:
         # Technical entry path verified by the original actual first quote,
         # not an order. The frozen plan entry remains None (no retroactive edit).
         bar.update(entry_touch=True,verified_entry_path=True,quote_verified=True)
     advanced=advance_event(current,[bar])
-    _need(advanced['status']==expected and advanced['confirmed_age']==n and advanced['actual_fill'] is None,
+    _need(advanced['status']==expected and advanced['confirmed_age']==n and advanced['actual_fill'] is None and advanced['actual_pnl'] is None,
           'G_REVERSE_CONFIRMED_ORIGINAL_LIFECYCLE_DISAGREES')
     return {'event':advanced,'original_g_status':g.status,'closed_bar_at':bar['bar_end'],
             'decision_at':_iso(request.cutoff),'quote_reference_at':_iso(q.reference_at),
-            'quote_tape_sha256':tape.evidence_sha256,'technical_only':True,
+            'quote_tape_sha256':tape.evidence_sha256,'closed_terminal_proof':terminal,'technical_only':True,
             'formal_trade_eligible':None,'actual_fill':None,'actual_source_verified':not synthetic}
 
 def _require_continuation_payload(previous,request,synthetic):
@@ -335,7 +344,7 @@ def _clock_identity(c):
     return (c.universe.proof_digest,c.independently_registered_review_sha256,c.source_snapshot_id,
             str(c.db_path),c.registry_scope,_iso(c.decision_at))
 
-def verify_actual_gr_clean_confirmed_window(slot,frames,prior_clock,signal_clock,*,confirmation_clocks,prepared_requests):
+def verify_actual_gr_clean_confirmed_window(slot,frames,prior_clock,signal_clock,*,confirmation_clocks,prepared_requests,allow_verified_terminal=False,postconfirmation_clocks=()):
     """Replay contiguous clean confirmed closed bars using actual V2 typed requests.
 
     Each PreparedRequest is only a source of typed inputs; source and adapter
@@ -352,6 +361,9 @@ def verify_actual_gr_clean_confirmed_window(slot,frames,prior_clock,signal_clock
         _need(confirmed.get('actual_source_verified')is True and confirmed.get('event',{}).get('status')=='CONFIRMED'
               and confirmed.get('unprocessed_closed_bars')==0,'G_REVERSE_CONFIRMED_INITIAL_TECHNICAL_STATE_UNVERIFIED')
         ci=slot.signal_idx+len(confirmation_clocks);current=confirmed['event'];receipts=[];previous=None
+        if allow_verified_terminal:
+            _need(type(postconfirmation_clocks)is tuple and len(postconfirmation_clocks)==len(prepared_requests),
+                  'G_REVERSE_CONFIRMED_EXACT_POSTCONFIRM_CLOCKS_REQUIRED')
         for n,prep in enumerate(prepared_requests,1):
             _need(type(prep)is PreparedRequest and prep.synthetic is False and prep.strategy=='G'
                   and prep.universe==signal_clock.universe,'G_REVERSE_CONFIRMED_ACTUAL_PREPARED_INPUT_REQUIRED')
@@ -371,25 +383,39 @@ def verify_actual_gr_clean_confirmed_window(slot,frames,prior_clock,signal_clock
                 next_bars=prepared_requests[n].frames[slot.timeframe]
                 _need(pd.Timestamp(req.cutoff)<=pd.Timestamp(next_bars.iloc[ci+n+1]['bar_start']),
                       'G_REVERSE_CONFIRMED_DECISION_AFTER_NEXT_OBSERVATION')
+            if allow_verified_terminal:
+                root=postconfirmation_clocks[n-1];j=ci+n
+                _need(type(root)is V2SnapshotClockEvidence and root.universe.root.snapshot_id==slot.snapshot_id
+                      and root.universe.root.instrument_id==slot.instrument_id and root.universe.root.rules_hash==slot.rules_hash
+                      and _iso(root.universe.root.market_as_of)==_iso(frames[slot.timeframe].index[j])==_iso(req.market_as_of)
+                      and _iso(root.decision_at)==_iso(req.cutoff) and prep.db_path==root.db_path
+                      and prep.registry_scope==root.registry_scope and prep.current_source_snapshot_id==(root.source_snapshot_id or slot.snapshot_id)
+                      and prep.native_calendar==root.native_calendar and set(prep.frames)==set(frames)
+                      and all(f.equals(frames[k].loc[frames[k].index<=frames[slot.timeframe].index[j]]) for k,f in prep.frames.items()),
+                      'G_REVERSE_CONFIRMED_EXACT_POSTCONFIRM_SOURCE_CLOCK_MISMATCH')
             _actual_current_source(prep.universe.root,prep.frames,prep.db_path,prep.current_source_snapshot_id,
                     req.market_as_of,req.cutoff,prep.native_calendar)
             if previous is not None:_require_continuation_payload(previous,req,False)
-            receipt=_clean_typed_confirmed_step(current,slot,req,ci,n,synthetic=False)
+            receipt=_clean_typed_confirmed_step(current,slot,req,ci,n,synthetic=False,allow_verified_terminal=allow_verified_terminal)
             current=receipt['event'];receipts.append(receipt);previous=req
+            if receipt['closed_terminal_proof'] is not None:
+                break
         return {**_blocked('G_REVERSE_CONFIRMED_CLEAN_TECHNICAL_COMPONENT_ONLY',False),
-                'status':'CONFIRMED_CLEAN_WINDOW_COMPONENT_VERIFIED','actual_source_verified':True,
-                'event':current,'closed_bar_receipts':receipts}
+                'status':'CONFIRMED_TERMINAL_WINDOW_COMPONENT_VERIFIED' if receipts[-1]['closed_terminal_proof'] is not None else 'CONFIRMED_CLEAN_WINDOW_COMPONENT_VERIFIED','actual_source_verified':True,
+                'event':current,'closed_bar_receipts':receipts,'unused_later_packets':len(prepared_requests)-len(receipts)}
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,sqlite3.Error,OSError) as ex:return _blocked(str(ex),False)
 
-def rehearse_gr_clean_confirmed_window(slot,confirmed_event,confirmation_idx,requests):
+def rehearse_gr_clean_confirmed_window(slot,confirmed_event,confirmation_idx,requests,*,allow_verified_terminal=False):
     """Original synthetic typed adapter and advance_event, without actual authority."""
     try:
         _need(type(requests)is tuple and 1<=len(requests)<=6,'G_REVERSE_CONFIRMED_CLOCK_OR_REQUEST_SCOPE')
         current=confirmed_event;receipts=[];previous=None
         for n,req in enumerate(requests,1):
             if previous is not None:_require_continuation_payload(previous,req,True)
-            rec=_clean_typed_confirmed_step(current,slot,req,confirmation_idx,n,synthetic=True)
+            rec=_clean_typed_confirmed_step(current,slot,req,confirmation_idx,n,synthetic=True,allow_verified_terminal=allow_verified_terminal)
             current=rec['event'];receipts.append(rec);previous=req
+            if rec['closed_terminal_proof'] is not None:
+                break
         return {**_blocked('G_REVERSE_CONFIRMED_CLEAN_TECHNICAL_COMPONENT_ONLY',True),
-                'status':'CONFIRMED_CLEAN_WINDOW_REHEARSED','event':current,'closed_bar_receipts':receipts}
+                'status':'CONFIRMED_TERMINAL_WINDOW_REHEARSED' if receipts[-1]['closed_terminal_proof'] is not None else 'CONFIRMED_CLEAN_WINDOW_REHEARSED','event':current,'closed_bar_receipts':receipts,'unused_later_packets':len(requests)-len(receipts)}
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,sqlite3.Error,OSError) as ex:return _blocked(str(ex),True)

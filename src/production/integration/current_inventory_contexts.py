@@ -83,12 +83,17 @@ def _actual_gr(slot,frames,asset,c,clocks,item):
         return _row(slot,'PENDING','ORIGINAL_GR_WAIT_CONFIRM_AT_LATEST_CLOSE',event_id=ev['event_id'],last_bar=ev['last_bar_time'])
     if state!='CONFIRMED':return _unknown(slot,'V2_SLOT_GR_CONFIRMATION_OR_ORDER_UNKNOWN')
     ci=i+len(used);end=min(last,ci+6);requests=item.prepared_requests if item is not None else ()
-    if not requests or len(requests)!=end-ci:return _unknown(slot,'V2_SLOT_GR_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
-    clean=verify_actual_gr_clean_confirmed_window(slot,_prefix(frames,f.index[end]),pc,sc,confirmation_clocks=used,prepared_requests=requests)
-    if clean.get('status')!='CONFIRMED_CLEAN_WINDOW_COMPONENT_VERIFIED' or clean.get('actual_source_verified')is not True:
+    if not requests or len(requests)>end-ci:return _unknown(slot,'V2_SLOT_GR_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
+    through=ci+len(requests)
+    clean=verify_actual_gr_clean_confirmed_window(slot,_prefix(frames,f.index[through]),pc,sc,confirmation_clocks=used,
+        prepared_requests=requests,allow_verified_terminal=True,postconfirmation_clocks=_clocks_for(slot,frames,clocks,ci+1,through))
+    if clean.get('status') not in ('CONFIRMED_CLEAN_WINDOW_COMPONENT_VERIFIED','CONFIRMED_TERMINAL_WINDOW_COMPONENT_VERIFIED') or clean.get('actual_source_verified')is not True:
         return _unknown(slot,_clean_reason(clean.get('reason')))
     ev=clean['event']
-    if ev.get('status') in TERMINAL:return _row(slot,'TERMINAL','ORIGINAL_GR_VERIFIED_SIXTH_CLOSE',event_id=ev['event_id'],last_bar=ev['last_bar_time'])
+    if ev.get('status') in TERMINAL:
+        why='ORIGINAL_GR_VERIFIED_CLOSED_FIRST_QUOTE_TERMINAL' if clean['status']=='CONFIRMED_TERMINAL_WINDOW_COMPONENT_VERIFIED' else 'ORIGINAL_GR_VERIFIED_SIXTH_CLOSE'
+        return _row(slot,'TERMINAL',why,event_id=ev['event_id'],last_bar=ev['last_bar_time'])
+    if through!=end:return _unknown(slot,'V2_SLOT_GR_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
     if end!=last or item.prepared is None:return _unknown(slot,'V2_SLOT_GR_CURRENT_SOURCE_OR_REQUEST_MISSING')
     r=map_actual_gr_candidate(slot,item.prepared,frames=frames,asset=asset,cutoff=c,freshness_evidence=item.freshness_evidence,
                               prior_clock=pc,signal_clock=sc,confirmation_clocks=used,prepared_requests=requests)
@@ -117,14 +122,17 @@ def _actual_gb(slot,frames,asset,c,clocks,item):
         return _unknown(slot,'V2_SLOT_GB_RETEST_OR_ORDER_UNKNOWN')
     end=min(last,ci+6);requests=item.prepared_requests if item is not None else ()
     if end>ci:
-        if len(requests)!=end-ci:return _unknown(slot,'V2_SLOT_GB_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
-        closed_clocks={_iso(t):clocks[(slot.timeframe,_iso(t))] for t in f.index[i-1:end+1]}
-        clean=verify_actual_gb_clean_confirmed_window(slot,_prefix(frames,f.index[end]),closed_clocks,
-            prepared_requests=requests,latest_decision_at=c)
-        if clean.get('status')!='ACTUAL_CLEAN_GB_WINDOW_COMPONENT' or clean.get('actual_source_verified')is not True:
+        if not requests or len(requests)>end-ci:return _unknown(slot,'V2_SLOT_GB_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
+        through=ci+len(requests)
+        closed_clocks={_iso(t):clocks[(slot.timeframe,_iso(t))] for t in f.index[i-1:through+1]}
+        clean=verify_actual_gb_clean_confirmed_window(slot,_prefix(frames,f.index[through]),closed_clocks,
+            prepared_requests=requests,latest_decision_at=c,allow_verified_terminal=True)
+        if clean.get('status') not in ('ACTUAL_CLEAN_GB_WINDOW_COMPONENT','ACTUAL_TERMINAL_GB_WINDOW_COMPONENT') or clean.get('actual_source_verified')is not True:
             return _unknown(slot,_clean_reason(clean.get('reason')))
         if clean.get('original_status') in TERMINAL:
-            return _row(slot,'TERMINAL','ORIGINAL_GB_VERIFIED_SIXTH_CLOSE',event_id=eid,last_bar=f.index[end])
+            why='ORIGINAL_GB_VERIFIED_CLOSED_FIRST_QUOTE_TERMINAL' if clean['status']=='ACTUAL_TERMINAL_GB_WINDOW_COMPONENT' else 'ORIGINAL_GB_VERIFIED_SIXTH_CLOSE'
+            return _row(slot,'TERMINAL',why,event_id=eid,last_bar=clean['closed_bar_receipts'][-1]['closed_bar_at'])
+        if through!=end:return _unknown(slot,'V2_SLOT_GB_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
     if end!=last or item is None or item.prepared is None:
         return _unknown(slot,'V2_SLOT_GB_CURRENT_SOURCE_OR_REQUEST_MISSING')
     r=map_actual_gb_candidate(slot,item.prepared,frames=frames,asset=asset,cutoff=c,freshness_evidence=item.freshness_evidence,phase_clocks=all_clocks)

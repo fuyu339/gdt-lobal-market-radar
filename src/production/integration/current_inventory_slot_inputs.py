@@ -102,9 +102,13 @@ def _select_g(slot,group,clocks,matched,freshness):
     if not expected and set(candidates)=={confirmation} and slot.rule in ('G3','G4') and ci==len(f)-1:
         p=candidates[confirmation][0]
         return V2SlotReplayInput(slot.slot_id,prepared=p if _decision(p)==_clock(group.decision_at) else None,freshness_evidence=freshness)
-    if not expected or set(candidates)!=set(expected):return None
-    steps=tuple(candidates[t][0]for t in expected)
-    current=steps[-1] if end==len(f)-1 and _decision(steps[-1])==_clock(group.decision_at) else None
+    # A genuine original terminal may end before all six bars. A short
+    # exact contiguous prefix is only an input; the slot consumer must
+    # independently prove terminal or reject incomplete coverage.
+    prefix=expected[:len(candidates)]
+    if not prefix or set(candidates)!=set(prefix):return None
+    steps=tuple(candidates[t][0]for t in prefix)
+    current=steps[-1] if prefix[-1]==f.index[-1] and _decision(steps[-1])==_clock(group.decision_at) else None
     return V2SlotReplayInput(slot.slot_id,prepared=current,prepared_requests=steps,freshness_evidence=freshness)
 
 def _select_pa(slot,group,matched,root,index,freshness):

@@ -85,3 +85,11 @@ class SlotInputs(TestCase):
         self.assertIsNone(result[0].pa_component.path_packets['E1'][0].calendar)
         self.assertIs(result[0].pa_path_requests['E1'][0],p)
         self.assertIsNone(result[0].freshness_evidence)
+
+    def test_short_contiguous_g_prefix_is_only_terminal_replay_input(self):
+        p=self.packet(30);r=self.assemble({'history.json':p})
+        self.assertEqual(len(r),1);self.assertEqual(r[0].prepared_requests,(p,))
+        self.assertIsNone(r[0].prepared);self.assertIsNone(r[0].freshness_evidence)
+        # A later packet skipping the first closed step is never a prefix.
+        self.assertEqual(self.assemble({'current.json':self.current}),())
+        print('ONLY_CONTIGUOUS_PREFIX_OFFERED_TO_INDEPENDENT_TERMINAL_PROOF_NOT_CURRENT_AUTHORITY')
