@@ -65,7 +65,8 @@ def _verified_paths(plans,synthetic):
                   'formal_rr_pass':v['gate'],'receipt_sha256':receipt['receipt_sha256'],
                   'event_id':p['event_id'],'snapshot_id':p['snapshot_id'],'zone_id':p['zone_id'],
                   'instrument_id':p['instrument_id'],'timeframe':p['timeframe'],'direction':p['direction'],
-                  'formal_trade_eligible':None}
+                  'entry':p.get('entry'),'stop':p.get('stop'),'target':p.get('target'),'first_obstacle_id':p.get('first_obstacle_id'),
+                  'rr_plan':p.get('rr_plan'),'rr_current':p.get('rr_current'),'formal_trade_eligible':None}
         elif synthetic:
             # Never transport a synthetic RR into an actual field.
             rows[p['path_id']]={'classification':'UNKNOWN','formal_net_RR':None,
@@ -86,7 +87,13 @@ def run_pa_v2(u,frames,asset,signal_idx,direction,context,historical,*,as_of,quo
         if (r.instrument_id,r.snapshot_id,r.execution_timeframe)!=(asset['instrument_id'],historical.snapshot_id,historical.execution_timeframe) or _time(historical.signal_as_of)!=t or _time(frames[r.execution_timeframe].index[signal_idx])!=t or dict(historical.signal_prefix_digests)!=dict(r.prefix_digests):raise ValueError('V2_PA_EXACT_SIGNAL_ROOT_MISMATCH')
         z=historical.zone
         if z is None:raise ValueError('V2_PA_ORIGIN_MISSING')
-        _origin(u,z.zone_id,z.zone_version,(z.zone_lower,z.zone_upper),z.kind,z.zone_stars,z.timeframe,historical.prior_as_of)
+        if synthetic:
+            _origin(u,z.zone_id,z.zone_version,(z.zone_lower,z.zone_upper),z.kind,z.zone_stars,z.timeframe,historical.prior_as_of)
+        else:
+            from .formal_v2_clock import V2SnapshotClockEvidence
+            if type(historical.prior_clock)is not V2SnapshotClockEvidence:raise ValueError('V2_ACTUAL_TYPED_SOURCE_REGISTRY_CLOCK_REQUIRED')
+            prior=historical.prior_clock
+            _origin(prior.universe,z.zone_id,z.zone_version,(z.zone_lower,z.zone_upper),z.kind,z.zone_stars,z.timeframe,prior.decision_at)
         obs=tuple(ObstacleEvidence(i,*b,role,confirmed,created,True,True,s,'support_resistance'if k=='horizontal'else k)for i,b,role,s,k,confirmed,created in _rows(u))
         if synthetic:
             h=replace(historical,obstacles=obs,obstacle_set_verified=True,evidence_reference=u.proof_digest)
@@ -113,7 +120,14 @@ def run_g_v2(u,frames,request,*,synthetic=False,db_path=None,registry_scope=None
         if synthetic and any(x is not None for x in(z.clock,a.clock,q.confirmation_clock)):raise ValueError('V2_LEGACY_ACTUAL_CLOCK_FORBIDDEN')
         if (r.instrument_id,r.snapshot_id,r.execution_timeframe)!=(f.instrument_id,f.snapshot_id,f.timeframe) or not frames[f.timeframe].equals(f.bars):raise ValueError('V2_G_EXACT_EXECUTION_PREFIX_MISMATCH')
         if type(a.signal_index)is not int or _time(a.as_of)!=t or _time(f.bars.index[a.signal_index])!=t or a.prefix_sha256!=prefix_digest(f.bars,a.signal_index):raise ValueError('V2_G_EXACT_SIGNAL_ROOT_MISMATCH')
-        zz=z.zone;_origin(u,zz.zone_id,zz.version,(zz.lower,zz.upper),zz.role,zz.stars,zz.period,f.bars.index[zz.frozen_idx])
+        zz=z.zone
+        if synthetic:
+            _origin(u,zz.zone_id,zz.version,(zz.lower,zz.upper),zz.role,zz.stars,zz.period,f.bars.index[zz.frozen_idx])
+        else:
+            from .formal_v2_clock import V2SnapshotClockEvidence
+            if type(z.clock)is not V2SnapshotClockEvidence or type(q.confirmation_clock)is not V2SnapshotClockEvidence:
+                raise ValueError('V2_ACTUAL_TYPED_SOURCE_REGISTRY_CLOCK_REQUIRED')
+            _origin(z.clock.universe,zz.zone_id,zz.version,(zz.lower,zz.upper),zz.role,zz.stars,zz.period,z.clock.decision_at)
         idx=pd.DatetimeIndex(f.bars.index).tz_convert('UTC');obs=[]
         for i,b,role,s,k,confirmed,created in _rows(u):
             # Match frozen G archive contract: map current effective role
