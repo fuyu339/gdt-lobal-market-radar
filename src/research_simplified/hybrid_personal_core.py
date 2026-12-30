@@ -25,10 +25,10 @@ from . import hybrid_private_report as report,hybrid_phase_paired_report as pair
 def require(v,code):
     if not v:raise ValueError(code)
 
-def load_source(c,asset,period,*,trusted_receipt_pins=None):
+def load_source(c,asset,period,*,trusted_receipt_pins=None,analysis_at=None):
     # For retained legacy sources, caller supplies exact independently pinned
     # receipt hashes; for new personal DB use independently persisted marker.
-    receipts=[];values={};invalid=set();caps=[]
+    receipts=[];values={};invalid=set();caps=[];pages=[]
     attempts=c.execute("SELECT scope_id,lower_label,upper_label,plan_sha,status FROM attempts WHERE asset=? AND period=? ORDER BY lower_label",(asset,period)).fetchall()
     require(bool(attempts),'NO_CAPTURE_ATTEMPTS')
     for sid,lo,hi,ps,status in attempts:
@@ -53,6 +53,7 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None):
             values[x[0]]=x[1:]
         for x in bad:require(x not in values,'CAPTURE_INVALID_OVERLAP');invalid.add(x)
         receipts.append(pin);caps.append((cap,lo,hi))
+        pages.append(dict(lower=lo,upper=hi,captured_at=cap,accepted_labels={x[0] for x in rows}))
     require(bool(receipts) and len(values)>=250,'INSUFFICIENT_SOURCE')
     if trusted_receipt_pins is not None:require(set(receipts)==set(trusted_receipt_pins),'RETAINED_PIN_SET')
     labels=sorted(values);idx=pd.DatetimeIndex([intake._label(period,x)for x in labels])
@@ -60,10 +61,12 @@ def load_source(c,asset,period,*,trusted_receipt_pins=None):
     delta=pd.Timedelta(hours=4) if period=='H4' else pd.Timedelta(days=1)
     require(all(wall[i]-wall[i-1]==delta for i in range(len(wall)-249,len(wall))) and not any(labels[-250]<=x<=labels[-1]for x in invalid),'NONCONTIGUOUS_TRAILING_WINDOW')
     f=pd.DataFrame([tuple(map(float,values[l]))+(True,)for l in labels],index=idx,columns=['open','high','low','close','is_closed'])
+    from .hybrid_source_tail import diagnose as tail_diagnose
+    tail=tail_diagnose(period,valid_labels=labels,invalid_labels=invalid,admitted_pages=pages,as_of=analysis_at or datetime.now(timezone.utc))
     return {'asset':asset,'period':period,'frame':f,'frame_sha256':_frame_digest(f)[1],
             'captured_at':max(x[0]for x in caps).isoformat(),'scope_start':min(x[1]for x in caps),
             'scope_upper':max(x[2]for x in caps),'invalid_labels':sorted(invalid),'receipt_sha256s':receipts,
-            'cutoff_diagnostic':{'latest_market_verified':False},
+            'cutoff_diagnostic':tail,
             'price_texts':[v for l in labels[-250:]for v in values[l]]}
 
 def attach_h4_auxiliary(daily,h4,details,*,analysis_at):
@@ -135,10 +138,10 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
     require(all(e['formal_trade_eligible'] is None and e['actual_order'] is False and e['target'] is None and e['reference_RR'] is None for e in details),'FORMAL_UNPROVEN')
     hand={'schema':'GDT_PRIVATE_CANDIDATE_HANDOFF_V1','lane':'PRIVATE_CURRENT_PRODUCT','publication':'BLOCKED_PRIVATE_ONLY','M5':'LOCKED','source_frame_sha256':h,'candidates':details,'candidate_details_sha256':owner._digest(details),'private_reference_prices_present':bool(details),'known_path_inventory_receipt':compact_reference_inventory(si)}
     if hr is not None:hand['known_higher_path_inventory_receipt']=hr
-    result={'schema':'GDT_HYBRID_OWNER_CURRENT_SCAN_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','actual_market':True,'roster_asset_id':a,'period':period,'current_market_label':f.index[-1].isoformat(),'actual_capture_at':cap,'branches':branches,'branch_errors':errors,'candidate_details':hand,'role_inventory':ri,'cutoff_diagnostic':{'status':'AS_OF_LAST_OBSERVED_NOT_LATEST','latest_market_verified':False}}
+    result={'schema':'GDT_HYBRID_OWNER_CURRENT_SCAN_V1','lane':'PRIVATE_CURRENT_PRODUCT','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','actual_market':True,'roster_asset_id':a,'period':period,'current_market_label':f.index[-1].isoformat(),'actual_capture_at':cap,'branches':branches,'branch_errors':errors,'candidate_details':hand,'role_inventory':ri,'cutoff_diagnostic':source.get('cutoff_diagnostic') or {'status':'AS_OF_LAST_OBSERVED_NOT_LATEST','latest_market_verified':False}}
     scope=report._scope_from_owner(result,synthetic=False)
-    scope['scope_reason']='私人已观察行情；不证明当前最新或历史可知时间；正式净RR未知'
-    summary={'asset':a,'period':period,'rows':len(source['frame']),'execution_rows':len(f),'strategy_status':scope['strategy_status'],'strategy_counts':dict(Counter(e['strategy']for e in details)),'candidate_count':len(details),'receipt_sha256s':source['receipt_sha256s'],'raw_normalized_parity':True,'source_frame_sha256':h,'known_local_reference_paths':sum(sum(p.get('gross_scenario_RR') is not None for p in e['known_seven_path_reference']['paths']) for e in details),'formal_net_RR':'UNKNOWN',**ctx}
+    scope['scope_reason']='私人已观察行情；名义尾格：'+str(result['cutoff_diagnostic'].get('nominal_status','UNKNOWN'))+'；不证明实际市场最新或历史可知时间；正式净RR未知'
+    summary={'asset':a,'period':period,'rows':len(source['frame']),'execution_rows':len(f),'strategy_status':scope['strategy_status'],'strategy_counts':dict(Counter(e['strategy']for e in details)),'candidate_count':len(details),'receipt_sha256s':source['receipt_sha256s'],'raw_normalized_parity':True,'source_frame_sha256':h,'known_local_reference_paths':sum(sum(p.get('gross_scenario_RR') is not None for p in e['known_seven_path_reference']['paths']) for e in details),'formal_net_RR':'UNKNOWN','cutoff_diagnostic':result['cutoff_diagnostic'],**ctx}
     return scope,summary
 
 def formal_gap_summary(pair_rows):
@@ -165,7 +168,7 @@ def formal_gap_summary(pair_rows):
 
 def run(root, assets, output, *, retained_pins=None):
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
-    model.verify_definition();scopes=[];summaries=[];errors={}
+    model.verify_definition();scopes=[];summaries=[];errors={};analysis_at=datetime.now(timezone.utc)
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True))as c:
         c.execute('PRAGMA trusted_schema=OFF');c.execute('PRAGMA query_only=ON');c.execute('BEGIN')
         require(c.execute('PRAGMA quick_check').fetchone()==('ok',),'DB_INTEGRITY')
@@ -173,7 +176,7 @@ def run(root, assets, output, *, retained_pins=None):
         for a in assets:
             ps={}
             for p in ('D1','H4'):
-                try:ps[p]=load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)])
+                try:ps[p]=load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at)
                 except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
             for p,v in ps.items():
                 try:
@@ -184,5 +187,7 @@ def run(root, assets, output, *, retained_pins=None):
     formal_gaps=formal_gap_summary(built['pair_rows'])
     from .hybrid_conditional_cost_capacity import summarize as summarize_cost_capacity
     formal_gaps['conditional_cost_capacity']=summarize_cost_capacity(x['detail'] for x in built['pair_rows'])
+    tails=[i['cutoff_diagnostic'] for i in summaries]
+    formal_gaps['market_tail']={'required_scopes':2*len(assets),'observed_scopes':len(tails),'nominal_latest_verified_scopes':sum(t.get('source_nominal_latest_verified') is True for t in tails),'requestable_cutoff_verified_scopes':sum(t.get('source_requestable_cutoff_verified') is True for t in tails),'nominal_status_counts':dict(Counter(t.get('nominal_status','UNKNOWN') for t in tails)),'unavailable_scope_count':2*len(assets)-len(tails),'actual_latest_market_verified':False}
     saved=paired._write(built,Path(output));safe=saved['safe_summary']
     return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'formal_net_RR':'UNKNOWN','formal_gap_summary':formal_gaps,'actual_latest_market_verified':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}

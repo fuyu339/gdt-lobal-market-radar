@@ -20,7 +20,11 @@ class PersonalCoreReader(unittest.TestCase):
         self.c.execute('INSERT INTO captures VALUES(?,?,?)',('fixture',json.dumps(self.r),raw))
         self.c.executemany('INSERT INTO rows VALUES(?,?,?,?,?,?)',[('fixture',*x)for x in rows])
     def test_exact_raw_and_marker(self):
-        self.assertEqual(len(load_source(self.c,'G18','D1')['frame']),250)
+        result=load_source(self.c,'G18','D1',analysis_at=datetime(2026,12,26,12,tzinfo=timezone.utc))
+        self.assertEqual(len(result['frame']),250)
+        self.assertEqual(result['cutoff_diagnostic']['nominal_status'],'NOMINAL_LABEL_CAPTURE_BOUND')
+        self.assertTrue(result['cutoff_diagnostic']['source_nominal_latest_verified'])
+        self.assertFalse(result['cutoff_diagnostic']['latest_market_verified'])
         self.c.execute("UPDATE rows SET c='2.2' WHERE source_label=(SELECT min(source_label) FROM rows)")
         with self.assertRaisesRegex(ValueError,'RAW_NORMALIZED_PARITY'):load_source(self.c,'G18','D1')
     def test_unapproved_marker_rejected(self):
@@ -57,7 +61,8 @@ class DailyH4Entry(unittest.TestCase):
                        index=pd.date_range('2026-01-01',periods=250,tz='UTC'),
                        columns=['open','high','low','close','is_closed'])
         source={'asset':'G18','period':'D1','frame':f,'price_texts':['100'],
-                'captured_at':'2026-12-30T00:00:00+00:00','receipt_sha256s':['a'*64]}
+                'captured_at':'2026-12-30T00:00:00+00:00','receipt_sha256s':['a'*64],
+                'cutoff_diagnostic':{'nominal_status':'CAPTURE_REQUEST_CUTOFF_BEHIND','latest_market_verified':False}}
         d=G12EntryPriority().example('G1')
         d.update(formal_trade_eligible=None,actual_order=False,target=None,reference_RR=None)
         ref=d['known_seven_path_reference']
@@ -77,6 +82,9 @@ class DailyH4Entry(unittest.TestCase):
         x=ret['private_result']['candidate_details']['candidates'][0]
         self.assertEqual(x['h4_aux_obstacle_status'],'H4_SOURCE_NOT_ADMITTED')
         self.assertEqual(summary['h4_aux_obstacle_counts']['status'],'H4_SOURCE_NOT_ADMITTED')
+        self.assertEqual(summary['cutoff_diagnostic']['nominal_status'],'CAPTURE_REQUEST_CUTOFF_BEHIND')
+        self.assertFalse(summary['cutoff_diagnostic']['latest_market_verified'])
+        self.assertIn('CAPTURE_REQUEST_CUTOFF_BEHIND',ret['scope_reason'])
         self.assertEqual(x['known_seven_path_reference'],ref)
         from src.research_simplified.hybrid_conditional_cost_capacity import evaluate
         rows=evaluate(x)

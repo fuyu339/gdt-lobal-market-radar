@@ -28,7 +28,7 @@ class Fake:
 class BatchTest(unittest.TestCase):
     def test_twelve_groups_quota_and_hydrated_replay(self):
         with TemporaryDirectory() as d:
-            f=Fake();r=f.run(d)
+            f=Fake();f.t+=timedelta(minutes=3);r=f.run(d)
             self.assertEqual(r['status'],'PERSONAL_CAPTURE_COMPLETE')
             self.assertEqual(r['actual_requests'],25)
             self.assertEqual(len(r['batch_groups']),6)
@@ -40,6 +40,20 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(r2['actual_requests'],0);self.assertEqual(len(f.calls),before)
             with sqlite3.connect(Path(d)/'current-product.sqlite') as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM captures').fetchone()[0],24)
+    def test_newly_mature_h4_slot_after_batch_wait_is_not_replay(self):
+        with TemporaryDirectory() as d:
+            f=Fake();r=f.run(d)
+            self.assertEqual(r['actual_requests'],25)
+            original={(q['symbol'],q['interval'],q['end_date']) for _,p,q in f.calls if p=='/time_series'}
+            before=len(f.calls);next_run=f.run(d)
+            self.assertEqual(next_run['actual_requests'],13)
+            added={(q['symbol'],q['interval'],q['end_date']) for _,p,q in f.calls[before:] if p=='/time_series'}
+            self.assertEqual(len(added),12)
+            self.assertTrue(all(q[1]=='4h' for q in added))
+            self.assertFalse(original&added)
+            before=len(f.calls)
+            self.assertEqual(f.run(d)['actual_requests'],0)
+            self.assertEqual(len(f.calls),before)
     def test_delayed_terminal_label_does_not_repeat_narrower_window(self):
         with TemporaryDirectory() as d:
             f=Fake()

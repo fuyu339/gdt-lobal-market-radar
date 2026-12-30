@@ -28,18 +28,18 @@ def _send(path,params,key):
         raise ValueError('PERSONAL_NETWORK_OR_HTTP_STOP') from None
 
 def plans(assets,stamp,latest=None):
+    from src.research_simplified.hybrid_source_tail import expected_label
     latest=latest or {}
     for asset in assets:
         for period in ('D1','H4'):
             if period=='D1':
-                hi=(stamp.date()-timedelta(days=1)).isoformat()
+                hi=expected_label(period,stamp,requestable=True)
                 lo=max(intake.MINIMUM[period],(stamp.date()-timedelta(days=430)).isoformat())
             else:
-                upper=(stamp-timedelta(hours=6)).replace(minute=0,second=0,microsecond=0)
-                # Only propose an observed source-label phase, so a hydrated
-                # current cache never requests an empty inter-bar window.
-                while upper.astimezone(intake.SYDNEY).hour%4!=3:upper-=timedelta(hours=1)
-                hi=upper.strftime(intake.H4_FMT)
+                # Use the existing intake completion and two-minute delay
+                # guard, not an unrelated fixed six-hour lag. Returned
+                # missing/invalid labels remain gaps and never imply completion.
+                hi=expected_label(period,stamp,requestable=True)
                 lo=max(intake.MINIMUM[period],(stamp-timedelta(days=116)).strftime(intake.H4_FMT))
             prior=latest.get((asset,period))
             if prior:
