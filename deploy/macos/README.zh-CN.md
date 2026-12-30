@@ -8,19 +8,22 @@
 Apple Silicon ARM64、锁定Python 3.12.16及 `requirements.lock` 七项依赖。Mac默认私人目录为 `~/GDT-Radar/runtime`，位于Git工作树之外；现有已验收环境无需重装。使用真实已验收虚拟环境：
 
 ```bash
-STATE="$HOME/GDT-Radar/runtime"
-"$STATE/venv/bin/python" -V
-"$STATE/venv/bin/python" -m pip check
+RUNTIME="$HOME/GDT-Radar/runtime"
+PY="$RUNTIME/venv/bin/python"
+"$PY" -V
+"$PY" -m pip check
 ```
 
 从用户批准的精确工程目录调用：
 
 ```bash
-GDT_MAC_STATE="$HOME/GDT-Radar/runtime" \
-  bash deploy/macos/scan.command --backup-report YYYY-MM-DD
+# 从既有已验收 LaunchAgent 读取真实备份目录，不改其配置。
+# 不把虚拟环境所在 runtime 根目录当作生产备份 state。
+STATE=$("$PY" -B -c 'from pathlib import Path; from deploy.macos.verify_private_core_offline import scope_from_plist; print(scope_from_plist(Path.home()/"Library/LaunchAgents/com.gdt.private-daily-backup.plist")[1])')
+"$PY" -B deploy/macos/backup_report.py --state "$STATE" --day YYYY-MM-DD
 ```
 
-日期为本地有效备份标记日，不一定是最后行情日。此入口在临时独立副本实际重算、对锁定版本及依赖进行校验，禁止联网，输出私人HTML路径和私有执行回执，不修改云端/本地原始备份，不复用旧日报候选当作新计算。数据-only备份也可单独计算。有效来源不足即显示覆盖缺口，正式净RR无证为UNKNOWN，报告明确为备份参考而非实时08:30日报。真机正式独立计算仍须实际验收，Linux合成结果不替代真机。
+日期为本地有效备份标记日，不一定是最后行情日。此入口在临时独立副本实际重算、对锁定版本及依赖进行校验，禁止联网，输出私人HTML路径和私有执行回执，不修改云端/本地原始备份，不复用旧日报候选当作新计算。数据-only备份也可单独计算。有效来源不足即显示覆盖缺口，正式净RR无证为UNKNOWN，报告明确为备份参考而非当期实时日报。正式A与B分列；实际正式当前库存、时效或交易资格缺证时，A保持UNKNOWN，B正常。真机正式独立计算仍须实际验收，Linux合成结果不替代真机。
 
 默认基准12资产。扩展资产离线计算（可选）：依法核实实际权限后，将同一份审核过的私人登记包一次性保存于 `$STATE/rights/GDT-production-v1-expansion-policy.json`（目录0700，文件0600）。入口逐条验证本地授权、备份数据及原始SHA；权限无证/过期时继续基准12资产，标明扩展未运行，不从不明文件生成授权。Mac不联网采价，不需每天手动提供权益。
 
@@ -45,11 +48,11 @@ tail -n 5 "$HOME/GDT-Radar/runtime/mac-backup.log"
 
 ### 查看日报之后的新增采集与覆盖（只读）
 
-在现有有效备份上查看最近合法续采阶段、供应商已观察额度、每资产/周期已保管的去重K线标签数量、失败及未运行原因：
+在上文从已验收LaunchAgent取得的`$STATE`有效备份上查看最近合法续采阶段、供应商已观察额度、每资产/周期已保管的去重K线标签数量、失败及未运行原因：
 
 ```bash
 "$HOME/GDT-Radar/runtime/venv/bin/python" -B deploy/macos/coverage_status.py \
-  --state "$HOME/GDT-Radar/runtime" --day YYYY-MM-DD
+  --state "$STATE" --day YYYY-MM-DD
 ```
 
 不访问行情、Drive或凭据，不计算日报，不移动备份。当天日报的原始覆盖与后续新增的存量计数分列；阶段有效页行数和库内去重标签数不是同一个量，存量不等正式源准入或科学资格。历史旧备份无新阶段收据时显示无记录，不能解释为已知0次采集。50条近期阶段记录为展示窗口，库中旧记录仍保留。
