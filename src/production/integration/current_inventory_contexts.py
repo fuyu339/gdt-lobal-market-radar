@@ -158,23 +158,53 @@ def _actual_pa(slot,frames,asset,c,clocks,item):
     result=recompute_pa_v2_inventory_component(frames,asset,slot,item.pa_component,cutoff=c,rules_hash=slot.rules_hash)
     if result.get('status')=='V2_PA_TECHNICAL_NEGATIVE_SLOT_RECOMPUTED' and result.get('signal_state')=='FALSE':
         return _row(slot,'NO_BIRTH','ORIGINAL_PA_NEGATIVE_SLOT_VERIFIED',last_bar=slot.cutoff)
-    if result.get('status')!='PARTIAL_V2_PA_COMPONENT_RECOMPUTED':
-        return _unknown(slot,_clean_reason(result.get('reason')))
-    paths=result.get('technical_paths') or {};unmapped=result.get('unmapped_paths') or {}
-    expected={'E1','E2','E3_BODY','E3_RANGE','E4','E5','E6','E7'}
-    # Only the exact original known-invalid protective branches may have no
-    # child lifecycle. Missing entry/target evidence cannot become terminal.
-    invalid={p for p,v in unmapped.items() if v in ('MIDPOINT_STRUCTURE_PROTECTION_UNPROVEN','ZONE_STOP_DOES_NOT_PROTECT_SIGNAL_STRUCTURE')}
-    if set(paths)|invalid!=expected:return _unknown(slot,'V2_SLOT_PA_FORMAL_SIBLING_PATH_COVERAGE_MISSING')
-    if all(v.get('technical_state') in TERMINAL and v.get('terminal_or_latest_close_observed') is True for v in paths.values()):
-        return _row(slot,'TERMINAL','ORIGINAL_PA_ALL_FORMAL_PATHS_TERMINAL',event_id=result['canonical_pa_signal_event_id'],
-                    last_bar=max((_utc(v['last_bar_time']) for v in paths.values()),default=_utc(slot.cutoff)))
-    if any(v.get('technical_state') in (None,'UNKNOWN','PATH_UNKNOWN') or v.get('terminal_or_latest_close_observed')is not True for v in paths.values()):
+    return _resolved_pa_slot(slot,result,frames,asset,c,item)
+
+def _resolved_pa_slot(slot,result,frames,asset,c,item,*,synthetic=False):
+    """Consume only the exact all-eight result of the just-executed bridge."""
+    from .pa_historical_lifecycle import _hash
+    from .pa_slot_resolution import PATHS
+    want='PA_TECHNICAL_SLOT_ALL_EIGHT_RESOLVED' if synthetic else 'V2_PA_TECHNICAL_SLOT_ALL_EIGHT_RESOLVED'
+    coverage=result if synthetic else result.get('technical_slot_resolution') or {}
+    lane='SYNTHETIC_ONLY' if synthetic else 'ACTUAL_REVIEW_ONLY'
+    if (result.get('status')!=want or coverage.get('status')!='PA_TECHNICAL_SLOT_ALL_EIGHT_RESOLVED'
+        or coverage.get('technical_slot_complete')is not True or coverage.get('lane')!=lane
+        or coverage.get('slot_id')!=slot.slot_id
+        or coverage.get('resolution_sha256')!=_hash({k:v for k,v in coverage.items() if k!='resolution_sha256'})):
+        return _unknown(slot,'V2_SLOT_PA_ALL_EIGHT_ORIGINAL_PATHS_UNVERIFIED')
+    states=coverage.get('paths') or {};eid=coverage.get('canonical_pa_signal_event_id')
+    from .current_event_candidate_v2 import _canonical
+    if set(states)!=PATHS or eid!=_canonical(slot,'PA'):
+        return _unknown(slot,'V2_SLOT_PA_PARENT_OR_PATH_INVENTORY_MISMATCH')
+    if any(v.get('state') not in TERMINAL|{'INAPPLICABLE','CURRENT','WAIT_ENTRY'} for v in states.values()):
         return _unknown(slot,'V2_SLOT_PA_UNRESOLVED_OR_SKIPPED_PATH_TRANSITION')
-    if item.prepared is None:return _unknown(slot,'V2_SLOT_PA_CURRENT_PATH_CONTEXT_MISSING')
+    for name,v in states.items():
+        if v.get('state')=='INAPPLICABLE':continue
+        # Only E1 awaiting the first independently proven post-signal quote
+        # may lack a child canonical event, and that is not a current path.
+        if v.get('event_id') is None and name=='E1' and v.get('state')=='WAIT_ENTRY':continue
+        if v.get('event_id')!=_canonical(slot,'PA_'+name):
+            return _unknown(slot,'V2_SLOT_PA_CHILD_CANONICAL_ID_MISMATCH')
+    current={name for name,v in states.items() if v['state']=='CURRENT'}
+    pending={name for name,v in states.items() if v['state']=='WAIT_ENTRY'}
+    latest=frames[slot.timeframe].index[-1]
+    if not current:
+        if pending:return _row(slot,'PENDING','ORIGINAL_PA_ALL_EIGHT_RESOLVED_NO_CURRENT_EXECUTABLE',event_id=eid,last_bar=latest)
+        actual_paths=result.get('technical_paths') or {}
+        times=[_utc(v.get('last_bar_time')) for n,v in actual_paths.items() if n in states and states[n]['state'] in TERMINAL]
+        return _row(slot,'TERMINAL','ORIGINAL_PA_ALL_EIGHT_RESOLVED_TERMINAL',event_id=eid,
+                    last_bar=max((t for t in times if t is not None),default=_utc(slot.cutoff)))
+    if synthetic:
+        # Synthetic caller must use separate original typed current-candidate
+        # rehearsal, never convert technical-only coverage into a candidate.
+        return _unknown(slot,'SYNTHETIC_PA_CURRENT_TYPED_MAPPING_REQUIRED')
+    if item is None or item.prepared is None:return _unknown(slot,'V2_SLOT_PA_CURRENT_PATH_CONTEXT_MISSING')
     r=map_actual_pa_candidate(slot,item.prepared,frames=frames,asset=asset,cutoff=c,freshness_evidence=item.freshness_evidence,
                               path_requests=item.pa_path_requests)
-    return _candidate_row(slot,r,frames[slot.timeframe].index[-1]) if r.get('actual_current_event_verified')is True else _unknown(slot,_clean_reason(r.get('reason')))
+    if (r.get('actual_current_event_verified')is not True or r.get('canonical_event_id')!=eid
+        or set(r.get('assessment_eligible') or {})!=current):
+        return _unknown(slot,'V2_SLOT_PA_CURRENT_ALL_EIGHT_STATE_AND_TYPED_PATHS_MISMATCH')
+    return _candidate_row(slot,r,latest)
 
 def _aggregate(requirements,rows,*,synthetic):
     # Internal only: all rows are freshly executed by the lane's actual
@@ -190,7 +220,9 @@ def _aggregate(requirements,rows,*,synthetic):
     # Nonempty seed coverage is not discharged by these local slot proofs.
     # Neither successful slot coverage nor a private persisted result may
     # substitute for a freshly independently rederived older V2 inventory.
-    return {'status':'SYNTHETIC_SLOT_COVERAGE_REHEARSED_ONLY' if synthetic and not reasons else
+    return {'requirement_scope':requirements['scope'],'required_slot_objects':tuple(requirements['slots']),
+            'required_cutoffs':requirements['cutoffs'],
+            'status':'SYNTHETIC_SLOT_COVERAGE_REHEARSED_ONLY' if synthetic and not reasons else
                      'ACTUAL_TECHNICAL_SLOT_COVERAGE_ONLY' if not reasons else 'PARTIAL_OR_UNKNOWN',
             'technical_slot_coverage_complete':not reasons,'actual_requirement_source_verified':not synthetic,
             'actual_source_verified':not synthetic and not reasons,
@@ -229,6 +261,104 @@ def audit_actual_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,c
         except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,OSError,sqlite3.Error) as ex:
             rows.append(_unknown(s,_clean_reason(str(ex))))
     return _aggregate(req,rows,synthetic=False)
+
+@dataclass(frozen=True)
+class V2LocalCandidateSet:
+    """Independently assembled local typed candidates, NOT complete A inventory."""
+    source_lane:str
+    instrument_id:str
+    snapshot_id:str
+    cutoff:str
+    rules_hash:str
+    requirements_sha256:str
+    event_state_sha256:str
+    pa_candidates:tuple
+    g_candidates:tuple
+    active_event_ids:tuple
+    terminal_event_ids:tuple
+
+    @property
+    def initial_active_seed_verified(self):return False
+    @property
+    def actual_current_inventory_complete(self):return False
+
+def _assemble_local_candidate_scope(review,frames,asset,cutoff,*,synthetic):
+    """Internal assembly consumes only freshly recomputed same-lane rows.
+
+    Preserve immutable canonical state. No duplicate/expired/unknown path
+    can create a current candidate. A complete older inventory is still a
+    necessary independent proof before instantiating CandidateInventory.
+    """
+    from .runner import PACandidate,GCandidate
+    from .current_event_candidate_v2 import _canonical
+    _need(review.get('technical_slot_coverage_complete')is True and review.get('status')==
+          ('SYNTHETIC_SLOT_COVERAGE_REHEARSED_ONLY' if synthetic else 'ACTUAL_TECHNICAL_SLOT_COVERAGE_ONLY')
+          and review.get('actual_source_verified')is (not synthetic),'V2_LOCAL_ASSEMBLY_EXACT_RECOMPUTED_SLOT_COVERAGE_REQUIRED')
+    scope=review['requirement_scope'];slots=review['required_slot_objects'];rows=review['rows'];c=_utc(cutoff)
+    _need(scope['instrument_id']==asset['instrument_id'] and scope['cutoff']==_iso(c) and
+          review['requirements_sha256']==_digest({'scope':scope,'cutoffs':review['required_cutoffs'],'slots':[asdict(s) for s in slots]}),
+          'V2_LOCAL_ASSEMBLY_EXACT_REQUIREMENT_SCOPE_MISMATCH')
+    by={s.slot_id:s for s in slots}
+    _need(len(by)==len(slots)==len(rows) and {r['slot_id'] for r in rows}==set(by),'V2_LOCAL_ASSEMBLY_MISSING_DUPLICATE_EXTRA_SLOT')
+    pc=[];gc=[];active=[];terminal=[];summaries=[];seen=set()
+    for r in rows:
+        s=by[r['slot_id']];kind=r['kind'];eid=r.get('canonical_event_id');candidate=r.get('candidate');last=_utc(r.get('last_bar'))
+        latest=_utc(frames[s.timeframe].index[-1])
+        _need(kind in ('NO_BIRTH','TERMINAL','PENDING','CURRENT') and last is not None and _utc(s.cutoff)<=last<=latest,
+              'V2_LOCAL_ASSEMBLY_UNKNOWN_OR_FUTURE_SLOT_STATE')
+        if kind=='NO_BIRTH':
+            _need(eid is None and candidate is None and last==_utc(s.cutoff),'V2_LOCAL_ASSEMBLY_NEGATIVE_SLOT_CONTRADICTS_BIRTH')
+        else:
+            _need(eid==_canonical(s,'PA' if s.method=='PA' else s.rule) and eid not in seen,
+                  'V2_LOCAL_ASSEMBLY_CANONICAL_EVENT_DUPLICATED_OR_MISMATCHED')
+            seen.add(eid)
+            if kind=='TERMINAL':
+                _need(candidate is None,'V2_LOCAL_ASSEMBLY_TERMINAL_CANDIDATE_FORBIDDEN');terminal.append(eid)
+            else:
+                _need(last==latest,'V2_LOCAL_ASSEMBLY_ACTIVE_STATE_NOT_LATEST')
+                active.append(eid)
+            if kind=='PENDING':_need(candidate is None,'V2_LOCAL_ASSEMBLY_PENDING_CANDIDATE_FORBIDDEN')
+            if kind=='CURRENT':
+                if s.method=='PA':
+                    _need(type(candidate)is PACandidate and candidate.candidate_id==eid and candidate.signal_idx==s.signal_idx
+                          and candidate.direction==s.direction and candidate.pattern_name==s.rule
+                          and candidate.historical.snapshot_id==s.snapshot_id and candidate.historical.zone.zone_id==s.zone_id
+                          and candidate.historical.zone.zone_version==s.zone_version
+                          and _utc(candidate.context.analysis_cutoff)==c and candidate.quote_archive.evidence_kind==('SYNTHETIC' if synthetic else 'ACTUAL'),
+                          'V2_LOCAL_ASSEMBLY_PA_TYPED_CURRENT_SCOPE_MISMATCH')
+                    pc.append(candidate)
+                else:
+                    _need(type(candidate)is GCandidate and candidate.candidate_id==eid and candidate.request.path==s.rule
+                          and candidate.request.synthetic_fixture is synthetic and candidate.request.frame.snapshot_id==s.snapshot_id
+                          and candidate.request.frame.instrument_id==s.instrument_id and candidate.request.frame.timeframe==s.timeframe
+                          and candidate.request.frame.bars.equals(frames[s.timeframe]) and candidate.request.zone.zone.zone_id==s.zone_id
+                          and candidate.request.zone.zone.version==s.zone_version and _utc(candidate.request.cutoff)==c,
+                          'V2_LOCAL_ASSEMBLY_G_TYPED_CURRENT_SCOPE_MISMATCH')
+                    gc.append(candidate)
+        summaries.append([s.slot_id,kind,eid,_iso(last)])
+    # Immutable state membership excludes pending/terminal from candidates;
+    # exact older active-state proof remains necessary for full inventory.
+    return V2LocalCandidateSet('SYNTHETIC_ONLY' if synthetic else 'ACTUAL_REVIEW_ONLY',scope['instrument_id'],
+        scope['snapshot_id'],scope['cutoff'],scope['rules_hash'],review['requirements_sha256'],
+        _digest(sorted(summaries)),tuple(sorted(pc,key=lambda x:x.candidate_id)),tuple(sorted(gc,key=lambda x:x.candidate_id)),
+        tuple(sorted(active)),tuple(sorted(terminal)))
+
+def assemble_actual_v2_candidate_scope(frames,asset,*,snapshot_id,cutoff,rules_hash,catalog_clocks,slot_inputs=()):
+    """Actual local assembly directly replays all typed slot inputs.
+
+    Cannot be called with caller-provided coverage, candidate lists or
+    detached JSON. It returns no complete CandidateInventory while actual
+    preceding active-state exhaustiveness is unproved.
+    """
+    review=audit_actual_v2_slot_coverage(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
+            catalog_clocks=catalog_clocks,slot_inputs=slot_inputs)
+    if review.get('technical_slot_coverage_complete') is not True:
+        return {'status':'BLOCKED','reason':'V2_ACTUAL_LOCAL_SLOT_SCOPE_INCOMPLETE','local_candidates':None,
+                'initial_active_seed_verified':False,'actual_current_inventory_complete':False}
+    local=_assemble_local_candidate_scope(review,frames,asset,cutoff,synthetic=False)
+    return {'status':'ACTUAL_LOCAL_TYPED_CANDIDATES_ONLY','local_candidates':local,
+            'initial_active_seed_verified':False,'actual_current_inventory_complete':False,
+            'reason':'ACTUAL_COMPLETE_PRIOR_V2_ACTIVE_SEED_REDERIVATION_UNAVAILABLE'}
 
 def _prior_seed_reference(reference,*,asset,rules_hash,analysis_at):
     if reference is None:return 'FORMAL_A_CURRENT_COMPLETE_PRIOR_V2_ACTIVE_SEED_REDERIVATION_UNAVAILABLE'
@@ -336,4 +466,7 @@ def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synth
                 else:rows.append(_unknown(s,'SYNTHETIC_GB_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED'))
         except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError) as ex:
             rows.append(_unknown(s,_clean_reason(str(ex))))
-    return _aggregate(req,rows,synthetic=True)
+    review=_aggregate(req,rows,synthetic=True)
+    if review.get('technical_slot_coverage_complete')is True:
+        review['local_candidates']=_assemble_local_candidate_scope(review,frames,asset,cutoff,synthetic=True)
+    return review
