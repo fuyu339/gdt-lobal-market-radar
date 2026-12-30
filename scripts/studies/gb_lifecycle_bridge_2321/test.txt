@@ -1,0 +1,11 @@
+2026-12-30T12:55:55.666095971Z
+Python 3.12.16
+test_b_and_c_separate_clocks_and_no_execution (test_gb_lifecycle_bridge.GBLifecycleTest.test_b_and_c_separate_clocks_and_no_execution) ... ok
+test_no_formal_early_path_and_missing_calendar (test_gb_lifecycle_bridge.GBLifecycleTest.test_no_formal_early_path_and_missing_calendar) ... ok
+test_wait_expiry_and_dual_clock_mismatch_never_promoted (test_gb_lifecycle_bridge.GBLifecycleTest.test_wait_expiry_and_dual_clock_mismatch_never_promoted) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.172s
+
+OK
+2026-12-30T12:55:56.244174307Z
