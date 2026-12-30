@@ -53,3 +53,27 @@ class TestV2DailyBoardEntry(unittest.TestCase):
             self.assertEqual(result.diagnostics['event_state_checkpoint']['checkpoint_count'],1)
             self.assertEqual(result.pools['global']['status'],'PARTIAL_VERIFIED_SCOPE')
             self.assertFalse(result.serialized()['formal_A_board_complete'])
+
+    def test_missing_next_day_v2_input_retains_prior_reference(self):
+        from datetime import timedelta
+        from src.production.lifecycle import formal_v2_inventory_state as v2
+        from src.production.lifecycle.formal_current_inventory_state import canonical,digest,iso
+        at=datetime.now(timezone.utc)
+        previous=iso(at-timedelta(days=1))
+        # Storage-only fixture, not a certified current proof. Unknown on
+        # missing next-day inputs must identify and preserve it byte-exactly.
+        payload={'schema':v2.SCHEMA,'lane':v2.ACTUAL,'instrument_id':'G18','decision_at':previous}
+        raw=canonical(payload).decode();pin=digest(payload)
+        batch=board.CurrentInventory('PRIVATE_CURRENT_PRODUCT',at,(),(('G18','FORMAL_A_CURRENT_TRUST_NOT_REGISTERED'),))
+        with tempfile.TemporaryDirectory() as d:
+            root=backup.private(Path(d)/'state');db=root/'daily-runs.sqlite'
+            with sqlite3.connect(db) as conn:
+                conn.executescript(v2.DDL)
+                conn.execute('INSERT INTO formal_v2_inventory_checkpoint_v1 VALUES(?,?,?,?,?)',(v2.ACTUAL,'G18',previous,raw,pin))
+            db.chmod(0o600);folder=backup.private(root/'formal-v2')
+            with patch('src.production.integration.current_inventory_producer.produce_actual_current_inventory',return_value=batch):
+                r=board.production_current(folder,assets=('G18',),analysis_at=at,state_db=db)
+            self.assertIsNone(r.actual_pool('global'))
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(conn.execute('SELECT payload,payload_sha256 FROM formal_v2_inventory_checkpoint_v1').fetchall(),[(raw,pin)])
+                self.assertEqual(conn.execute('SELECT status,retained_head_sha256 FROM formal_v2_inventory_observation_v1').fetchall(),[('V2_STATE_UNKNOWN_PRIOR_PRESERVED',pin)])

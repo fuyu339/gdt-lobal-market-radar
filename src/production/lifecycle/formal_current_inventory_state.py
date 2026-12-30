@@ -179,11 +179,19 @@ def produce_and_checkpoint(path,directory,*,assets,analysis_at):
                     need(v2._head(db,v2.ACTUAL,a)[0] is None,'FORMAL_STATE_V2_TO_V1_CONTINUITY_REVIEW_REQUIRED')
                     observed.append(_save(db,_actual_payload(item,analysis_at)))
             except (ValueError,TypeError,KeyError,AttributeError,OverflowError)as e:
-                if type(matches.get(a))is V2VerifiedGenesisAssetEvaluation:
-                    _,pin=v2._head(db,v2.ACTUAL,a)
-                    observed.append(v2._observation(db,v2.ACTUAL,a,now,'V2_STATE_UNKNOWN_PRIOR_PRESERVED',reason(e),pin))
+                # Missing today's input must preserve and identify yesterday's
+                # V2 head, not silently report an empty V1 history. A corrupt
+                # head never becomes eligible; do not prevent other assets'
+                # independent observations from being saved.
+                v2_row=db.execute('SELECT payload_sha256 FROM formal_v2_inventory_checkpoint_v1 WHERE lane=? AND instrument_id=? ORDER BY decision_at DESC LIMIT 1',(v2.ACTUAL,a)).fetchone()
+                if type(matches.get(a))is V2VerifiedGenesisAssetEvaluation or v2_row is not None:
+                    try:_,pin=v2._head(db,v2.ACTUAL,a);why=reason(e)
+                    except (ValueError,TypeError,KeyError,AttributeError):pin=None;why='V2_STATE_HEAD_CORRUPT'
+                    observed.append(v2._observation(db,v2.ACTUAL,a,now,'V2_STATE_UNKNOWN_PRIOR_PRESERVED',why,pin))
                 else:
-                    _,pin=_read_head(db,ACTUAL,a);observed.append(_observation(db,ACTUAL,a,now,'FORMAL_EVENT_INVENTORY_UNKNOWN_PRIOR_PRESERVED',reason(e),pin))
+                    try:_,pin=_read_head(db,ACTUAL,a);why=reason(e)
+                    except (ValueError,TypeError,KeyError,AttributeError):pin=None;why='FORMAL_STATE_HEAD_CORRUPT'
+                    observed.append(_observation(db,ACTUAL,a,now,'FORMAL_EVENT_INVENTORY_UNKNOWN_PRIOR_PRESERVED',why,pin))
     # A candidate whose state checkpoint conflicts with older actual lifecycle
     # history must not be handed to the current A board as a verified survivor.
     allowed={x['instrument_id'] for x in observed if x['status'] in ('FORMAL_EVENT_INVENTORY_CHECKPOINTED','ALREADY_CHECKPOINTED','V2_INVENTORY_CHECKPOINTED','ALREADY_V2_CHECKPOINTED')}
