@@ -1,0 +1,339 @@
+"""Independent V2 technical slot coverage before any current A inventory.
+
+No detached result JSON, caller-complete booleans, or partial path-list can
+become a CandidateInventory. Every historical demand is reconstructed from
+the independently pinned V2 source/registry/calendar clocks, then evaluated
+on the original typed PA/G code. Initial complete active seed is separate;
+the repository still cannot admit an actual complete older V2 inventory.
+"""
+from dataclasses import dataclass,field,asdict
+from collections.abc import Mapping
+import sqlite3
+import pandas as pd
+from .historical_inventory import CandidateSlot,_digest,_iso,_utc
+from .historical_inventory_v2 import enumerate_actual_v2_requirements,rehearse_v2_requirements
+from .formal_v2_transport import PreparedRequest
+from .formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
+from .current_event_candidate_v2 import map_actual_gr_candidate,map_actual_gb_candidate,map_actual_pa_candidate
+from src.production.lifecycle import TERMINAL
+
+@dataclass(frozen=True)
+class V2SlotReplayInput:
+    """Actual typed replay inputs for one slot, never an asserted outcome."""
+    slot_id:str
+    prepared:PreparedRequest|None=None
+    prepared_requests:tuple=()
+    freshness_evidence:object|None=None
+    pa_path_requests:Mapping=field(default_factory=dict)
+    pa_component:object|None=None
+
+def _need(ok,reason):
+    if not ok:raise ValueError(reason)
+
+def _row(slot,kind,reason,*,event_id=None,candidate=None,last_bar=None):
+    return {'slot_id':slot.slot_id,'kind':kind,'reason':reason,'canonical_event_id':event_id,
+            'candidate':candidate,'last_bar':None if last_bar is None else _iso(last_bar)}
+
+def _unknown(slot,reason):return _row(slot,'UNKNOWN',reason)
+
+def _clean_reason(v):
+    return v if isinstance(v,str) and len(v)<=160 and v.isascii() and v.replace('_','').isalnum() else 'TYPED_SLOT_INPUT_OR_SOURCE_UNVERIFIED'
+
+def _prefix(frames,end):return {k:f.loc[f.index<=end] for k,f in frames.items()}
+
+def _clocks_for(slot,frames,clocks,start,end):
+    return tuple(clocks[(slot.timeframe,_iso(t))] for t in frames[slot.timeframe].index[start:end+1])
+
+def _ground_slot(slot,frames,clocks):
+    pc,sc=clocks[(slot.timeframe,slot.prior_as_of)],clocks[(slot.timeframe,slot.cutoff)]
+    _need(type(pc)is V2SnapshotClockEvidence and type(sc)is V2SnapshotClockEvidence,'V2_SLOT_ORIGINAL_TYPED_CLOCK_REQUIRED')
+    return pc,sc
+
+def _candidate_row(slot,r,last):
+    from .runner import PACandidate,GCandidate
+    _need(r.get('actual_current_event_verified') is True and type(r.get('candidate'))is (PACandidate if slot.method=='PA' else GCandidate)
+          and r['candidate'].candidate_id==r.get('canonical_event_id'),'V2_SLOT_CURRENT_TYPED_CANDIDATE_UNVERIFIED')
+    return _row(slot,'CURRENT','ORIGINAL_CURRENT_TYPED_EVENT_MAPPED',event_id=r['canonical_event_id'],candidate=r['candidate'],last_bar=last)
+
+def _actual_gr(slot,frames,asset,c,clocks,item):
+    from .historical_lifecycle_v2 import derive_actual_g_reversal,verify_actual_gr_clean_confirmed_window
+    pc,sc=_ground_slot(slot,frames,clocks);f=frames[slot.timeframe];i=slot.signal_idx;last=len(f)-1
+    from .gb_actual_phase_v2 import _source_tick
+    source_asset,tick=_source_tick(sc,slot,frames,f.index[i],_utc(sc.decision_at))
+    _need(type(tick) in (int,float) and tick>0 and source_asset.get('tick_size')==asset.get('tick_size')==tick
+          and all(abs(float(v)/tick-round(float(v)/tick))<=1e-7 for v in f.iloc[:i+1][['open','high','low','close']].to_numpy().ravel()),
+          'V2_SLOT_GR_ACTUAL_TICK_GRID_UNVERIFIED')
+    birth=derive_actual_g_reversal(slot,frames,pc,sc)
+    if birth.get('status')=='NO_BIRTH_TECHNICALLY_VERIFIED' and birth.get('actual_source_verified')is True:
+        return _row(slot,'NO_BIRTH','ORIGINAL_GR_NO_BIRTH_VERIFIED',last_bar=f.index[i])
+    if birth.get('status')!='TECHNICAL_BIRTH_DERIVED' or birth.get('actual_source_verified') is not True:
+        return _unknown(slot,_clean_reason(birth.get('reason')))
+    if last==i:return _row(slot,'PENDING','ORIGINAL_GR_WAIT_CONFIRM_AT_LATEST_CLOSE',event_id=birth['event']['event_id'],last_bar=f.index[i])
+    # Original confirmation window stops at earliest confirmed/terminal.
+    # Supply causal clocks only through the attempted completed prefix.
+    conf=None;used=()
+    for n in range(1,min(3,last-i)+1):
+        used=_clocks_for(slot,frames,clocks,i+1,i+n)
+        conf=derive_actual_g_reversal(slot,_prefix(frames,f.index[i+n]),pc,sc,transition_clocks=used)
+        if conf.get('actual_source_verified')is not True:return _unknown(slot,_clean_reason(conf.get('reason')))
+        if conf.get('event',{}).get('status')!='WAIT_CONFIRM':break
+    ev=conf.get('event') or {};state=ev.get('status')
+    if state in TERMINAL:return _row(slot,'TERMINAL','ORIGINAL_GR_PRECONFIRM_TERMINAL',event_id=ev['event_id'],last_bar=ev['last_bar_time'])
+    if state=='WAIT_CONFIRM' and _utc(ev.get('last_bar_time'))==_utc(f.index[-1]):
+        return _row(slot,'PENDING','ORIGINAL_GR_WAIT_CONFIRM_AT_LATEST_CLOSE',event_id=ev['event_id'],last_bar=ev['last_bar_time'])
+    if state!='CONFIRMED':return _unknown(slot,'V2_SLOT_GR_CONFIRMATION_OR_ORDER_UNKNOWN')
+    ci=i+len(used);end=min(last,ci+6);requests=item.prepared_requests if item is not None else ()
+    if not requests or len(requests)!=end-ci:return _unknown(slot,'V2_SLOT_GR_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
+    clean=verify_actual_gr_clean_confirmed_window(slot,_prefix(frames,f.index[end]),pc,sc,confirmation_clocks=used,prepared_requests=requests)
+    if clean.get('status')!='CONFIRMED_CLEAN_WINDOW_COMPONENT_VERIFIED' or clean.get('actual_source_verified')is not True:
+        return _unknown(slot,_clean_reason(clean.get('reason')))
+    ev=clean['event']
+    if ev.get('status') in TERMINAL:return _row(slot,'TERMINAL','ORIGINAL_GR_VERIFIED_SIXTH_CLOSE',event_id=ev['event_id'],last_bar=ev['last_bar_time'])
+    if end!=last or item.prepared is None:return _unknown(slot,'V2_SLOT_GR_CURRENT_SOURCE_OR_REQUEST_MISSING')
+    r=map_actual_gr_candidate(slot,item.prepared,frames=frames,asset=asset,cutoff=c,freshness_evidence=item.freshness_evidence,
+                              prior_clock=pc,signal_clock=sc,confirmation_clocks=used,prepared_requests=requests)
+    return _candidate_row(slot,r,f.index[-1]) if r.get('actual_current_event_verified')is True else _unknown(slot,_clean_reason(r.get('reason')))
+
+def _actual_gb(slot,frames,asset,c,clocks,item):
+    from .gb_actual_phase_v2 import project_actual_gb
+    from .gb_confirmed_quote_v2 import verify_actual_gb_clean_confirmed_window
+    f=frames[slot.timeframe];i=slot.signal_idx;last=len(f)-1;pc,sc=_ground_slot(slot,frames,clocks)
+    born_clocks={slot.prior_as_of:pc,slot.cutoff:sc}
+    birth=project_actual_gb(slot,_prefix(frames,f.index[i]),born_clocks,latest_decision_at=sc.decision_at)
+    if birth.get('status')=='NO_BIRTH_TECHNICALLY_VERIFIED' and birth.get('actual_clock_binding_verified')is True and birth.get('technical_no_birth')is True:
+        return _row(slot,'NO_BIRTH','ORIGINAL_GB_NO_BIRTH_VERIFIED',last_bar=f.index[i])
+    if birth.get('status')!='ACTUAL_TECHNICAL_PHASE' or birth.get('actual_clock_binding_verified')is not True:
+        return _unknown(slot,_clean_reason(birth.get('reason')))
+    phase_end=min(last,i+12)
+    all_clocks={_iso(t):clocks[(slot.timeframe,_iso(t))] for t in f.index[i-1:phase_end+1]}
+    phase=project_actual_gb(slot,_prefix(frames,f.index[phase_end]),all_clocks,latest_decision_at=c)
+    if phase.get('status')!='ACTUAL_TECHNICAL_PHASE' or phase.get('actual_clock_binding_verified')is not True:
+        return _unknown(slot,_clean_reason(phase.get('reason')))
+    ph=phase['phase_projection'];eid=ph['canonical_birth_v1']['event_id'];ci=ph.get('confirmation_index')
+    if ci is None:
+        if ph['status'] in TERMINAL:return _row(slot,'TERMINAL','ORIGINAL_GB_PRE_RETEST_TERMINAL',event_id=eid,last_bar=f.index[ph['last_processed_index']])
+        if ph['status']=='WAIT_RETEST' and ph['last_processed_index']==last:
+            return _row(slot,'PENDING','ORIGINAL_GB_WAIT_RETEST_AT_LATEST_CLOSE',event_id=eid,last_bar=f.index[-1])
+        return _unknown(slot,'V2_SLOT_GB_RETEST_OR_ORDER_UNKNOWN')
+    end=min(last,ci+6);requests=item.prepared_requests if item is not None else ()
+    if end>ci:
+        if len(requests)!=end-ci:return _unknown(slot,'V2_SLOT_GB_COMPLETE_TYPED_POSTCONFIRM_WINDOW_MISSING')
+        closed_clocks={_iso(t):clocks[(slot.timeframe,_iso(t))] for t in f.index[i-1:end+1]}
+        clean=verify_actual_gb_clean_confirmed_window(slot,_prefix(frames,f.index[end]),closed_clocks,
+            prepared_requests=requests,latest_decision_at=c)
+        if clean.get('status')!='ACTUAL_CLEAN_GB_WINDOW_COMPONENT' or clean.get('actual_source_verified')is not True:
+            return _unknown(slot,_clean_reason(clean.get('reason')))
+        if clean.get('original_status') in TERMINAL:
+            return _row(slot,'TERMINAL','ORIGINAL_GB_VERIFIED_SIXTH_CLOSE',event_id=eid,last_bar=f.index[end])
+    if end!=last or item is None or item.prepared is None:
+        return _unknown(slot,'V2_SLOT_GB_CURRENT_SOURCE_OR_REQUEST_MISSING')
+    r=map_actual_gb_candidate(slot,item.prepared,frames=frames,asset=asset,cutoff=c,freshness_evidence=item.freshness_evidence,phase_clocks=all_clocks)
+    return _candidate_row(slot,r,f.index[-1]) if r.get('actual_current_event_verified')is True else _unknown(slot,_clean_reason(r.get('reason')))
+
+def _no_zone_pa(slot,frames,asset,clocks):
+    """Complete verified no-role prior catalogue; original PA A is false."""
+    from src.production.pa import PAContext,evaluate_pa
+    from .historical_inventory_v2 import _snapshot_catalog
+    pc,sc=_ground_slot(slot,frames,clocks);f=frames[slot.timeframe]
+    p=verify_actual_clock(pc,frames,snapshot_id=slot.snapshot_id,instrument_id=slot.instrument_id,timeframe=slot.timeframe,
+          market_as_of=slot.prior_as_of,latest_decision_at=f.iloc[slot.pattern_start_idx]['bar_start'])
+    s=verify_actual_clock(sc,frames,snapshot_id=slot.snapshot_id,instrument_id=slot.instrument_id,timeframe=slot.timeframe,
+          market_as_of=slot.cutoff,latest_decision_at=sc.decision_at)
+    _need(p is not None and s is not None,'V2_SLOT_PA_NO_ZONE_ACTUAL_CLOCK_UNVERIFIED')
+    catalog=_snapshot_catalog(p,rules_hash=slot.rules_hash,synthetic=False)
+    role='support' if slot.direction=='long' else 'resistance'
+    _need(not any(z.zone.kind==role for z in catalog.zones),'V2_SLOT_PA_NO_ZONE_CONTRADICTS_ACTUAL_CATALOG')
+    r=evaluate_pa(f.iloc[:slot.signal_idx+1],slot.direction,slot.signal_idx,None,s.obstacles,
+        PAContext(asset['symbol'],slot.timeframe,zone_set_verified=True,obstacles_verified=True,analysis_cutoff=sc.decision_at),
+        cutoff_idx=slot.signal_idx,pattern_name=slot.rule)
+    _need(r.A_pass=='FALSE' and r.PA_Signal=='FALSE','V2_SLOT_PA_NO_ZONE_ORIGINAL_NEGATIVE_UNVERIFIED')
+    return _row(slot,'NO_BIRTH','ORIGINAL_PA_COMPLETE_NO_ZONE_NEGATIVE',last_bar=slot.cutoff)
+
+def _actual_pa(slot,frames,asset,c,clocks,item):
+    if slot.zone_id is None:return _no_zone_pa(slot,frames,asset,clocks)
+    if item is None or item.pa_component is None:
+        return _unknown(slot,'V2_SLOT_PA_INDEPENDENT_TYPED_BIRTH_TRANSITION_INPUT_MISSING')
+    from .pa_inventory_v2_component import PAInventoryV2ComponentInput,recompute_pa_v2_inventory_component
+    _need(type(item.pa_component)is PAInventoryV2ComponentInput,'V2_SLOT_PA_INDEPENDENT_COMPONENT_INPUT_REQUIRED')
+    result=recompute_pa_v2_inventory_component(frames,asset,slot,item.pa_component,cutoff=c,rules_hash=slot.rules_hash)
+    if result.get('status')=='V2_PA_TECHNICAL_NEGATIVE_SLOT_RECOMPUTED' and result.get('signal_state')=='FALSE':
+        return _row(slot,'NO_BIRTH','ORIGINAL_PA_NEGATIVE_SLOT_VERIFIED',last_bar=slot.cutoff)
+    if result.get('status')!='PARTIAL_V2_PA_COMPONENT_RECOMPUTED':
+        return _unknown(slot,_clean_reason(result.get('reason')))
+    paths=result.get('technical_paths') or {};unmapped=result.get('unmapped_paths') or {}
+    expected={'E1','E2','E3_BODY','E3_RANGE','E4','E5','E6','E7'}
+    # Only the exact original known-invalid protective branches may have no
+    # child lifecycle. Missing entry/target evidence cannot become terminal.
+    invalid={p for p,v in unmapped.items() if v in ('MIDPOINT_STRUCTURE_PROTECTION_UNPROVEN','ZONE_STOP_DOES_NOT_PROTECT_SIGNAL_STRUCTURE')}
+    if set(paths)|invalid!=expected:return _unknown(slot,'V2_SLOT_PA_FORMAL_SIBLING_PATH_COVERAGE_MISSING')
+    if all(v.get('technical_state') in TERMINAL and v.get('terminal_or_latest_close_observed') is True for v in paths.values()):
+        return _row(slot,'TERMINAL','ORIGINAL_PA_ALL_FORMAL_PATHS_TERMINAL',event_id=result['canonical_pa_signal_event_id'],
+                    last_bar=max((_utc(v['last_bar_time']) for v in paths.values()),default=_utc(slot.cutoff)))
+    if any(v.get('technical_state') in (None,'UNKNOWN','PATH_UNKNOWN') or v.get('terminal_or_latest_close_observed')is not True for v in paths.values()):
+        return _unknown(slot,'V2_SLOT_PA_UNRESOLVED_OR_SKIPPED_PATH_TRANSITION')
+    if item.prepared is None:return _unknown(slot,'V2_SLOT_PA_CURRENT_PATH_CONTEXT_MISSING')
+    r=map_actual_pa_candidate(slot,item.prepared,frames=frames,asset=asset,cutoff=c,freshness_evidence=item.freshness_evidence,
+                              path_requests=item.pa_path_requests)
+    return _candidate_row(slot,r,frames[slot.timeframe].index[-1]) if r.get('actual_current_event_verified')is True else _unknown(slot,_clean_reason(r.get('reason')))
+
+def _aggregate(requirements,rows,*,synthetic):
+    # Internal only: all rows are freshly executed by the lane's actual
+    # typed evaluators or original synthetic fixture function below.
+    ids=[s.slot_id for s in requirements['slots']];seen=[r['slot_id'] for r in rows]
+    reasons=[]
+    if len(ids)!=len(set(ids)) or len(seen)!=len(set(seen)) or set(ids)!=set(seen):reasons.append('V2_SLOT_INCOMPLETE_DUPLICATE_OR_EXTRA')
+    events=[r['canonical_event_id'] for r in rows if r['canonical_event_id'] is not None]
+    if len(events)!=len(set(events)):reasons.append('V2_SLOT_CANONICAL_EVENT_COLLISION_UNRESOLVED')
+    unknown=[r for r in rows if r['kind']=='UNKNOWN']
+    if unknown:reasons.append('V2_SLOT_UNKNOWN_OR_UNSUPPORTED_TRANSITIONS_REMAIN')
+    if any(r['kind'] not in ('NO_BIRTH','TERMINAL','PENDING','CURRENT','UNKNOWN') for r in rows):reasons.append('V2_SLOT_OUTCOME_INVALID')
+    # Nonempty seed coverage is not discharged by these local slot proofs.
+    # Neither successful slot coverage nor a private persisted result may
+    # substitute for a freshly independently rederived older V2 inventory.
+    return {'status':'SYNTHETIC_SLOT_COVERAGE_REHEARSED_ONLY' if synthetic and not reasons else
+                     'ACTUAL_TECHNICAL_SLOT_COVERAGE_ONLY' if not reasons else 'PARTIAL_OR_UNKNOWN',
+            'technical_slot_coverage_complete':not reasons,'actual_requirement_source_verified':not synthetic,
+            'actual_source_verified':not synthetic and not reasons,
+            'required_slots':len(ids),'executed_slots':len(rows),'known_slots':len(rows)-len(unknown),
+            'no_birth_slots':sum(r['kind']=='NO_BIRTH' for r in rows),'terminal_slots':sum(r['kind']=='TERMINAL' for r in rows),
+            'pending_slots':sum(r['kind']=='PENDING' for r in rows),'current_slots':sum(r['kind']=='CURRENT' for r in rows),
+            'rows':rows,'reasons':reasons+['ACTUAL_COMPLETE_PRIOR_V2_ACTIVE_SEED_REDERIVATION_UNAVAILABLE'],
+            'requirements_sha256':requirements['requirements_sha256'],'initial_active_seed_verified':False,
+            'formal_exhaustive':False,'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED'}
+
+def audit_actual_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,catalog_clocks,slot_inputs=()):
+    """Re-run entire actual historical requirement scope and classify each slot.
+
+    No input is needed for a recomputable technical negative; all current and
+    later terminal events require exact original typed replay inputs.
+    """
+    req=enumerate_actual_v2_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,catalog_clocks=catalog_clocks)
+    if req.get('requirements_verified')is not True:
+        return {'status':'NOT_RUN','reason':'V2_ACTUAL_REQUIREMENTS_UNVERIFIED','details':req.get('reasons',[]),
+                'actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
+                'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED'}
+    c=_utc(cutoff);slots=req['slots'];by={};expected={s.slot_id for s in slots}
+    if type(slot_inputs)is not tuple:
+        return {**_aggregate(req,[],synthetic=False),'status':'NOT_RUN','technical_slot_coverage_complete':False,
+                'reason':'V2_SLOT_INPUT_TYPED_TUPLE_REQUIRED'}
+    for x in slot_inputs:
+        if type(x)is not V2SlotReplayInput or x.slot_id in by or x.slot_id not in expected:
+            return {**_aggregate(req,[],synthetic=False),'status':'NOT_RUN','technical_slot_coverage_complete':False,
+                   'reason':'V2_SLOT_INPUT_DUPLICATE_EXTRA_OR_TYPE_MISMATCH'}
+        by[x.slot_id]=x
+    rows=[]
+    for s in slots:
+        try:
+            fn=_actual_pa if s.method=='PA' else _actual_gr if s.rule in ('G1','G2') else _actual_gb
+            rows.append(fn(s,frames,asset,c,catalog_clocks,by.get(s.slot_id)))
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,OSError,sqlite3.Error) as ex:
+            rows.append(_unknown(s,_clean_reason(str(ex))))
+    return _aggregate(req,rows,synthetic=False)
+
+def _prior_seed_reference(reference,*,asset,rules_hash,analysis_at):
+    if reference is None:return 'FORMAL_A_CURRENT_COMPLETE_PRIOR_V2_ACTIVE_SEED_REDERIVATION_UNAVAILABLE'
+    from src.production.lifecycle.formal_current_inventory_state import SCHEMA,ACTUAL,digest,_event,_payload,SHA,iso
+    _need(type(reference)is dict and reference.get('current_verified')is False,
+          'FORMAL_A_CURRENT_PRIOR_SEED_REFERENCE_INVALID_OR_CLAIMED_CURRENT')
+    if reference.get('status') in ('FORMAL_STATE_SEED_MISSING','FORMAL_STATE_SEED_CORRUPT_OR_UNKNOWN'):
+        _need(reference.get('payload')is None,'FORMAL_A_CURRENT_PRIOR_SEED_REFERENCE_PAYLOAD_CONFLICT')
+        return 'FORMAL_A_CURRENT_COMPLETE_PRIOR_V2_ACTIVE_SEED_REDERIVATION_UNAVAILABLE'
+    p=reference.get('payload')
+    _need(reference.get('status')=='FORMAL_STATE_PRIOR_CHECKPOINT_NEEDS_INDEPENDENT_REPLAY'
+          and type(p)is dict and p.get('schema')==SCHEMA and p.get('lane')==ACTUAL
+          and p.get('instrument_id')==asset.get('instrument_id') and p.get('rules_hash')==rules_hash
+          and digest(p)==reference.get('payload_sha256') and _utc(p.get('decision_at')) is not None
+          and _utc(p['decision_at'])<_utc(analysis_at) and type(p.get('events'))is dict
+          and set(p)=={'schema','lane','instrument_id','source_snapshot_id','decision_at','market_as_of','rules_hash',
+                       'period_receipts','runtime_binding_sha256','events','prior_checkpoint_sha256'}
+          and isinstance(p.get('runtime_binding_sha256'),str) and SHA.fullmatch(p['runtime_binding_sha256'])
+          and (p['prior_checkpoint_sha256'] is None or isinstance(p['prior_checkpoint_sha256'],str) and SHA.fullmatch(p['prior_checkpoint_sha256'])),
+          'FORMAL_A_CURRENT_PRIOR_SEED_REFERENCE_SCOPE_OR_HASH_INVALID')
+    # Revalidate the existing original checkpoint's complete receipt shape,
+    # but do NOT mistake this historical packet for fresh source authority.
+    expected=_payload(ACTUAL,asset['instrument_id'],p['source_snapshot_id'],p['decision_at'],p['market_as_of'],
+        p['period_receipts'],asset['required_execution'],runtime_binding=p['runtime_binding_sha256'])
+    _need(all(p['events'].get(k)==v for k,v in expected['events'].items())
+          and all(v.get('status') in TERMINAL for k,v in p['events'].items() if k not in expected['events']),
+          'FORMAL_A_CURRENT_PRIOR_SEED_EVENT_MEMBERSHIP_INVALID')
+    # Existing SQLite original checkpoint event validation is useful as a
+    # lookup integrity check only. Validate canonical event IDs and versions.
+    for eid,e in p['events'].items():
+        tf=e.get('timeframe');receipt=p['period_receipts'][tf]
+        last=iso(receipt['step_receipts'][-1]['as_of'])
+        _need(tf in asset.get('required_execution',()) and eid==e.get('event_id'),
+              'FORMAL_A_CURRENT_PRIOR_SEED_EVENT_SCOPE_INVALID')
+        _event(e,asset['instrument_id'],tf,last)
+    return 'FORMAL_A_CURRENT_PRIOR_SEED_REFERENCE_VALID_NEEDS_INDEPENDENT_V2_REPLAY'
+
+def build_verified_current_contexts(group,requirements,*,asset,frames,analysis_at,slot_inputs=(),catalog_clocks=None,prior_seed_reference=None):
+    """Actual A consumer entry; no caller proof can set complete seed.
+
+    Existing product has no source-independent, complete immutable earlier
+    V2 active-event replay producer. Keep V1 runner contract unchanged and
+    don't create CandidateInventory/VerifiedAssetContexts from partial data.
+    """
+    seed_reason=_prior_seed_reference(prior_seed_reference,asset=asset,rules_hash=group.rules_hash,analysis_at=analysis_at)
+    if catalog_clocks is not None:
+        review=audit_actual_v2_slot_coverage(frames,asset,snapshot_id=group.snapshot_id,cutoff=analysis_at,
+            rules_hash=group.rules_hash,catalog_clocks=catalog_clocks,slot_inputs=slot_inputs)
+        if review.get('technical_slot_coverage_complete')is not True:
+            raise ValueError('FORMAL_A_CURRENT_EXACT_SLOT_LIFECYCLE_COVERAGE_UNVERIFIED')
+    raise ValueError(seed_reason)
+
+def rehearse_v2_slot_coverage(frames,asset,*,snapshot_id,cutoff,rules_hash,synthetic_snapshots):
+    """Deterministic source-independent synthetic local scope exercise.
+
+    No hand-entered slot outcomes: re-enumerate actual frozen pattern/role
+    rules then run original PA/G technical kernels. The current candidate
+    mapper's separate synthetic quote tests never gain actual authority.
+    """
+    from src.production.g import FrozenZone,Obstacle,replay_g
+    from src.production.pa import PAContext,evaluate_pa
+    from src.production.structure.formal_obstacle_v2 import _rows
+    from .historical_lifecycle_v2 import rehearse_g_reversal
+    from .gb_lifecycle_phase_v2 import replay_phase_v2
+    req=rehearse_v2_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,synthetic_snapshots=synthetic_snapshots)
+    if req.get('synthetic_requirements_rehearsed')is not True:
+        return {'status':'NOT_RUN','actual_source_verified':False,'technical_slot_coverage_complete':False,'formal_exhaustive':False,
+                'live_inventory_ready':False,'formal_A_board_complete':False,'M5':'LOCKED','reasons':req.get('reasons',[])}
+    rows=[]
+    for s in req['slots']:
+        try:
+            f=frames[s.timeframe];i=s.signal_idx
+            prior=synthetic_snapshots[(s.timeframe,s.prior_as_of)];signal=synthetic_snapshots[(s.timeframe,s.cutoff)]
+            z=next((z for z in prior.zones if z.zone_id==s.zone_id),None)
+            if s.method=='PA':
+                if z is not None:rows.append(_unknown(s,'SYNTHETIC_POSITIVE_PA_REQUIRES_ORIGINAL_TYPED_PATH_REPLAY'));continue
+                r=evaluate_pa(f.iloc[:i+1],s.direction,i,None,signal.obstacles,PAContext(asset['symbol'],s.timeframe,
+                    zone_set_verified=True,obstacles_verified=True,analysis_cutoff=signal.as_of),cutoff_idx=i,pattern_name=s.rule)
+                rows.append(_row(s,'NO_BIRTH','ORIGINAL_PA_COMPLETE_NO_ZONE_NEGATIVE',last_bar=s.cutoff) if
+                            r.A_pass=='FALSE' and r.PA_Signal=='FALSE' else _unknown(s,'SYNTHETIC_PA_NO_ZONE_NEGATIVE_UNVERIFIED'))
+                continue
+            _need(z is not None,'SYNTHETIC_G_SAME_ORIGINAL_ZONE_REQUIRED')
+            frozen=FrozenZone.from_structure(z,f,frozen_idx=i-1,valid=True)
+            obs=tuple(Obstacle(id,*b,role,stars,kind,True,int(f.index.searchsorted(max(_utc(conf),_utc(cre)),side='left')),True)
+                      for id,b,role,stars,kind,conf,cre in _rows(signal.universe))
+            if s.rule in ('G1','G2'):
+                r=rehearse_g_reversal(s,f.iloc[:i+1],frozen,obs,symbol=asset['symbol'],tick_size=asset['tick_size'])
+                if r.get('status')=='NO_BIRTH_TECHNICALLY_VERIFIED':rows.append(_row(s,'NO_BIRTH','ORIGINAL_GR_NO_BIRTH_VERIFIED',last_bar=s.cutoff))
+                elif r.get('status')=='TECHNICAL_BIRTH_DERIVED' and i==len(f)-1:
+                    rows.append(_row(s,'PENDING','ORIGINAL_GR_WAIT_CONFIRM_AT_LATEST_CLOSE',event_id=r['event']['event_id'],last_bar=s.cutoff))
+                else:rows.append(_unknown(s,'SYNTHETIC_GR_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED'))
+            else:
+                g=replay_g(f.iloc[:i+1],frozen,obs,instrument=asset['symbol'],timeframe=s.timeframe,tick_size=asset['tick_size'],
+                    obstacles_complete=True,history_complete=True)[s.rule]
+                if (g.status=='WATCH' and g.signal_idx is None and g.breakout_idx is None and g.confirmation_idx is None
+                    and not g.flags and g.last_status_idx==i and all(g.gates.get(k)is True for k in ('history','timeframe','zone','active'))
+                    and g.transitions[-1]['reason']=='AWAIT_FIRST_TOUCH_OR_CLOSED_BREAKOUT'):
+                    rows.append(_row(s,'NO_BIRTH','ORIGINAL_GB_NO_BIRTH_VERIFIED',last_bar=s.cutoff))
+                elif i==len(f)-1:
+                    p=replay_phase_v2(f,frozen,obs,instrument_id=s.instrument_id,instrument=asset['symbol'],timeframe=s.timeframe,
+                        tick_size=asset['tick_size'],path=s.rule,expected_bar_ends=f.index,obstacles_complete=True)
+                    if p.get('status')=='WAIT_RETEST' and p.get('phase_clock_verified')is True:
+                        rows.append(_row(s,'PENDING','ORIGINAL_GB_WAIT_RETEST_AT_LATEST_CLOSE',event_id=p['canonical_birth_v1']['event_id'],last_bar=s.cutoff))
+                    else:rows.append(_unknown(s,'SYNTHETIC_GB_BIRTH_OR_TRANSITION_UNVERIFIED'))
+                else:rows.append(_unknown(s,'SYNTHETIC_GB_LATER_TRANSITION_EVIDENCE_NOT_SUPPLIED'))
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError) as ex:
+            rows.append(_unknown(s,_clean_reason(str(ex))))
+    return _aggregate(req,rows,synthetic=True)
