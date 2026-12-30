@@ -256,6 +256,27 @@ def _scan_jobs(jobs,workers):
 
 
 
+def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None, state_db=None):
+    """Current B computation is already complete. Isolate errors in each
+    optional formal analysis so an unavailable A/Attention cannot erase B.
+    Exceptions are disclosed as status/type, never as successful proof or
+    raw private values. KeyboardInterrupt/SystemExit still propagate.
+    """
+    from . import hybrid_personal_formal_v2 as formal
+    from . import hybrid_personal_formal_a_board as a_board
+    try:paths=formal.evaluate(directory,assets=assets,analysis_at=analysis_at,input_status=input_status)
+    except Exception as exc:paths=formal._unknown('FORMAL_V2_RUNTIME_ERROR','FORMAL_V2_RUNTIME_ERROR:'+type(exc).__name__.upper())
+    try:board=a_board.production_current(directory,assets=assets,analysis_at=analysis_at,state_db=state_db)
+    except Exception as exc:board=a_board._unknown('FORMAL_A_RUNTIME_ERROR:'+type(exc).__name__.upper())
+    attention={'coverage':'UNKNOWN','global_attention':[],'etf_attention':[],'verified_asset_count':0,
+               'requested_input_asset_count':len(assets),'publication':'BLOCKED_PRIVATE_ONLY','formal_trade_eligible':None}
+    if directory is not None:
+        try:
+            from src.production.integration.current_attention_producer import produce_private_current_attention
+            attention=produce_private_current_attention(directory,assets=assets,analysis_at=analysis_at,state_db=state_db)
+        except Exception as exc:attention['reason']='ATTENTION_RUNTIME_ERROR:'+type(exc).__name__.upper()
+    return paths,board,attention
+
 def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None):
     started=time.perf_counter()
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
@@ -291,25 +312,12 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # through the formal frozen path adapter, not ranked as B candidates.
     # Absence or rejected inputs cannot stop the ordinary private report.
     from . import hybrid_personal_formal_v2 as formal
-    formal_execution=formal.evaluate(formal_v2_directory,assets=assets,analysis_at=analysis_at,input_status=formal_v2_input_status)
-    # Whole current A is a separate in-process consumer; path packets do
-    # not establish inventory completeness or current market validation.
-    from . import hybrid_personal_formal_a_board as a_board
-    current_a=a_board.production_current(formal_v2_directory,assets=assets,analysis_at=analysis_at,state_db=formal_state_db)
+    formal_execution,current_a,attention=_optional_formal_lanes(formal_v2_directory,assets,analysis_at,
+                                     input_status=formal_v2_input_status,state_db=formal_state_db)
     a_status=current_a.serialized()
     formal_execution['formal_A_board_complete']=a_status['formal_A_board_complete']
     formal_execution['formal_market_inventory_complete']=a_status['formal_market_inventory_complete']
     built['formal_A_board']=a_status
-    # Independent current Attention is deliberately separate from trade/RR,
-    # complete A inventory, and the B score. No current reviewed input means
-    # UNKNOWN, rather than an asserted empty or lower-valued attention board.
-    attention={'coverage':'UNKNOWN','global_attention':[],'etf_attention':[],'verified_asset_count':0,
-               'requested_input_asset_count':len(assets),'publication':'BLOCKED_PRIVATE_ONLY','formal_trade_eligible':None}
-    if formal_v2_directory is not None:
-        try:
-            from src.production.integration.current_attention_producer import produce_private_current_attention
-            attention=produce_private_current_attention(formal_v2_directory,assets=assets,analysis_at=analysis_at,state_db=formal_state_db)
-        except (ValueError,TypeError,KeyError,AttributeError,OSError,sqlite3.Error,ImportError):pass
     built['independent_attention']=attention
     built['safe_summary']['independent_attention']={k:attention.get(k) for k in ('coverage','verified_asset_count','requested_input_asset_count')}
     built['formal_v2_execution']=formal_execution
