@@ -20,9 +20,13 @@ EXPANSION_BATCHES={
     '3':(('G36','AUD/CHF'),('G37','NZD/CHF'))}
 CATALOG_DIRECTORY=dict(catalog.directory_candidates())
 INDEX_DIRECTORY=dict(catalog.index_directory_candidates())
-METADATA_BATCHES={**EXPANSION_BATCHES,'catalog':tuple(CATALOG_DIRECTORY.items()),'index-catalog':tuple(INDEX_DIRECTORY.items())}
+ETF_DIRECTORY={a:(symbol,mic) for a,symbol,mic in catalog.etf_directory_candidates()}
+_ETF_ITEMS=tuple((a,sm[0]) for a,sm in ETF_DIRECTORY.items())
+ETF_METADATA_BATCHES={'etf-'+str(i//3+1):_ETF_ITEMS[i:i+3] for i in range(0,len(_ETF_ITEMS),3)}
+METADATA_BATCHES={**EXPANSION_BATCHES,'catalog':tuple(CATALOG_DIRECTORY.items()),'index-catalog':tuple(INDEX_DIRECTORY.items()),**ETF_METADATA_BATCHES}
 def _metadata_routes(symbol):
     search=('/symbol_search',{'symbol':symbol,'show_plan':'true'})
+    if symbol in {v[0] for v in ETF_DIRECTORY.values()}:return (('/symbol_search',{'symbol':symbol,'show_plan':'true','outputsize':'120'}),)
     if symbol in INDEX_DIRECTORY.values():return (search,)
     if symbol in CATALOG_DIRECTORY.values():return (search,('/cryptocurrencies',{'symbol':symbol,'exchange':'Binance'}))
     return (search,
@@ -173,7 +177,22 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                     for i,(path,params) in enumerate(_metadata_routes(symbol)):
                         raw,received=request(path,params,key)
                         parsed=json.loads(raw,object_pairs_hook=intake._unique)
-                        if i==0 and asset in INDEX_DIRECTORY:
+                        if i==0 and asset in ETF_DIRECTORY:
+                            from .windows_twelve_metadata_probe import _check_response
+                            _check_response(parsed)
+                            if parsed.get('status')!='ok' or not isinstance(parsed.get('data'),list):raise ValueError('ETF_DIRECTORY_UNVERIFIED')
+                            exact=[r for r in parsed['data'] if isinstance(r,dict) and r.get('symbol')==symbol]
+                            if any(any(k in r for k in ('values','price','quote','open','high','low','close')) for r in exact):raise ValueError('PROBE_METADATA_RESPONSE_BLOCKED')
+                            mic=ETF_DIRECTORY[asset][1]
+                            matches=[r for r in exact if r.get('mic_code')==mic and r.get('instrument_type')=='ETF' and r.get('currency')=='CNY' and r.get('exchange_timezone')=='Asia/Shanghai']
+                            identity=len(matches)==1
+                            access=matches[0].get('access',{}) if identity else {}
+                            observed=str(access.get('plan','')).casefold() if isinstance(access,dict) else ''
+                            proof['directory']={'exact_match_count':len(exact),'venue_identity_match_count':len(matches),'mic':mic,'instrument_type':'ETF','currency':'CNY','exchange_timezone':'Asia/Shanghai','identity_verified':identity,'symbol_plan_metadata':'BASIC_DIRECTORY_CONFLICT_EXCHANGE_PRO_PLUS' if observed=='basic' else 'HIGHER_OR_UNKNOWN_PLAN','exchange_public_minimum':'PRO_PLUS','price_entitlement':'NOT_VERIFIED'}
+                            proof['status']='ETF_DIRECTORY_IDENTITY_VERIFIED_PRICE_NOT_RUN' if identity else 'ETF_DIRECTORY_UNVERIFIED_PRICE_NOT_RUN'
+                            proof['receipt_0']={'sha256':sha256(raw).hexdigest(),'received_at_utc':received.isoformat()}
+                            break
+                        elif i==0 and asset in INDEX_DIRECTORY:
                             from .windows_twelve_metadata_probe import _check_response
                             _check_response(parsed)
                             if not isinstance(parsed.get('data'),list):raise ValueError('INDEX_DIRECTORY_UNVERIFIED')

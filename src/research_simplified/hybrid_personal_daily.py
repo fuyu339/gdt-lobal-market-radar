@@ -215,6 +215,12 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             ready=False
         # Private-only ordinary metrics: no new guard, no extra remote operation.
         result['runtime_measurements']={'hydrate_seconds':hydrated-hydrate_started,'daily_capture_seconds':captured-capture_started,'scan_and_report_seconds':scan_elapsed,'archive_and_verify_seconds':archive_elapsed,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'disk_free_before_bytes':disk_before,'disk_free_before_publish_bytes':shutil.disk_usage(state).free,'local_db_bytes':sum((data/name).stat().st_size for name in (DATA,*EXTRA) if (data/name).is_file()),'archive_physical_file_bytes':sum(p.stat().st_size for p in report_files),'recorded_before_publish_utc':datetime.now(UTC).isoformat()}
+        # Optional aggregate Drive quota read only, no account names or file
+        # content. Brief timeout; a failed observation never blocks a report.
+        measure=getattr(store,'storage_capacity',None)
+        if callable(measure):
+            try:result['runtime_measurements']['drive_storage_capacity']=measure()
+            except (ValueError,OSError,TypeError,KeyError):result['runtime_measurements']['drive_storage_capacity']={'status':'DRIVE_STORAGE_CAPACITY_UNKNOWN'}
         # Detailed diagnostic is private backup content, never public Actions stdout.
         summary=reports/(output.name+'.run-summary.json')
         backup.write(summary,backup.canonical({**result,'status':'PRIVATE_REPORT_READY' if ready else 'PRIVATE_DATA_ONLY'}))

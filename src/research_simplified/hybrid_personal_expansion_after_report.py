@@ -4,7 +4,7 @@ Uses the same local writer, daily lock and quota ledger; all manifests retain
 the report just committed. No separate workflow, account, or public output.
 """
 from contextlib import closing
-import sqlite3
+import sqlite3,os
 from src.collectors import hybrid_personal_collector as collector,hybrid_personal_expansion_rights as rights
 from . import hybrid_simple_backup as backup
 
@@ -30,8 +30,25 @@ def _history_after_report(state,store,data,report_files,credential_getter,regist
         outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',history_backfill=True,**({'registered_expansion':registered} if registered else {}))
         if outcome['status']=='HISTORY_NO_UNATTEMPTED_GAP':break
         stages.append({'batch':'history','stage':'unattempted_history_gap','status':outcome['status'],'requests':outcome['actual_requests']})
+        if outcome.get('deferred_pages'):stages[-1]['deferred_pages']=outcome['deferred_pages']
         with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
         if (outcome['status'] not in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL') or not outcome['actual_requests'] or not outcome.get('deferred_pages')):break
+
+
+def _etf_after_report(state,store,data,report_files,credential_getter,capture,stages,*,database,extra_databases):
+    # Identity-only, never price admission. No credit use by default.
+    if os.getenv('GDT_ENABLE_ETF_DIRECTORY')!='true':return
+    if stages and (stages[-1]['status'] not in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE','PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION') or any(x.get('deferred_pages') for x in stages)):return
+    for batch,items in collector.ETF_METADATA_BATCHES.items():
+        with closing(sqlite3.connect((data/'personal-quota.sqlite').as_uri()+'?mode=ro',uri=True)) as q:
+            table=q.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expansion_metadata'").fetchone()
+            pending=tuple(a for a,_ in items if not table or not q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(a,)).fetchone())
+        if not pending:continue
+        out=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',metadata_batch=batch,metadata_assets=pending)
+        stages.append({'batch':batch,'stage':'etf_identity_only','status':out['status'],'requests':out['actual_requests'],'etf_price':'BLOCKED_BASIC_PRO_PLUS'})
+        if out['actual_requests'] or out['status']!='METADATA_NO_REPLAY':
+            with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+        break
 
 
 def advance(state,store,data,report_files,credential_getter,registered,capture,*,database,extra_databases):
@@ -46,6 +63,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
     # fixed catalog batch permits only exact directory lookups, not prices.
     # Complete pending metadata even when no lawful price registration exists.
     for batch,items in collector.METADATA_BATCHES.items():
+        if batch in collector.ETF_METADATA_BATCHES:continue
         group=tuple(a for a,_ in items)
         with closing(sqlite3.connect((data/'personal-quota.sqlite').as_uri()+'?mode=ro',uri=True)) as q:
             table=q.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expansion_metadata'").fetchone()
@@ -60,6 +78,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
                 return {'status':'OPTIONAL_EXPANSION_DEFERRED_REPORT_PRESERVED','stages':stages,'price_rights':'NOT_RUN'}
     if registered is None:
         _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,database=database,extra_databases=extra_databases)
+        _etf_after_report(state,store,data,report_files,credential_getter,capture,stages,database=database,extra_databases=extra_databases)
         return {'status':'METADATA_RECORDED_PRICE_NOT_RUN' if stages else 'NO_PENDING_METADATA_PRICE_NOT_RUN','stages':stages,'price_rights':'UNREGISTERED'}
     grant,pin=registered;allowed=set(grant['scopes'])
     # Price phase exclusively requires current explicit independent registration
@@ -77,6 +96,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',
                             price_batch=batch,registered_expansion=registered)
             stages.append({'batch':batch,'stage':'first_read','status':outcome['status'],'requests':outcome['actual_requests']})
+            if outcome.get('deferred_pages'):stages[-1]['deferred_pages']=outcome['deferred_pages']
             if outcome['actual_requests'] or outcome['status'] not in ('METADATA_NO_REPLAY','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):
                 with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
             if outcome['status'] not in ('PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE'):break
@@ -88,4 +108,5 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
     if not stages or stages[-1]['status'] in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE','PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION'):
         _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,database=database,extra_databases=extra_databases)
+        _etf_after_report(state,store,data,report_files,credential_getter,capture,stages,database=database,extra_databases=extra_databases)
     return {'status':'OPTIONAL_EXPANSION_RECORDED' if stages else 'NO_PENDING_REGISTERED_EXPANSION','stages':stages}

@@ -59,17 +59,35 @@ class DriveStore:
         self.folder_id=c['folder_id']
         self.token=oauth.scoped_token(c)
         oauth.folder(self.token,self.folder_id)
-    def _request(self,method,url,body=None,ctype=None,limit=CHUNK+1024*1024):
+    def _request(self,method,url,body=None,ctype=None,limit=CHUNK+1024*1024,timeout=120):
         headers={'Authorization':'Bearer '+self.token,'Accept':'application/json'}
         if ctype: headers['Content-Type']=ctype
         try:
             req=request.Request(url,data=body,headers=headers,method=method)
-            with request.build_opener(request.ProxyHandler({}),oauth.NoRedirect()).open(req,timeout=120) as r:
+            with request.build_opener(request.ProxyHandler({}),oauth.NoRedirect()).open(req,timeout=timeout) as r:
                 raw=r.read(limit+1);need(len(raw)<=limit,'DRIVE_RESPONSE_SIZE');return raw
         except error.HTTPError as e:
             with e:pass
             raise ValueError('DRIVE_HTTP_'+str(e.code)) from None
         except (error.URLError,OSError,TimeoutError): raise ValueError('DRIVE_UNAVAILABLE_NOT_CORRUPT') from None
+    def storage_capacity(self):
+        """Aggregate account storage headroom only; no user identity/files, no new OAuth scope.
+        Official Drive v3 about.get supports existing drive.file scope.
+        No quota observation is a write gate or permission to delete.
+        """
+        url='https://www.googleapis.com/drive/v3/about?'+parse.urlencode({'fields':'storageQuota(limit,usage)'})
+        raw=self._request('GET',url,limit=4096,timeout=5)
+        obj=json.loads(raw,object_pairs_hook=oauth._json_unique)
+        need(type(obj) is dict and type(obj.get('storageQuota')) is dict,'DRIVE_CAPACITY_UNKNOWN')
+        quota=obj['storageQuota']
+        def number(x):
+            if not isinstance(x,str) or re.fullmatch(r'[0-9]+',x) is None:raise ValueError('DRIVE_CAPACITY_UNKNOWN')
+            return int(x)
+        used=number(quota.get('usage'))
+        if 'limit' not in quota:return {'status':'DRIVE_STORAGE_LIMIT_UNKNOWN','usage_bytes':used,'limit_bytes':None,'available_bytes':None}
+        limit=number(quota['limit'])
+        return {'status':'DRIVE_STORAGE_QUOTA_OBSERVED','usage_bytes':used,'limit_bytes':limit,'available_bytes':max(0,limit-used)}
+
     def _list(self,prefix,exact=False):
         need(re.fullmatch(r'[A-Za-z0-9_.-]+',prefix) and prefix.startswith(PREFIX),'DRIVE_NAME_SCOPE')
         rows=[];page=None

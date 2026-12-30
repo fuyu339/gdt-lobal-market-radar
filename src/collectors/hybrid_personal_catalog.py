@@ -40,9 +40,20 @@ def index_directory_candidates():
         raise ValueError('PERSONAL_INDEX_DIRECTORY_SCOPE')
     return (('G01','DXY'),)
 
+def etf_directory_candidates():
+    """Frozen non-science ETF symbol + exchange MIC only; no price rights."""
+    out=[];mic={'SSE':'XSHG','SZSE':'XSHE'}
+    for v in rows():
+        if v['pool']!='etf' or _norm(v['symbol']) in PRIMARY+SIX_EXPANSION:continue
+        if v['asset_class']!='ETF' or v.get('currency')!='CNY' or v.get('timezone')!='Asia/Shanghai' or v.get('exchange') not in mic:raise ValueError('PERSONAL_ETF_DIRECTORY_IDENTITY')
+        out.append((v['instrument_id'],v['symbol'],mic[v['exchange']]))
+    if len(out)!=18:raise ValueError('PERSONAL_ETF_DIRECTORY_SCOPE')
+    return tuple(out)
+
+
 def coverage(active,metadata_statuses=None):
     """Explicit entire roster; ACTIVE denotes scan input scope, not qualification."""
-    active=set(active);result=[];metadata_statuses=metadata_statuses or {}
+    active=set(active);result=[];metadata_statuses=metadata_statuses or {};etf_ids={x[0] for x in etf_directory_candidates()}
     for v in rows():
         a=v['instrument_id'];n=_norm(v['symbol'])
         if n in PRIMARY+SIX_EXPANSION:reason='NOT_RUN_FROZEN_SCIENTIFIC_SCOPE'
@@ -57,6 +68,7 @@ def coverage(active,metadata_statuses=None):
         elif v['asset_class']=='FUTURE':reason='NOT_RUN_CONTRACT_PROVIDER_RIGHTS_UNVERIFIED'
         else:reason='NOT_RUN_PROVIDER_IDENTITY_CALENDAR_RIGHTS_UNVERIFIED'
         item={'asset':a,'symbol':v['symbol'],'pool':v['pool'],'status':reason}
-        if a in metadata_statuses and (a in ('G01','G15','G16') or a in ('G31','G32','G33','G34','G35','G36','G37')):item['metadata_observation']=metadata_statuses[a]
+        if a in etf_ids:item['etf_price_gate']='BLOCKED_BASIC_XSHG_XSHE_PRO_PLUS'
+        if a in metadata_statuses and (a in ('G01','G15','G16') or a in ('G31','G32','G33','G34','G35','G36','G37') or a in etf_ids):item['metadata_observation']=metadata_statuses[a]
         result.append(item)
     return result
