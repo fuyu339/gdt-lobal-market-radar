@@ -152,13 +152,24 @@ def _select_genesis_slot_inputs(source,req,frames,asset,*,snapshot_id,cutoff,rul
     from .formal_v2_transport import PreparedRequest,private_dir
     from pathlib import Path
     from collections.abc import Mapping
-    _need(type(source)is V2GenesisSlotInputSource and type(source.group)is _Group,
-          'V2_GENESIS_SLOT_INPUT_SOURCE_TYPED_GROUP_REQUIRED')
+    _need(type(source)is V2GenesisSlotInputSource,'V2_GENESIS_SLOT_INPUT_SOURCE_TYPED_GROUP_REQUIRED')
     g=source.group
+    if type(g)is _Group:
+        db_path=g.primary.db_path
+    else:
+        # This fixed source group independently loads the complete approved
+        # source before any path packets. It also supports truly empty
+        # candidate inventories, without manufacturing a fake primary event.
+        try:
+            from .current_genesis_input_loader import GenesisSourceGroup
+        except ImportError:
+            raise ValueError('V2_GENESIS_SLOT_INPUT_SOURCE_TYPED_GROUP_REQUIRED')
+        _need(type(g)is GenesisSourceGroup,'V2_GENESIS_SLOT_INPUT_SOURCE_TYPED_GROUP_REQUIRED')
+        db_path=g.source_db_path
     _need(g.asset==asset and g.snapshot_id==snapshot_id and g.rules_hash==rules_hash
           and _utc(g.decision_at)==_utc(cutoff) and _utc(g.market_as_of)==_utc(genesis_request.market_as_of)
           and g.source_snapshot_id==genesis_request.snapshot_id
-          and str(g.primary.db_path)==str(genesis_request.db_path)
+          and str(db_path)==str(genesis_request.db_path)
           and set(g.frames)==set(frames) and all(frames[k].equals(g.frames[k]) for k in frames)
           and type(source.freshness_evidence)is CurrentFreshnessEvidence and source.freshness_evidence==freshness_evidence,
           'V2_GENESIS_SLOT_INPUT_SOURCE_EXACT_CURRENT_SCOPE_MISMATCH')
