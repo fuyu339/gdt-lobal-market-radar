@@ -193,7 +193,8 @@ def run_actual_fixed_original_version(inputs):
         bound=replace(req,zone=zone,obstacles=obs,approved_structure_frames=frames)
         sig=inputs.clocks[_utc(slot.cutoff).isoformat()]
         result=run_g_v2(sig.universe,frames,bound,synthetic=False,db_path=sig.db_path,registry_scope=sig.registry_scope,current_source_snapshot_id=inputs.current_source_snapshot_id,native_calendar=inputs.native_calendar)
-        return {**proof,'native_execution_result':result,'native_execution_status':result['status']}
+        return {**proof,'native_execution_result':result,'native_execution_status':result['status'],
+                'native_bound_request':bound if result.get('status')=='ACTUAL_KERNEL_RUN' and result.get('source_authority_verified')is True else None}
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,sqlite3.Error,OSError)as e:
         return {**_base(str(e) if type(e)is ValueError and str(e).isupper() else 'ORIGINAL_G_NATIVE_EXECUTION_UNVERIFIED',synthetic=False),'native_execution_result':None}
 
@@ -214,5 +215,56 @@ def rehearse_fixed_original_version_adapter(slot,frames,universe,request,*,origi
             return {**proof,'native_execution_result':None,'native_execution_status':'ORIGINAL_G_SYNTHETIC_QUOTE_COST_MISSING'}
         bound=replace(request,zone=za,obstacles=replace(request.obstacles,obstacles=o))
         result=run_synthetic_g_v2(universe,frames,bound)
-        return {**proof,'native_execution_result':result,'native_execution_status':result['status']}
+        return {**proof,'native_execution_result':result,'native_execution_status':result['status'], 'native_bound_request':bound if result.get('status')=='SYNTHETIC_KERNEL_RUN' else None}
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError)as e:return {**_base(str(e),synthetic=True),'native_execution_result':None}
+
+def _map_native_proved_event(slot,proof,*,asset,frame,synthetic=False):
+    """Common original runtime identity, frozen target and active age gate."""
+    from .current_event_candidate_v2 import _g_current_plan,_canonical
+    from .runner import GCandidate
+    native=proof['native_execution_result'];bound=proof.get('native_bound_request')
+    _need(proof['status']=='CURRENT_FIRST_TRIGGER_VERIFIED' and native.get('status')==('SYNTHETIC_KERNEL_RUN'if synthetic else 'ACTUAL_KERNEL_RUN')
+          and native.get('source_authority_verified')is (not synthetic) and (synthetic or proof.get('actual_source_verified')is True)
+          and bound is not None,'ORIGINAL_G_CURRENT_NATIVE_EXECUTION_UNVERIFIED')
+    born=proof['event'];last=len(frame)-1
+    g,assessment=_g_current_plan(slot,native['kernel_result'],asset,last,synthetic=synthetic)
+    # Original first trigger identity and frozen target are retained, not
+    # resampled from a later obstacle, synthetic proof or caller summary.
+    _need(g.event_id==born.event_id and g.signal_idx==born.signal_idx and
+          (g.zone_id,g.zone_version,g.zone_lower,g.zone_upper)==(born.zone_id,born.zone_version,born.zone_lower,born.zone_upper)
+          and g.target==born.target and g.target_obstacle==born.target_obstacle and g.target_geometry==born.target_geometry,
+          'ORIGINAL_G_CURRENT_NATIVE_BIRTH_TARGET_OR_ID_CHANGED')
+    _need(bound.zone.zone.frozen_idx==proof['initial_frozen_index'] and bound.zone.zone.frozen_idx<slot.signal_idx-1
+          and bound.obstacles.signal_index==slot.signal_idx,'ORIGINAL_G_CURRENT_NATIVE_WRONG_ORIGIN_BINDING')
+    eid=_canonical(slot)
+    return {'candidate':GCandidate(eid,bound),'canonical_event_id':eid,'native_event_id':g.event_id,
+            'assessment_eligible':assessment['eligible'],'confirmed_age_bars':last-g.confirmation_idx}
+
+def map_actual_fixed_old_g_candidate(slot,prepared,inputs,freshness_evidence,*,frames,asset,cutoff):
+    """Narrow old-version alternative to the intentionally unchanged i-1 mapper.
+
+    Returns one in-process GCandidate only after independent original genesis,
+    all pre-trigger clocks, exact current freshness and full native original
+    active assessment. Never a complete current inventory or formal A flag.
+    """
+    from .current_event_candidate_v2 import _scope,_fresh,_out
+    try:
+        c,f=_scope(slot,prepared,asset,frames,cutoff)
+        _need(type(inputs)is OldFixedVersionReplayInput and inputs.slot==slot and inputs.request is prepared.request
+              and inputs.current_source_snapshot_id==prepared.current_source_snapshot_id
+              and inputs.native_calendar==prepared.native_calendar and _utc(inputs.latest_decision_at)==c
+              and set(inputs.frames)==set(frames) and all(v.equals(inputs.frames[k])for k,v in frames.items()),
+              'ORIGINAL_G_CURRENT_TYPED_INPUT_SCOPE_MISMATCH')
+        signal=inputs.clocks.get(_utc(slot.cutoff).isoformat())
+        _need(type(signal)is V2SnapshotClockEvidence and signal.universe==prepared.universe
+              and signal.db_path==prepared.db_path and signal.registry_scope==prepared.registry_scope,
+              'ORIGINAL_G_CURRENT_NATIVE_SIGNAL_SOURCE_MISMATCH')
+        _fresh(prepared,frames,slot,c,freshness_evidence)
+        proof=run_actual_fixed_original_version(inputs)
+        _need(proof.get('native_execution_status')=='ACTUAL_KERNEL_RUN',
+              proof.get('reason','ORIGINAL_G_CURRENT_NATIVE_EXECUTION_UNVERIFIED')if proof.get('status')!='CURRENT_FIRST_TRIGGER_VERIFIED'else 'ORIGINAL_G_CURRENT_NATIVE_EXECUTION_UNVERIFIED')
+        mapped=_map_native_proved_event(slot,proof,asset=asset,frame=f)
+        return _out('CURRENT_EVENT_BINDING_ONLY_NOT_INVENTORY',status='ACTUAL_CURRENT_G_CANDIDATE_MAPPED',
+                    actual_current_event_verified=True,**mapped)
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,ArithmeticError,OSError,sqlite3.Error)as e:
+        return _out(str(e)if type(e)is ValueError and str(e).isascii()and str(e).replace('_','').isalnum()else 'ORIGINAL_G_CURRENT_EVENT_CONTRACT_REJECTED')

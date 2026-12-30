@@ -23,3 +23,9 @@
 `rehearse_fixed_original_version_adapter` 为合成限定入口，使用同一原冻结事件序列及原生合成 V2 kernel，不能晋升真实A。
 
 本次实际 Python 3.12.16：`python -B -m unittest tests.test_g_old_version_native_adapter -v` 首次2/3通过、一项fixture缺bar_start导致原合法源前置拒绝（不是门禁缺陷）；补齐fixture后仅复验该项1/1通过。旧版本 G1 合成原生 RR 实际执行，早触发拒绝，缺证保守，实际来源仍NOT_RUN。
+
+### 当前事件绑定（单条，不等于完整库存）
+
+`map_actual_fixed_old_g_candidate(slot,prepared,inputs,freshness_evidence,*,frames,asset,cutoff)` 为窄旧固定版本实际映射分支，普通 `_scope_g` i-1 门禁保持不变。先核对真实 PreparedRequest/四周期独立当前源与freshness，再由原旧版真实重算及 V2 原生适配器运行；原native事件ID、原target/障碍几何、原zone/version、原first signal、确认后小于6根及完整原assessment必须吻合。只有实际 ACTUAL_KERNEL_RUN 且source authority已证才返回原bound typed request到内存；不公开或序列化私有证据。若更早已有trigger/原始历史未知，仍不复活。输出canonical GCandidate仅可进入上层完整该日库存核验，绝不是完整A榜。
+
+锁定Python3.12.16实际 `PYTHONPATH=tests python -B -m unittest tests.test_g_old_version_current_mapping -v` 1/1，测试0.085秒；合成真实原native mapper使用旧f40并确认i46，canonical event匹配，重freeze、合成晋级实际均拒绝。真实原source仍未验收，实际调用/API/Drive=0。首次旧fixture绝对import缺PYTHONPATH错误留档。
