@@ -156,10 +156,16 @@ def _crypto_history(db,a,p,registered,analysis_at):
         for item in db.execute('SELECT status,plan_json,raw,rows_json,raw_sha256,grant_sha256,captured_at FROM crypto_incremental_reads WHERE asset=? AND period=? ORDER BY lower_label',(a,p)):
             status,plan_json,raw,rows_json,h,stored_pin,cap=item
             if blocked or status!='CAPTURED':blocked=True;break
-            if scope.get('incremental') is not True or stored_pin!=pin:raise ValueError('CRYPTO_INCREMENTAL_GRANT_BINDING')
+            if scope.get('incremental') is not True:raise ValueError('CRYPTO_INCREMENTAL_GRANT_BINDING')
+            bound=grant
+            if stored_pin!=pin:
+                prior=grant.get('_verified_retained_crypto_grants',{}).get(stored_pin)
+                if prior is None or a not in prior[1]:raise ValueError('CRYPTO_INCREMENTAL_GRANT_BINDING')
+                bound=prior[0]
+            bound_scope=bound['scopes'][a]
             obj=json.loads(plan_json);newcap=utc(cap)
-            if obj.get('asset')!=a or obj.get('period')!=p or obj.get('prior_label')!=rows[-1][0] or not captured<=newcap<=analysis_at or not utc(grant['valid_from_utc'])<=newcap<utc(grant['valid_until_utc']):raise ValueError('CRYPTO_INCREMENTAL_CHAIN')
-            more,rawsha=validate(raw,obj,newcap,scope)
+            if obj.get('asset')!=a or obj.get('period')!=p or obj.get('prior_label')!=rows[-1][0] or not captured<=newcap<=analysis_at or not utc(bound['valid_from_utc'])<=newcap<utc(bound['valid_until_utc']):raise ValueError('CRYPTO_INCREMENTAL_CHAIN')
+            more,rawsha=validate(raw,obj,newcap,bound_scope)
             if rawsha!=h or [list(r) for r in more]!=json.loads(rows_json):raise ValueError('CRYPTO_RAW_NORMALIZED_OR_WARMUP')
             rows.extend(more);hashes.append(h);captured=newcap
     return rows,captured,hashes,blocked
