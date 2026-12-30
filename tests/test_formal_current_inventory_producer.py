@@ -26,6 +26,8 @@ class CurrentInventoryProducer(TestCase):
                 with patch.object(transport,'load_actual_evidence') as loader:
                     b=p.produce_actual_current_inventory(folder,assets=('G18',),analysis_at=now)
                     loader.assert_not_called()
+                    frozen=p.produce_actual_current_inventory(folder,assets=('G30',),analysis_at=now)
+                    self.assertEqual(frozen.producer_blockers,(('G30','FORMAL_A_AUTHORIZED_SCOPE_INVALID_OR_FROZEN'),));loader.assert_not_called()
                 self.assertEqual(b.evaluations,());self.assertEqual(b.producer_blockers,(('G18','FORMAL_A_CURRENT_TRUST_NOT_REGISTERED'),))
                 from src.research_simplified import hybrid_personal_formal_a_board as board
                 current=board.production_current(folder,assets=('G18',),analysis_at=now)

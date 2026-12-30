@@ -19,7 +19,7 @@ from .pa_adapter import historical_prefix_digests
 from .formal_v2_clock import V2SnapshotClockEvidence
 from src.production.structure.formal_replay import _availability_digests
 from src.production.structure.formal_obstacle_v2_source import ActualAttentionRequest
-from src.research_simplified.hybrid_personal_formal_a_board import CurrentAssetEvaluation,CurrentInventory
+from src.research_simplified.hybrid_personal_formal_a_board import CurrentAssetEvaluation,CurrentInventory,_scope_allowed,roster_rows
 
 SCHEMA='GDT_PRIVATE_CURRENT_INVENTORY_TRUST_V1'
 TRUST='current-inventory-trust.json'
@@ -156,7 +156,9 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at):
     never deserialized or inferred from the request list, and an absent
     initial lifecycle seed is NOT treated as an empty inventory.
     """
-    now=_clock(analysis_at);assets=set(assets);out=[];bad={}
+    now=_clock(analysis_at);wanted=tuple(assets);assets=set(wanted);out=[];bad={}
+    if len(wanted)!=len(assets) or not _scope_allowed(assets,{a['instrument_id']:a for a in roster_rows()}):
+        return CurrentInventory(LANE,now,(),tuple((a,'FORMAL_A_AUTHORIZED_SCOPE_INVALID_OR_FROZEN') for a in sorted(assets)))
     try:
         root=transport.private_dir(Path(directory));pins=_current_trust(root,assets)
         if not pins:
