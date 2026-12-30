@@ -56,3 +56,23 @@ tail -n 5 "$HOME/GDT-Radar/runtime/mac-backup.log"
 ```
 
 不访问行情、Drive或凭据，不计算日报，不移动备份。当天日报的原始覆盖与后续新增的存量计数分列；阶段有效页行数和库内去重标签数不是同一个量，存量不等正式源准入或科学资格。历史旧备份无新阶段收据时显示无记录，不能解释为已知0次采集。50条近期阶段记录为展示窗口，库中旧记录仍保留。
+
+### 已安装备份服务的辅助恢复升级（集中批准后的一次操作）
+
+不重装 Python、不重配 OAuth、不重建 Secrets。先在**获批精确候选仓**运行以下仅生成预览的命令（旧服务和云端完全不变）：
+
+```bash
+PY="$HOME/GDT-Radar/runtime/venv/bin/python"
+OLD="$HOME/Library/LaunchAgents/com.gdt.private-daily-backup.plist"
+STATE=$("$PY" -B -c 'from pathlib import Path; from deploy.macos.verify_private_core_offline import scope_from_plist; print(scope_from_plist(Path.home()/"Library/LaunchAgents/com.gdt.private-daily-backup.plist")[1])')
+TARGET='<已经独立审核且明确批准的完整40位Git SHA>'
+GH=$(command -v gh)
+PREVIEW="$STATE/assist-upgrade-$(date +%Y%m%d-%H%M%S).plist"
+"$PY" -B deploy/macos/simple_backup_launchd.py upgrade-preview --existing "$OLD" \
+  --repo "$PWD" --expected-sha "$TARGET" --gh "$GH" --out "$PREVIEW" \
+  --github-repo fuyu339/gdt-lobal-market-radar --workflow gdt-personal-daily.yml
+```
+
+成功仅表示 `MAC_ASSIST_PREVIEW_READY_NOT_INSTALLED`。使用既有用户级服务、现有私有凭据目录和备份目录；预览保留原运行时段与日志，不访问 Drive/行情/GitHub，不启动工作流，不输出Token或文件夹ID。预览文件留在 Mac 私人目录，不上传 GitHub 或 Library。
+
+真实安装须在当日现役生产验收、精确候选升级及辅助恢复权限获批后，由唯一Mac操作路径执行。备份原用户级 plist（密码/文件夹信息保持本机私有），确认没有本地备份任务运行后，注销旧用户级服务、将已审核预览安装至同一 plist 路径并启动该用户级服务；只需一次，不改变正常08:00云端调度。失败则恢复原 plist 并重新注册旧服务。真正启用后须独立检查：健康数据只备份/必要时普通重启、无法访问不恢复、明确损坏/丢失且无活动写入方才执行合法已有恢复流程。不制造真实数据库损坏来验证生产；使用已经批准的隔离验证方式，实际健康云端检查与本地离线计算分别记账。不要把完整 launchctl 配置或 plist 贴到公开日志。
