@@ -3,7 +3,7 @@ from contextlib import contextmanager,closing
 from datetime import datetime,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import argparse,fcntl,json,os,sqlite3,stat,uuid
+import argparse,fcntl,json,os,sqlite3,stat,uuid,tempfile
 from . import hybrid_simple_backup as backup
 from . import hybrid_personal_core as core
 from . import hybrid_phase_segmented_archive_v2 as segments
@@ -82,6 +82,40 @@ def restore_v2_from_snapshot(snapshot,destination):
         backup.write(destination/name,raw)
     return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
 
+def _resume_committed_expansion(state,store,data,reports,day,hydrate,credential_getter,registered,capture):
+    """Only pending metadata/authorized first reads; reuse exact committed report."""
+    from .hybrid_personal_expansion_after_report import advance
+    entry=backup.latest(store,DATA)
+    if entry is None or (hydrate.get('manifest') is not None and entry[0]!=hydrate['manifest']):
+        raise ValueError('RESUME_GENERATION_CHANGED')
+    name,manifest=entry
+    if manifest.get('recovered_from') or manifest['databases']!=[DATA,*EXTRA]:
+        raise ValueError('RESUME_HEALTHY_REPORT_REQUIRED')
+    existing=[k for k in manifest['files'] if k not in manifest['databases']]
+    summaries=[k for k in existing if k.endswith('.run-summary.json')]
+    if len(summaries)!=1 or len(existing)<2:
+        raise ValueError('RESUME_HEALTHY_REPORT_REQUIRED')
+    with tempfile.TemporaryDirectory(prefix='resume-report-',dir=reports) as tmp:
+        saved=Path(tmp);files=[]
+        for key in existing:
+            if Path(key).name!=key or key in ('.','..'):raise ValueError('RESUME_REPORT_NAME')
+            target=saved/key;backup.reconstruct(store,manifest,key,target);files.append(target)
+        summary=json.loads(backup.source(saved/summaries[0]).read_bytes())
+        if (summary.get('day'),summary.get('status'),summary.get('M5'),summary.get('publication'))!=(day,'PRIVATE_REPORT_READY','LOCKED','BLOCKED_PRIVATE_ONLY'):
+            raise ValueError('RESUME_WRONG_REPORT')
+        # A reused local state may not match the independently persisted DB.
+        if hydrate['status']=='EXISTING_DB_VALID':
+            with backup.locked(state):
+                for db in (DATA,*EXTRA):
+                    remote=saved/('remote-'+db);backup.reconstruct(store,manifest,db,remote)
+                    with closing(sqlite3.connect(remote.as_uri()+'?mode=ro',uri=True)) as left,closing(sqlite3.connect((data/db).as_uri()+'?mode=ro',uri=True)) as right:
+                        from itertools import zip_longest
+                        if any(a!=b for a,b in zip_longest(left.iterdump(),right.iterdump())):
+                            raise ValueError('RESUME_LOCAL_GENERATION_UNCERTAIN')
+        if backup.latest(store,DATA)[0]!=name:raise ValueError('RESUME_GENERATION_CHANGED')
+        return advance(state,store,data,files,credential_getter,registered,capture,database=DATA,extra_databases=EXTRA)
+
+
 def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False,report_committed=None):
     """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
 
@@ -102,8 +136,6 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         h=backup.hydrate(state,store,DATA,extra_databases=EXTRA)
         result['hydrate']=h['status']
         if h['status']=='NO_BACKUP_NEW_DATABASE' and not allow_new:raise ValueError('INITIAL_STATE_REQUIRES_EXPLICIT_SEED')
-        if h['status']=='CLOUD_HYDRATE_OK' and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
-            result['status']='ALREADY_COMPLETE_CLOUD_BACKUP';return result
         # Do not mark complete before existing persisted data has been recovered.
         registered=None;capture_opts={}
         if enable_registered_expansion:
@@ -114,6 +146,12 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             except (ValueError,OSError,KeyError,TypeError):
                 result['expansion_registration']='BLOCKED_INVALID_OR_UNAVAILABLE'
             if registered is not None:capture_opts['registered_expansion']=registered
+        if h['status'] in ('CLOUD_HYDRATE_OK','EXISTING_DB_VALID') and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
+            result['status']='ALREADY_COMPLETE_CLOUD_BACKUP'
+            if advance_registered_expansion:
+                try:result['after_report_expansion']=_resume_committed_expansion(state,store,data,reports,day,h,credential_getter,registered,capture)
+                except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}
+            return result
         outcome=capture(data,assets=assets,credential_getter=credential_getter,lock_path=state/'production.lock',**capture_opts)
         admitted=tuple(outcome.get('expansion_assets',())) if registered else ()
         if enable_registered_expansion:
