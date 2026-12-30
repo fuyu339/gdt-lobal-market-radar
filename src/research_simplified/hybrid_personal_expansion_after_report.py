@@ -9,6 +9,26 @@ from src.collectors import hybrid_personal_collector as collector,hybrid_persona
 from . import hybrid_simple_backup as backup
 
 
+def _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,*,database,extra_databases):
+    # Only an actually unattempted, closed, already-authorized history gap
+    # qualifies. No usage probe when there is no work.
+    from src.collectors.hybrid_personal_history_gap import gap_plans
+    with closing(sqlite3.connect((data/database).as_uri()+'?mode=ro',uri=True)) as db,closing(sqlite3.connect((data/'personal-quota.sqlite').as_uri()+'?mode=ro',uri=True)) as q:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").fetchone():return
+        latest={(a,p):v for a,p,v in db.execute("SELECT a.asset,a.period,max(r.source_label) FROM attempts a JOIN rows r USING(scope_id) WHERE a.status='CAPTURED' GROUP BY a.asset,a.period")}
+        stamp=collector.now()
+        pending=next(gap_plans(db,collector.ALLOWED,latest,stamp),None)
+        if pending is None and registered:
+            admitted=rights.admitted_assets(db,q,registered)
+            windows={a:rights.metadata_window(q,a,batch) for batch,items in collector.EXPANSION_BATCHES.items() for a,_ in items if a in admitted}
+            pending=next(gap_plans(db,admitted,latest,stamp,personal_expansion=True,windows=windows),None)
+        if pending is None:return
+    outcome=capture(data,assets=collector.ALLOWED,credential_getter=credential_getter,lock_path=state/'production.lock',history_backfill=True,**({'registered_expansion':registered} if registered else {}))
+    if outcome['status']!='HISTORY_NO_UNATTEMPTED_GAP':
+        stages.append({'batch':'history','stage':'unattempted_history_gap','status':outcome['status'],'requests':outcome['actual_requests']})
+        with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+
+
 def advance(state,store,data,report_files,credential_getter,registered,capture,*,database,extra_databases):
     """Bounded catalog/FX directory and registered FX first-read batches, each backed up.
 
@@ -34,6 +54,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             if outcome['status'] not in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY') or any(x['status'] in ('DEFERRED_NO_REQUEST','ATTEMPTED_UNKNOWN_NO_REPLAY') for x in outcome.get('expansion_metadata',{}).get('status_by_asset',())):
                 return {'status':'OPTIONAL_EXPANSION_DEFERRED_REPORT_PRESERVED','stages':stages,'price_rights':'NOT_RUN'}
     if registered is None:
+        _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,database=database,extra_databases=extra_databases)
         return {'status':'METADATA_RECORDED_PRICE_NOT_RUN' if stages else 'NO_PENDING_METADATA_PRICE_NOT_RUN','stages':stages,'price_rights':'UNREGISTERED'}
     grant,pin=registered;allowed=set(grant['scopes'])
     # Price phase exclusively requires current explicit independent registration
@@ -60,4 +81,6 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
         if outcome['status']!='CRYPTO_NO_ADMITTED_OR_PENDING_SCOPE':
             stages.append({'batch':'crypto','stage':'first_read','status':outcome['status'],'requests':outcome['actual_requests']})
             with backup.locked(state):backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+    if not stages or stages[-1]['status'] in ('METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','PERSONAL_CAPTURE_PARTIAL','EXPANSION_FIRST_READ_NO_REPLAY','EXPANSION_NO_VERIFIED_SCOPE','PRIVATE_CRYPTO_CAPTURE_PENDING_SOURCE_ADMISSION'):
+        _history_after_report(state,store,data,report_files,credential_getter,registered,capture,stages,database=database,extra_databases=extra_databases)
     return {'status':'OPTIONAL_EXPANSION_RECORDED' if stages else 'NO_PENDING_REGISTERED_EXPANSION','stages':stages}

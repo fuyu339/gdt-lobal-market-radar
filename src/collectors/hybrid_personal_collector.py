@@ -78,11 +78,12 @@ def locked(path):
         yield
     finally:os.close(fd)
 
-def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False):
+def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legacy_lock=None,max_price_requests=4,lock_path=None,_batch=False,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False,history_backfill=False):
     """Only ordinary private current product, no scientific holdout or publication.
     Call inside single cloud owner. All requests counted before send; no retry
     on any unknown outcome. Existing exact snapshots aren't downloaded again.
     """
+    if history_backfill and (not _batch or crypto_price or metadata_batch is not None or price_batch is not None):raise ValueError('HISTORY_BACKFILL_SCOPE')
     if crypto_price and (registered_expansion is None or metadata_batch is not None or price_batch is not None or not _batch):raise ValueError('CRYPTO_SCOPE')
     root=owner._private_dir(root)
     if not assets or any(a not in ALLOWED for a in assets) or len(assets)!=len(set(assets)):
@@ -256,7 +257,11 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             for group in groups:
                 selected=[]
                 expansion_group=price_batch is not None or any(a in daily_targets for a in group)
-                for p in plans(group,stamp,latest,personal_expansion=expansion_group):
+                if history_backfill:
+                    from .hybrid_personal_history_gap import gap_plans
+                    group_plans=gap_plans(db,group,latest,stamp,personal_expansion=expansion_group,windows=windows)
+                else:group_plans=plans(group,stamp,latest,personal_expansion=expansion_group)
+                for p in group_plans:
                     if expansion_group:
                         lower=max(p['request']['start_date'],windows[p['asset']][p['period']]);upper=p['request']['end_date']
                         if lower>upper:continue
@@ -282,6 +287,8 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             if price_batch is not None:max_price_requests=min(max_price_requests,2*len(EXPANSION_BATCHES[price_batch]))
             result['deferred_pages']=max(0,len(pending)-max_price_requests)
             pending=pending[:max_price_requests]
+            if history_backfill and not pending:
+                result['status']='HISTORY_NO_UNATTEMPTED_GAP';return result
             metadata_targets=metadata_pending()
             if not pending and not metadata_targets and not awaiting_gap:
                 result['status']='EXPANSION_FIRST_READ_NO_REPLAY' if price_batch is not None else ('METADATA_NO_REPLAY' if metadata_batch is not None else ('PERSONAL_CAPTURE_PARTIAL' if any(x.get('status')=='SOURCE_WINDOW_ALREADY_ATTEMPTED_LABEL_MISSING' for x in result['pages']) else 'PERSONAL_CAPTURE_COMPLETE'))
@@ -351,7 +358,7 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     return result
 
 
-def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False):
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False,history_backfill=False):
     """Candidate daily collector for the twelve approved non-M5 assets.
     One writer, one usage probe if work exists, disjoint groups of up to two
     assets/four pages, at most 24 price requests. Wait at most four minutes
@@ -359,4 +366,4 @@ def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),lega
     """
     return collect(root,assets=assets,credential_getter=credential_getter,
         old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
-        max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion,metadata_assets=metadata_assets,crypto_price=crypto_price)
+        max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion,metadata_assets=metadata_assets,crypto_price=crypto_price,history_backfill=history_backfill)
