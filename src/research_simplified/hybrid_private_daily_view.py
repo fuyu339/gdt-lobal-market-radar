@@ -1,0 +1,151 @@
+"""Compact directly readable private Chinese daily view of already-ranked report.
+
+No new strategy calculation or ranking, no public publishing. The exact
+complete original V2 archive is still the authoritative backup.
+"""
+from datetime import datetime,timezone
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from math import isfinite
+from . import hybrid_simple_backup as backup
+
+MAX_BYTES=128*1024
+SUFFIX='-daily-view.zh.txt'
+PRIVATE_MARK='GDT私人中文日报'
+FIXTURE_MARK='GDT合成测试日报（不是实际行情）'
+A_READY={'CURRENT_FORMAL_A_COMPLETE','PARTIAL_VERIFIED_SCOPE'}
+def _text(x):
+    if x is None:return 'UNKNOWN'
+    if type(x)is bool:return '是' if x else '否'
+    if type(x)in (int,float):return str(x) if isfinite(x) else 'UNKNOWN'
+    if isinstance(x,str):return x.replace('\n',' ').replace('\r',' ')[:300]
+    if isinstance(x,(tuple,list)) and len(x)<=10:return ' / '.join(_text(y)for y in x)
+    return 'UNKNOWN'
+def _line(fields):return '；'.join(k+' '+_text(v)for k,v in fields)
+def _count_rows(rows):
+    backup.need(type(rows)is list and len(rows)<=10,'DAILY_VIEW_TOP10_SCOPE')
+    return rows
+
+def render(report,*,analysis_at,report_receipt_sha256,synthetic=False):
+    lane='SYNTHETIC_ONLY' if synthetic else 'PRIVATE_CURRENT_PRODUCT'
+    backup.need(report.get('lane')==lane and report.get('M5')=='LOCKED'
+        and report.get('publication')=='BLOCKED_PRIVATE_ONLY'
+        and backup.HEX.fullmatch(report_receipt_sha256),'DAILY_VIEW_PRIVATE_SCOPE')
+    backup.need(analysis_at.tzinfo is not None,'DAILY_VIEW_CLOCK')
+    local=analysis_at.astimezone(ZoneInfo('Australia/Adelaide'))
+    day=local.date().isoformat()
+    lines=[(FIXTURE_MARK if synthetic else PRIVATE_MARK)+' '+day,
+           'Adelaide分析时点：'+local.isoformat(),'完整私人日报回执SHA256：'+report_receipt_sha256,
+           '仅本人登录私人Drive查看；非自动交易、非实际成交。正式净RR门槛≥1.5；缺证保持UNKNOWN。',
+           '本文件只摘录同一批已计算及已排序结果，完整解释及V2分段原报告另有备份。']
+    freshness=report.get('formal_source_current_freshness')or{}
+    counts=report.get('safe_summary')or{}
+    lines+=['','行情覆盖：'+_line([('正式源当前状态',freshness.get('status')),('已验最新资产',freshness.get('verified_latest_asset_count')),
+            ('本次请求',freshness.get('requested_asset_count')),('候选数',counts.get('total_candidate_count'))]),
+            '正式源与B榜行情分别验收；未覆盖或未验证市场不视为没有机会。']
+    a=report.get('formal_A_board')or{};att=report.get('independent_attention')or{}
+    # Exact selected candidate identity, never rank or choose another row.
+    details={}
+    for row in report.get('pair_rows',[]):
+        key=(row.get('asset'),row.get('candidate_id'))
+        backup.need(key not in details,'DAILY_VIEW_DUPLICATE_CANDIDATE')
+        details[key]=row
+    for pool,title in (('global','全球市场'),('etf','ETF')):
+        lines+=['','===== '+title+' =====']
+        ap=(a.get('pools')or{}).get(pool)or{}
+        astate=ap.get('status','NOT_RUN_EVIDENCE_INCOMPLETE')
+        lines+=['A榜 TOP10（正式机会）：'+_line([('状态',astate),('已验授权资产',ap.get('verified_assets')),
+                ('授权范围',ap.get('required_assets')),('目标范围',ap.get('target_assets'))])]
+        entries=ap.get('entries')
+        if astate in A_READY and type(entries)is list:
+            for n,row in enumerate(_count_rows(entries),1):
+                p=row.get('display_plan')or{}
+                backup.need(row.get('eligible') is True and row.get('formal_status')=='ELIGIBLE'
+                            and p.get('rr_net') is not None and p['rr_net']>=1.5,'DAILY_VIEW_UNQUALIFIED_A_ROW')
+                lines.append(str(n)+'. '+_line([('资产',row.get('symbol') or row.get('instrument_id')),('策略',row.get('method_label')),
+                      ('方向',row.get('formal_direction')),('周期',p.get('timeframe')),('路径',p.get('path_id')),('评分',row.get('rank_score')),
+                      ('参考入场',p.get('entry')),('止损',p.get('stop')),('有效目标',p.get('target')),('正式净RR',p.get('rr_net'))]))
+            if not entries:lines.append('已验授权范围无正式合格机会；未覆盖市场仍未知。')
+        else:lines.append('未完成完整当前正式资格验收，A榜保持UNKNOWN；不等于市场无机会。')
+        b=(report.get('boards')or{}).get('new',{}).get(pool,[])
+        cov=(report.get('pool_coverage')or{}).get(pool)or{}
+        lines+=['B榜 TOP10（参考机会，不是正式交易资格）：'+_line([('状态',cov.get('ranking_status')),('覆盖',cov.get('coverage'))])]
+        for n,row in enumerate(_count_rows(b),1):
+            matched=details.get((row.get('asset'),row.get('candidate_id')))
+            backup.need(matched is not None and matched.get('new',{}).get('display_eligible') is True
+                        and matched['new']['score_lower']==row.get('score_lower'),'DAILY_VIEW_B_SELECTION_MISMATCH')
+            d=matched.get('detail')or{}
+            lines.append(str(n)+'. '+_line([('资产',row.get('symbol')),('策略',row.get('strategy')),('方向',row.get('direction')),
+                  ('周期',matched.get('period')),('阶段',matched.get('phase')),('可靠评分',row.get('score_lower')),
+                  ('位置',d.get('position_type')),('同资产方向冲突',row.get('direction_conflict')),
+                  ('行情截止',matched.get('last_market_label')),('风险提示',d.get('risk_notes'))]))
+            seven=d.get('known_seven_path_reference')
+            if isinstance(seven,dict):
+                from .hybrid_math import digest
+                checked=(seven.get('schema')=='GDT_PRIVATE_KNOWN_SEVEN_PATH_REFERENCES_V1'
+                    and seven.get('reference_sha256')==digest({k:v for k,v in seven.items()if k!='reference_sha256'})
+                    and seven.get('candidate_id')==d.get('candidate_id') and seven.get('snapshot_id')==d.get('snapshot_id')
+                    and seven.get('plan_sha256')==(d.get('conditional_plan')or{}).get('plan_sha256')
+                    and seven.get('score_authority')is False and seven.get('global_first_obstacle')is None)
+                if checked:
+                    paths=seven.get('paths')or[]
+                    backup.need(type(paths)is list and len(paths)<=20,'DAILY_VIEW_B_PATH_SCOPE')
+                    for p in paths:
+                        lines.append('   条件路径 '+_line([('编号',p.get('path')),('状态',p.get('status')),
+                            ('参考入场',p.get('reference_entry')),('参考保护',p.get('reference_stop')),
+                            ('已证局部近障碍',p.get('nearest_known_raw_edge')),('障碍类型',p.get('nearest_known_raw_method')),
+                            ('风险距离',p.get('risk_distance')),('局部参考目标',p.get('known_subset_buffered_target')),('参考毛RR',p.get('gross_scenario_RR')),
+                            ('正式净RR',None)]))
+                    if paths:lines.append('   各路径独立或互斥，不合并收益；全局首障碍/正式目标及正式净RR未证。')
+                    else:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
+                else:lines.append('   原逐路径参考证据未核验，参考目标/RR保持UNKNOWN。')
+            else:lines.append('   参考目标/RR未证；不以缺证阻断B候选。')
+        if not b:lines.append('本次未展示B候选；覆盖缺口仍保留，不能解释为全市场无机会。')
+        lines+=['Attention TOP10（独立关注，不代替A或B）：'+_line([('状态',att.get('coverage')),
+                ('已验资产',att.get('verified_asset_count'))])]
+        ar=att.get(pool+'_attention',[])
+        for n,row in enumerate(_count_rows(ar),1):
+            lines.append(str(n)+'. '+_line([('资产',row.get('symbol')or row.get('instrument_id')),('Attention',row.get('attention')),
+                                            ('结构状态',row.get('structure_state'))]))
+        if not ar:lines.append('未展示独立Attention；缺证范围不是零机会。')
+    raw=('\n'.join(lines)+'\n').encode('utf-8')
+    backup.need(0<len(raw)<=MAX_BYTES,'DAILY_VIEW_SIZE')
+    return raw
+
+def write_view(report,output,*,analysis_at,report_receipt_sha256,synthetic=False):
+    p=Path(output).with_name(Path(output).name+SUFFIX)
+    raw=render(report,analysis_at=analysis_at,report_receipt_sha256=report_receipt_sha256,synthetic=synthetic)
+    backup.private(p.parent);backup.write(p,raw)
+    backup.need(backup.source(p).read_bytes()==raw,'DAILY_VIEW_LOCAL_READBACK')
+    return {'status':'PRIVATE_VIEW_PREPARED','file':p.name,'sha256':backup.sha(raw),'bytes':len(raw)}
+
+def publish_committed_view(store,manifest,day,*,local_file=None,synthetic=False):
+    """Publish only a view whose bytes were committed to a regular backup.
+
+    Direct immutable dated object in the same private folder, not Pages.
+    A same-day retry restores only the small existing view chunk, never
+    recomputes the report or recaptures data.
+    """
+    if synthetic:backup.need(type(store)is backup.LocalStore,'DAILY_VIEW_SYNTHETIC_STORE_ONLY')
+    backup.need(isinstance(day,str) and datetime.fromisoformat(day).date().isoformat()==day,'DAILY_VIEW_DAY')
+    keys=[k for k in manifest['files'] if k.endswith(SUFFIX)]
+    if not keys:return {'status':'PRIVATE_DAILY_VIEW_NOT_AVAILABLE_IN_COMMITTED_BACKUP'}
+    backup.need(len(keys)==1,'DAILY_VIEW_COMMITTED_FILE_COUNT')
+    key=keys[0];spec=manifest['files'][key]
+    backup.need(key.startswith(day+'-') and Path(key).name==key and 0<spec['bytes']<=MAX_BYTES
+        and len(spec['segments'])==1 and spec['segments'][0]==[spec['sha256'],spec['bytes']]
+        and backup.HEX.fullmatch(spec['sha256']),'DAILY_VIEW_COMMITTED_FILE_SCOPE')
+    if local_file is not None:
+        p=Path(local_file);backup.need(p.name==key,'DAILY_VIEW_LOCAL_COMMITTED_NAME')
+        raw=backup.source(p).read_bytes()
+    else:
+        chunk_prefix=spec.get('chunk_prefix',backup.PREFIX+'chunk-')
+        backup.need(chunk_prefix in (backup.PREFIX+'chunk-',backup.PREFIX+'recovery-chunk-'),'DAILY_VIEW_CHUNK_SCOPE')
+        raw=store.get(chunk_prefix+spec['sha256'])
+    backup.need(len(raw)==spec['bytes'] and backup.sha(raw)==spec['sha256'],'DAILY_VIEW_COMMITTED_BYTE_MISMATCH')
+    mark=FIXTURE_MARK if synthetic else PRIVATE_MARK
+    backup.need(raw.decode('utf-8').splitlines()[0]==mark+' '+day,'DAILY_VIEW_ACTUAL_OR_DAY_MISMATCH')
+    name=backup.PREFIX+('fixture-' if synthetic else '')+'daily-view-'+day+'.zh.txt'
+    store.put_text(name,raw)
+    backup.need(store.get(name)==raw,'DAILY_VIEW_DIRECT_READBACK')
+    return {'status':'PRIVATE_DAILY_VIEW_READY' if not synthetic else 'SYNTHETIC_DAILY_VIEW_ONLY','name':name,'sha256':backup.sha(raw),'bytes':len(raw)}

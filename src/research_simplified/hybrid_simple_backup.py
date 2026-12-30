@@ -51,6 +51,8 @@ class LocalStore:
         p=self.root/name
         if p.exists(): need(self.get(name)==raw,'IMMUTABLE_CONFLICT')
         else: write(p,raw)
+    def put_text(self,name,raw):
+        raw.decode('utf-8');self.put(name,raw)
 
 class DriveStore:
     """Existing scoped OAuth, fixed private folder only, create/read/list no delete."""
@@ -94,7 +96,7 @@ class DriveStore:
         while True:
             clause="name = '"+prefix+"'" if exact else "name contains '"+prefix+"'"
             q={'q':"'" + self.folder_id + "' in parents and trashed = false and "+clause,
-               'fields':'nextPageToken,incompleteSearch,files(id,name,parents,trashed,shared,ownedByMe,size,sha256Checksum)',
+               'fields':'nextPageToken,incompleteSearch,files(id,name,parents,trashed,shared,ownedByMe,size,sha256Checksum,mimeType)',
                'pageSize':1000,'spaces':'drive'}
             if page:q['pageToken']=page
             obj=json.loads(self._request('GET',oauth.BASE+'?'+parse.urlencode(q)))
@@ -113,9 +115,16 @@ class DriveStore:
         need(len(raw)==int(m['size']) and (m.get('sha256Checksum') in (None,sha(raw))),'DRIVE_CHECKSUM')
         return raw
     def put(self,name,raw):
+        return self._put(name,raw,'application/octet-stream')
+    def put_text(self,name,raw):
+        need(re.fullmatch(re.escape(PREFIX)+r'daily-view-[0-9]{4}-[0-9]{2}-[0-9]{2}\.zh\.txt',name),'DRIVE_PRIVATE_TEXT_SCOPE')
+        raw.decode('utf-8')
+        return self._put(name,raw,'text/plain')
+    def _put(self,name,raw,mime):
         need(len(raw)<=CHUNK and name.startswith(PREFIX),'DRIVE_WRITE_SCOPE')
         rows=self._list(name,True)
         if rows:
+            if mime=='text/plain':need(rows[0].get('mimeType')==mime,'PRIVATE_TEXT_MIME_CONFLICT')
             # Reuse only exact content-addressed private chunks when the
             # provider itself supplies matching size and SHA256. Avoid
             # downloading the same unchanged data for each later batch.
@@ -128,10 +137,12 @@ class DriveStore:
                     return
             need(self.get(name)==raw,'IMMUTABLE_CONFLICT');return
         boundary=uuid.uuid4().hex
-        meta=canonical({'name':name,'parents':[self.folder_id],'mimeType':'application/octet-stream'})
+        meta=canonical({'name':name,'parents':[self.folder_id],'mimeType':mime})
         b=boundary.encode()
-        payload=b'--'+b+b'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+b'\r\n--'+b+b'\r\nContent-Type: application/octet-stream\r\n\r\n'+raw+b'\r\n--'+b+b'--\r\n'
+        payload=b'--'+b+b'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+b'\r\n--'+b+b'\r\nContent-Type: '+mime.encode('ascii')+b'\r\n\r\n'+raw+b'\r\n--'+b+b'--\r\n'
         self._request('POST','https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',payload,'multipart/related; boundary='+boundary)
+        if mime=='text/plain':
+            text_rows=self._list(name,True);need(len(text_rows)==1 and text_rows[0].get('mimeType')==mime,'PRIVATE_TEXT_MIME_NOT_CONFIRMED')
         need(self.get(name)==raw,'DRIVE_WRITE_READBACK')
 
     def runtime_fetch(self,file_id,target,expected_sha256,expected_bytes):

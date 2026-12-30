@@ -82,6 +82,16 @@ def restore_v2_from_snapshot(snapshot,destination):
         backup.write(destination/name,raw)
     return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
 
+def _readable_committed_view(store,day,*,expected_manifest=None,local_file=None):
+    from .hybrid_private_daily_view import publish_committed_view
+    try:
+        entry=backup.latest(store,DATA)
+        if entry is None or (expected_manifest is not None and entry[0]!=expected_manifest):
+            return {'status':'PRIVATE_DAILY_VIEW_COMMITTED_MANIFEST_UNKNOWN'}
+        return publish_committed_view(store,entry[1],day,local_file=local_file)
+    except (ValueError,OSError,sqlite3.Error,KeyError,TypeError,AttributeError):
+        return {'status':'PRIVATE_DAILY_VIEW_UNAVAILABLE_BACKUP_PRESERVED'}
+
 def _resume_committed_expansion(state,store,data,reports,day,hydrate,credential_getter,registered,capture):
     """Only pending metadata/authorized first reads; reuse exact committed report."""
     from .hybrid_personal_expansion_after_report import advance
@@ -152,6 +162,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             if registered is not None:capture_opts['registered_expansion']=registered
         if h['status'] in ('CLOUD_HYDRATE_OK','EXISTING_DB_VALID') and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
             result['status']='ALREADY_COMPLETE_CLOUD_BACKUP'
+            result['daily_view']=_readable_committed_view(store,day,expected_manifest=h.get('manifest'))
             if advance_registered_expansion:
                 try:result['after_report_expansion']=_resume_committed_expansion(state,store,data,reports,day,h,credential_getter,registered,capture)
                 except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}
@@ -201,7 +212,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             raise ValueError('CAPTURE_STATE_MISSING')
         # Status DB is also backed up. A report failure must not discard completed capture/debits.
         output=reports/(day+'-'+uuid.uuid4().hex)
-        report_files=[]
+        report_files=[];compact_view=None
         scan_started=time.perf_counter();scan_elapsed=None;archive_elapsed=None
         try:
             scan_opts={'registered_expansion':registered} if admitted else {}
@@ -229,6 +240,18 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             ready=d.get('status')=='PRIVATE_PERSONAL_REPORT_WRITTEN'
             if ready:
                 archive_started=time.perf_counter();report_files=archive_report(output,d);archive_elapsed=time.perf_counter()-archive_started
+                prepared=d.get('daily_view')or{}
+                result['daily_view']={'status':prepared.get('status','PRIVATE_VIEW_NOT_PREPARED')}
+                if prepared.get('status')=='PRIVATE_VIEW_PREPARED':
+                    from .hybrid_private_daily_view import SUFFIX,MAX_BYTES
+                    view=output.with_name(output.name+SUFFIX)
+                    try:
+                        raw=backup.source(view).read_bytes()
+                        if (view.name!=prepared['file'] or not 0<len(raw)<=MAX_BYTES or len(raw)!=prepared['bytes']
+                                or backup.sha(raw)!=prepared['sha256']):raise ValueError('PRIVATE_VIEW_LOCAL_PIN')
+                        report_files.append(view);compact_view=view
+                    except (ValueError,OSError,KeyError,TypeError):
+                        result['daily_view']={'status':'PRIVATE_VIEW_LOCAL_PIN_UNVERIFIED'}
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
             ready=False
         # Private-only ordinary metrics: no new guard, no extra remote operation.
@@ -253,6 +276,10 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
                 _set(data,day,'BACKUP_FAILED')
                 raise
         result['status']='PRIVATE_DAILY_COMPLETE' if ready else 'PRIVATE_DATA_SAVED_REPORT_NOT_RUN'
+        if ready:
+            # Original complete V2 backup is committed first. A failure of
+            # the readable private object never invalidates the report.
+            result['daily_view']=_readable_committed_view(store,day,expected_manifest=result['backup']['manifest'],local_file=compact_view)
         if ready and report_committed is not None:report_committed()
         # Advance the optional roster only AFTER the healthy report is backed
         # up. Existing report/score/day DB are kept byte-identical. A failed

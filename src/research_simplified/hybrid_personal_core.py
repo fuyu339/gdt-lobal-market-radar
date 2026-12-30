@@ -357,6 +357,13 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     formal_gaps['A_B_board_status']=paired.private_board_status(built,formal_board=current_a)
     scored=time.perf_counter()
     saved=paired._write(built,Path(output),formal_board=current_a);safe=saved['safe_summary']
+    # Same selected rows; no second scan or ranking. The compact sidecar is
+    # outside the complete original report and separately backed up.
+    try:
+        from .hybrid_private_daily_view import write_view
+        daily_view=write_view(built,Path(output),analysis_at=analysis_at,report_receipt_sha256=saved['recovery_receipt_sha256'])
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError):
+        daily_view={'status':'PRIVATE_VIEW_NOT_PREPARED'}
     written=time.perf_counter()
     metrics={'analysis_cutoff_utc':analysis_at.isoformat(),'workers':workers,'peak_child_process_RSS_bytes':resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'scan_seconds':scanned-started,'score_rank_and_diagnostics_seconds':scored-scanned,'report_write_seconds':written-scored,'core_total_seconds':written-started,'peak_process_RSS_bytes':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024),'source_sqlite_bytes':db.stat().st_size,'logical_report_bytes':sum(p.stat().st_size for p in Path(output).iterdir() if p.is_file())}
-    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':overall_rr,'formal_gap_summary':formal_gaps,'actual_latest_market_verified':formal_fresh['actual_latest_market_verified'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
+    return {'status':'PRIVATE_PERSONAL_REPORT_WRITTEN','scopes':summaries,'errors':errors,'total_candidates':safe['total_candidate_count'],'total_paired':safe['total_paired_count'],'displayed_assets_by_model':safe['displayed_assets_by_model'],'private_report_file_count':len(saved['file_receipt']['file_sha256']),'daily_view':daily_view,'private_report_receipt_sha256':saved['recovery_receipt_sha256'],'runtime_metrics':metrics,'formal_net_RR':overall_rr,'formal_gap_summary':formal_gaps,'actual_latest_market_verified':formal_fresh['actual_latest_market_verified'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
