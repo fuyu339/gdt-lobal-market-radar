@@ -1,0 +1,12 @@
+2026-12-30T13:16:29.313277447Z
+Python 3.12.16
+test_actual_absence_and_invalid (test_gb_observation_stage_v2.TestGBStage.test_actual_absence_and_invalid) ... ok
+test_late_c_expiry_terminal_and_no_rebirth (test_gb_observation_stage_v2.TestGBStage.test_late_c_expiry_terminal_and_no_rebirth) ... ok
+test_same_id_only_one_stage_and_no_a (test_gb_observation_stage_v2.TestGBStage.test_same_id_only_one_stage_and_no_a) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.758s
+
+OK
+2026-12-30T13:16:30.643675885Z
+exit=0
