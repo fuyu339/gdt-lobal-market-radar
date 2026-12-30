@@ -122,16 +122,22 @@ def _consume(batch,analysis_at,*,synthetic=False,authorized_assets=None):
     scope=set(bases) if synthetic and authorized_assets is None else set(authorized_assets or ())
     if not scope or not scope<=bases.keys() or (not synthetic and not _scope_allowed(scope,bases)):
         return _unknown('FORMAL_A_AUTHORIZED_SCOPE_INVALID_OR_FROZEN')
+    from src.production.integration.current_v2_genesis_contexts import (
+        V2VerifiedGenesisAssetEvaluation,assess_verified_v2_genesis_evaluation)
     rows={};bad={};seen=set()
     for item in batch.evaluations:
-        if type(item)is not CurrentAssetEvaluation or not isinstance(item.asset,dict):
+        if (type(item) not in (CurrentAssetEvaluation,V2VerifiedGenesisAssetEvaluation)
+                or (synthetic and type(item)is V2VerifiedGenesisAssetEvaluation)
+                or not isinstance(item.asset,dict)):
             return _unknown('FORMAL_A_RUNTIME_INVENTORY_NOT_CURRENT_OR_TYPED')
         aid=item.asset.get('instrument_id')
         if aid not in scope:return _unknown('FORMAL_A_ROSTER_SCOPE_MISMATCH')
         if aid in seen:
             bad[aid]='FORMAL_A_DUPLICATE_ASSET';rows.pop(aid,None);continue
         seen.add(aid)
-        try:rows[aid]=_assess(item,bases[aid],cut,synthetic)
+        try:
+            rows[aid]=(assess_verified_v2_genesis_evaluation(item,bases[aid],cut)
+                       if type(item)is V2VerifiedGenesisAssetEvaluation else _assess(item,bases[aid],cut,synthetic))
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as e:
             bad[aid]=str(e) if str(e).startswith('FORMAL_A_') else 'FORMAL_A_RUNTIME_EVIDENCE_INVALID'
     pools={}

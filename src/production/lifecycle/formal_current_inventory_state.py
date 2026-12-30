@@ -152,24 +152,41 @@ def produce_and_checkpoint(path,directory,*,assets,analysis_at):
     additional live collection or independent replay dispatch occurs here.
     """
     from src.production.integration.current_inventory_producer import produce_actual_current_inventory
-    from src.research_simplified.hybrid_personal_formal_a_board import CurrentInventory
+    from src.research_simplified.hybrid_personal_formal_a_board import CurrentInventory,CurrentAssetEvaluation
+    from src.production.integration.current_v2_genesis_contexts import V2VerifiedGenesisAssetEvaluation
+    from . import formal_v2_inventory_state as v2
     wanted=tuple(sorted(set(assets)));now=iso(analysis_at);state_path=_db(path)
     inventory=produce_actual_current_inventory(directory,assets=wanted,analysis_at=analysis_at,prior_state_db=state_path)
     need(type(inventory)is CurrentInventory and inventory.lane==ACTUAL and iso(inventory.decision_at)==now,'FORMAL_STATE_ACTUAL_PRODUCER_LANE_OR_CLOCK')
     observed=[];matches={}
     for e in inventory.evaluations:
+        need(type(e) in (CurrentAssetEvaluation,V2VerifiedGenesisAssetEvaluation),'FORMAL_STATE_TYPED_PRODUCER_EVALUATION_REQUIRED')
         a=e.asset['instrument_id'];need(a in wanted and a not in matches,'FORMAL_STATE_PRODUCER_ASSET_SCOPE');matches[a]=e
     with _connection(path)as db:
+        for stmt in v2.DDL.split(';'):
+            if stmt.strip():db.execute(stmt)
         blockers=dict(inventory.producer_blockers)
         for a in wanted:
             try:
                 need(a in matches and a not in blockers,blockers.get(a,'FORMAL_STATE_ACTUAL_INVENTORY_UNKNOWN'))
-                observed.append(_save(db,_actual_payload(matches[a],analysis_at)))
+                item=matches[a]
+                if type(item)is V2VerifiedGenesisAssetEvaluation:
+                    # A verified V1 head may include different older event
+                    # semantics. Migration is not a free reset of that head.
+                    need(_read_head(db,ACTUAL,a)[0] is None,'FORMAL_STATE_V1_TO_V2_CONTINUITY_REVIEW_REQUIRED')
+                    observed.append(v2._save(db,v2._actual_payload(item,item.asset,now)))
+                else:
+                    need(v2._head(db,v2.ACTUAL,a)[0] is None,'FORMAL_STATE_V2_TO_V1_CONTINUITY_REVIEW_REQUIRED')
+                    observed.append(_save(db,_actual_payload(item,analysis_at)))
             except (ValueError,TypeError,KeyError,AttributeError,OverflowError)as e:
-                _,pin=_read_head(db,ACTUAL,a);observed.append(_observation(db,ACTUAL,a,now,'FORMAL_EVENT_INVENTORY_UNKNOWN_PRIOR_PRESERVED',reason(e),pin))
+                if type(matches.get(a))is V2VerifiedGenesisAssetEvaluation:
+                    _,pin=v2._head(db,v2.ACTUAL,a)
+                    observed.append(v2._observation(db,v2.ACTUAL,a,now,'V2_STATE_UNKNOWN_PRIOR_PRESERVED',reason(e),pin))
+                else:
+                    _,pin=_read_head(db,ACTUAL,a);observed.append(_observation(db,ACTUAL,a,now,'FORMAL_EVENT_INVENTORY_UNKNOWN_PRIOR_PRESERVED',reason(e),pin))
     # A candidate whose state checkpoint conflicts with older actual lifecycle
     # history must not be handed to the current A board as a verified survivor.
-    allowed={x['instrument_id'] for x in observed if x['status'] in ('FORMAL_EVENT_INVENTORY_CHECKPOINTED','ALREADY_CHECKPOINTED')}
+    allowed={x['instrument_id'] for x in observed if x['status'] in ('FORMAL_EVENT_INVENTORY_CHECKPOINTED','ALREADY_CHECKPOINTED','V2_INVENTORY_CHECKPOINTED','ALREADY_V2_CHECKPOINTED')}
     from dataclasses import replace
     checked=replace(inventory,evaluations=tuple(e for e in inventory.evaluations if e.asset['instrument_id']in allowed),producer_blockers=tuple(sorted({**dict(inventory.producer_blockers),**{x['instrument_id']:x['reason'] for x in observed if x['instrument_id'] not in allowed}}.items())))
     return checked,{'status':'FORMAL_EVENT_INVENTORY_CHECKPOINTED' if len(allowed)==len(wanted) and wanted else 'FORMAL_EVENT_INVENTORY_PARTIAL_OR_UNKNOWN','scope_count':len(wanted),'checkpoint_count':len(allowed),'observations':observed,'M5':'LOCKED'}
