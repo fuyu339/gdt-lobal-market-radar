@@ -82,13 +82,17 @@ def restore_v2_from_snapshot(snapshot,destination):
         backup.write(destination/name,raw)
     return segments.verify(destination,manifest_sha256=pin['manifest_sha256'],source_receipt_sha256=pin['source_receipt_sha256'],synthetic=False)
 
-def _readable_committed_view(store,day,*,expected_manifest=None,local_file=None):
+def _readable_committed_view(store,day,*,expected_manifest=None,local_file=None,allow_legacy=False):
     from .hybrid_private_daily_view import publish_committed_view
     try:
         entry=backup.latest(store,DATA)
         if entry is None or (expected_manifest is not None and entry[0]!=expected_manifest):
             return {'status':'PRIVATE_DAILY_VIEW_COMMITTED_MANIFEST_UNKNOWN'}
-        return publish_committed_view(store,entry[1],day,local_file=local_file)
+        result=publish_committed_view(store,entry[1],day,local_file=local_file)
+        if allow_legacy and result.get('status')=='PRIVATE_DAILY_VIEW_NOT_AVAILABLE_IN_COMMITTED_BACKUP':
+            from .hybrid_legacy_daily_view import publish_legacy_same_day_view
+            return publish_legacy_same_day_view(store,entry[0],entry[1],day)
+        return result
     except (ValueError,OSError,sqlite3.Error,KeyError,TypeError,AttributeError):
         return {'status':'PRIVATE_DAILY_VIEW_UNAVAILABLE_BACKUP_PRESERVED'}
 
@@ -162,7 +166,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             if registered is not None:capture_opts['registered_expansion']=registered
         if h['status'] in ('CLOUD_HYDRATE_OK','EXISTING_DB_VALID') and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
             result['status']='ALREADY_COMPLETE_CLOUD_BACKUP'
-            result['daily_view']=_readable_committed_view(store,day,expected_manifest=h.get('manifest'))
+            result['daily_view']=_readable_committed_view(store,day,expected_manifest=h.get('manifest'),allow_legacy=True)
             if advance_registered_expansion:
                 try:result['after_report_expansion']=_resume_committed_expansion(state,store,data,reports,day,h,credential_getter,registered,capture)
                 except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}
