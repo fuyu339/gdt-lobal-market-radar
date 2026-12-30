@@ -27,3 +27,22 @@ with load_actual_evidence(Path('/absolute/private-evidence-dir'), 'request.json'
 ```
 
 绝不在公共日志输出请求字段、文件名称、路径、任何价格、私人审核hash。未知/缺字段/坏hash/未获权利保持UNKNOWN，且不阻隔个人日报；不能将合成测试当作真实策略资格。当前真实 ACTUAL 源grant、正式quote/cost和独立审核文件仍需外部实际证据，上述接口不制造任何。测试：`PYTHONPATH=.:tests python -B -m unittest tests.test_formal_v2_transport -v`（合成PA/G实际内核执行，且真实RR字段仍None；实际lane/不受信任请求、任意caller OHLC及格式拒绝）。
+
+## 正式日常程序与Mac独立计算实际接线
+
+正常生产入口在原私人报告生成前调用 `hybrid_personal_formal_v2.evaluate`；同一入口以 `PreparedRequest.dispatch()` 执行冻结的PA/G适配器。真实RR路径需要全套实际源、时钟、28项方法/7类作用角色与完整障碍、真实报价/成本证据；实际传输不接受合成报文。对缺失、损坏、未登记、过期、不支持的源或单个请求拒绝保留UNKNOWN；不会阻止原B基础候选或正常日报。实际路径结果（若有）在私人日报单独列明原事件身份、可知决策时间、参考入场/保护/首障碍/目标及正式净RR；原冻结RR≥1.5是RR门禁，不等于全部正式交易资格、完整A榜、真实成交或全市场最新。实际未完成全市场资格时A榜明确不完整，不用B候选补齐，不更改原候选评分。
+
+云端通过现有同一个GDT专用私人Drive，只读取固定 `GDT-production-v1-formal-v2-input-manifest.json` 和单独独立登记 `GDT-production-v1-formal-v2-review-pins.json`。前者schema `GDT_PRIVATE_FORMAL_V2_INPUT_MANIFEST_V1`，字段 `files` 为允许文件名→{bytes,sha256,segments:[[SHA256,length],...]}。必含 source.sqlite、registry.sqlite、request.json 或 request-*.json（可多个），以及实际需要的 review-*.json。每物理块沿用既有最多8MiB私有内容寻址块；完整独立回读到临时私有目录、校验长度及SHA。独立登记的trust JSON必须通过另一个对象单独提供，不能由请求清单或报文自动生成。已有私有证据分块/manifest和review pin文件要在合法数据留存、独立审核及实际批准后由同一已有专用私人存储提供；只有真实证据齐备才登记，不在公开Git/Library传输这些材料，不需要新增Secret、外部AI或第二行情采集者。正常日常程序没有该可选输入时直接UNKNOWN，无额外行情API。输入更新由独立审阅的最新实际登记决定，不将旧证据自动续权或覆盖既有可信证据；若现存固定同名对象内容不同，应由所有者经独立审核安全更换，不以程序隐式覆盖。
+
+Mac独立备用可将同一真实经审核的完整证据放入既有私人运行目录 `~/GDT-Radar/runtime/formal-v2`；本地读回不联网，不改原备份。另提供独立实际计算命令（仅当实际合法证据已存在）：
+
+```bash
+"$HOME/GDT-Radar/runtime/venv/bin/python" -B -m src.research_simplified.hybrid_personal_formal_v2 \
+  --evidence-dir "$HOME/GDT-Radar/runtime/formal-v2" \
+  --asset G15 \
+  --output "$HOME/GDT-Radar/runtime/formal-v2/new-formal-result.json"
+```
+
+G15仅为当前有实现的源日历范围的资产ID示例，账户实际权益和实际源仍未获全部证明；不得将示例执行为新增生产授权。输出必须是尚不存在的私人0600文件；CLI没有已证真实RR时返回3并保存UNKNOWN，仅打印状态，不打印私人证据。日常入口对缺证返回UNKNOWN但正常生成B日报。
+
+**当前真实能力与边界：** 共享V2 PA/G实际适配、28项方法严格校验、独立原始/批准源读回、分离的历史/当前源快照、实际注册表和独立review pin、逐路径净RR证据以及实际输出/日报接线均已实现。真实当前Canonical formal source resolver只对准确 Binance UTC现货范围具备源日历/严格聚合实现；完整实际授权、源可知时钟、事件档案及真实报价/成本仍缺，实际正例未运行。现役12 FX使用Composite MID的普通私人B路径；正式FX源需合法正式源grant、正式数据仓及实际来源专属会话/日历/闭合及修订证据，当前正式源config没有Twelve Data正式FX准入，专属源日历仍未实现。不能借用Crypto24/7日历或把私用Basic误作正式源授权。无这些实际前置不声称任何FX正式资格。当前合法证据出现时针对实际明确来源完成源接入与独立验收，不预先虚构日历或权益。
