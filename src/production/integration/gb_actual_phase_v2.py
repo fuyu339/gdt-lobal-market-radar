@@ -39,6 +39,21 @@ def _source_tick(clock,slot,frames,market,deadline):
     if evidence.get('status')!='EXPLICIT_APPROVED_PREFIX_TICK_CAPTURED':raise ValueError('ACTUAL_GB_SOURCE_TICK_UNVERIFIED')
     return asset,evidence['tick_size']
 
+def _new_original_version(slot,member,prior_decision):
+    """Same conservative first-admission condition as original G-R.
+
+    A long-lived version may already have a breakout, conversion, expiry or
+    unresolved event. No new B may be inferred from freezing it again. No
+    independent older lifecycle seed transport is implemented here.
+    """
+    try:
+        return (member.stable_id==slot.zone_id and type(member.version)is int
+                and type(slot.zone_version)is int and member.version==slot.zone_version==1
+                and member.active is True and member.conversion is None
+                and member.role==('resistance' if slot.rule=='G3' else 'support')
+                and _utc(slot.prior_as_of)<=_utc(member.known_at)<=_utc(prior_decision))
+    except (ValueError,TypeError,AttributeError):return False
+
 def project_actual_gb(slot,frames,clocks,*,latest_decision_at):
     """All clocks are separately pinned ACTUAL V2 reviews, not booleans.
 
@@ -95,6 +110,9 @@ def project_actual_gb(slot,frames,clocks,*,latest_decision_at):
         z=next((z for z in origin.zones if z.zone_id==slot.zone_id and z.zone_version==slot.zone_version),None)
         if z is None or origin.zone_proof_id(z.zone_id)!=slot.zone_freeze_proof_id or not z.associated_mn_w1:
             return _blocked('ACTUAL_GB_ORIGINAL_ZONE_VERSION_OR_PARENT_UNVERIFIED')
+        member=next((m for m in origin.universe.members if m.stable_id==slot.zone_id),None)
+        if not _new_original_version(slot,member,clocks[required[0]].decision_at):
+            return _blocked('ACTUAL_GB_ORIGINAL_LIFECYCLE_SEED_UNPROVED')
         frozen=FrozenZone.from_structure(z,bars,frozen_idx=i-1,valid=True)
         obs=[]
         for k,b,role,stars,kind,confirmed,created in _rows(signal.universe):

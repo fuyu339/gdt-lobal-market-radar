@@ -1,0 +1,17 @@
+2026-12-30T13:02:14.379393253Z
+Python 3.12.16
+test_entry_rejects_old_role_without_new_birth (test_gb_actual_first_admission.TestGBActualFirstAdmission.test_entry_rejects_old_role_without_new_birth) ... ok
+test_exact_own_first_admission_only (test_gb_actual_first_admission.TestGBActualFirstAdmission.test_exact_own_first_admission_only) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.016s
+
+OK
+test_mock_verified_owner_calls_same_original_kernel (test_gb_actual_phase_v2.ActualGBTests.test_mock_verified_owner_calls_same_original_kernel) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.119s
+
+OK
+2026-12-30T13:02:15.662438390Z
+exit=0

@@ -22,7 +22,8 @@ class ActualGBTests(unittest.TestCase):
             u=NS(root=NS(lane='ACTUAL_REVIEW_ONLY',rules_hash=rules))
             clocks[dt.isoformat()]=V2SnapshotClockEvidence(u,'TEST_ONLY',None,'test',dt,b'', 'test',None,None)
         z=V2Zone('z',1,'D1','resistance',99.5,100,4,True,t[40],t[40],'p',4.5,('horizontal',))
-        origin=NS(evidence_reference='prior',prefix_digests={'D1':'p'},zones=[z],zone_proof_id=lambda k:'zoneproof')
+        member=NS(stable_id='z',version=1,active=True,conversion=None,role='resistance',known_at=t[i-1])
+        origin=NS(evidence_reference='prior',prefix_digests={'D1':'p'},zones=[z],zone_proof_id=lambda k:'zoneproof',universe=NS(members=[member]))
         signal=NS(evidence_reference='signal',prefix_digests={'D1':'s'},universe=NS())
         obs=[('target',(110,110.4),'resistance',4,'horizontal',t[40],t[40])]
         snaps=[origin,signal]+[NS(evidence_reference='test-only')]*(len(clocks)-2)
