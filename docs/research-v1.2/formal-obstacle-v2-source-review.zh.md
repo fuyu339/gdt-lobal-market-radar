@@ -8,3 +8,12 @@ V1正式入口、策略、评分及科学门禁不变。V2新增独立类型化�
 ```
 PYTHONPATH=.:tests python -B -m unittest tests.test_formal_obstacle_v2 tests.test_formal_obstacle_v2_registry tests.test_formal_obstacle_v2_source -v
 ```
+
+## 有效角色与原策略反向接线
+独立再测试的角色转换沿用原水平几何身份，另带转换证据；有效角色可知时间是独立回测形成时间。转换事件不可重复作为原反应加分。严格§13.2双独立测试的起涨跌区域可作为独立A点参考；不将单独起涨跌或Fib作为§29.1正式障碍目标。Fib仍仅是共振；转换区仍归原七类，不增加第八种几何。
+
+V2实际反向生成PA/G障碍档案进入冻结V6报价/成本内核的合成验证（原档案置空）通过；不是先运行旧目标再拼V2标签。合成密集区、趋势线、通道、缺口、独立转换及融合原点/Fib通过对应必要回归。真实角色归档、合法四周期实际源、独立时钟、真实报价或实际成本缺失时，V2实际正式资格保持UNKNOWN；不修改V1、不硬过滤B榜。当前反向核仅合成适配，明确拒绝actual lane。
+
+```
+PYTHONPATH=.:tests python -B -m unittest tests.test_formal_obstacle_v2_origin_conversion tests.test_formal_obstacle_v2_multimethod_transport tests.test_formal_v2_reverse_kernels -v
+```

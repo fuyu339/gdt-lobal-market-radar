@@ -97,6 +97,21 @@ class DynamicProjection:
             and self.raw_model_digest==digest(model_inputs))
 
 @dataclass(frozen=True)
+class RoleConversionEvidence:
+    original_role:str
+    retest_event_id:str
+    retest_at:str
+    independent_role_audit_digest:str
+
+@dataclass(frozen=True)
+class ImpulseOriginEvidence:
+    # Strict §13.2 evidence transport, never formal signer itself.
+    definition_sha256:str
+    completion_digest:str
+    independent_position_digest:str
+    two_test_ids:tuple
+
+@dataclass(frozen=True)
 class Member:
     stable_id:str
     version:int
@@ -114,6 +129,8 @@ class Member:
     parent_id:str|None=None
     causal_linkage_digest:str|None=None
     dynamic:DynamicProjection|None=None
+    conversion:RoleConversionEvidence|None=None
+    impulse_origin:ImpulseOriginEvidence|None=None
 
 @dataclass(frozen=True)
 class Exclusion:
@@ -189,7 +206,17 @@ def verify(universe):
                 or not _bounds(x.bounds) or not _sha(x.role_proof_digest) or not x.reaction_ids or len(set(x.reaction_ids))!=len(x.reaction_ids)
                 or not _time(x.created_at)<=_time(x.confirmed_at)<=_time(r.market_as_of)
                 or not _time(x.confirmed_at)<=_time(x.known_at)<=_time(r.decision_at)):return False,"MEMBER_ROLE_OR_CLOCK_UNPROVED"
-            if x.method=="horizontal" and (type(x.stars) not in (float,int) or not isfinite(x.stars) or not 0<=x.stars<=5):return False,"HORIZONTAL_STAR_UNPROVED"
+            if x.method=="horizontal" and x.conversion is None and (type(x.stars) not in (float,int) or not isfinite(x.stars) or not 0<=x.stars<=5):return False,"HORIZONTAL_STAR_UNPROVED"
+            if x.conversion is not None:
+                c=x.conversion
+                if (type(c)is not RoleConversionEvidence or x.method!="horizontal" or c.original_role not in {"support","resistance"} or x.role not in {"support","resistance"} or x.role==c.original_role or not c.retest_event_id or c.retest_event_id in x.reaction_ids or not _sha(c.independent_role_audit_digest)
+                    or not _time(x.created_at)<=_time(x.confirmed_at)<=_time(c.retest_at)<=min(_time(r.market_as_of),_time(x.known_at))):
+                    return False,"ROLE_CONVERSION_RETEST_UNPROVED"
+                if x.stars is not None and (type(x.stars) not in (float,int) or not isfinite(x.stars) or not 0<=x.stars<=5):return False,"CONVERTED_ROLE_STAR_INVALID"
+            if x.impulse_origin is not None:
+                j=x.impulse_origin
+                if (type(j)is not ImpulseOriginEvidence or x.method!="impulse_origin" or x.role not in {"support","resistance"} or j.definition_sha256!="5c1b000f7b3da422a1ab0ea4d5e075153ff8f932e970ce34ee9ccb2cdf78d983" or not _sha(j.completion_digest) or not _sha(j.independent_position_digest) or len(j.two_test_ids)!=2 or len(set(j.two_test_ids))!=2 or not set(j.two_test_ids)<=set(x.reaction_ids)):
+                    return False,"IMPULSE_ORIGIN_TWO_TESTS_UNPROVED"
             if x.parent_id is not None and (x.parent_id==x.stable_id or x.parent_id not in members or not _sha(x.causal_linkage_digest)):return False,"PARENT_UNPROVED"
             if x.method in {"trendline","channel"}:
                 if x.dynamic is None or not x.dynamic.valid(r,x.bounds,x.method):return False,"DYNAMIC_PROJECTION_UNPROVED"
@@ -205,9 +232,9 @@ def verify(universe):
             if not _bounds(f.bounds) or f.bounds!=(min(x.bounds[0]for x in mm),max(x.bounds[1]for x in mm)) or f.fused_members_digest!=digest([asdict(x)for x in mm]) or not _sha(f.boundary_proof_digest):return False,"FUSION_BOUNDARY_UNPROVED"
             if f.stars is not None and (type(f.stars)not in (int,float) or not isfinite(f.stars) or not 0<=f.stars<=5):return False,"FUSION_STAR_UNPROVED"
             fused|=ids;fused_ids.add(f.fused_id)
-        if any(x.method in ADJUNCTS and x.stable_id not in fused for x in u.members):return False,"ADJUNCT_WITHOUT_PRIMARY"
+        if any(x.method in ADJUNCTS and x.stable_id not in fused and not (x.method=="impulse_origin" and x.impulse_origin is not None) for x in u.members):return False,"ADJUNCT_WITHOUT_PRIMARY"
         # Reactions may not form independent scores twice across surviving roles.
-        ledger=tuple(j for x in u.members for j in x.reaction_ids)
+        ledger=tuple(j for x in u.members for j in x.reaction_ids)+tuple(x.conversion.retest_event_id for x in u.members if x.conversion is not None)
         if len(ledger)!=len(set(ledger)):return False,"INDEPENDENT_REACTION_REUSE"
         return True,"TYPED_UNIVERSE_COMPLETE_REVIEW_ONLY"
     except (TypeError,ValueError,KeyError,AttributeError,OverflowError):
@@ -219,11 +246,15 @@ def _rows(u):
     fused={i for f in u.fusions for i in f.member_ids}
     for x in u.members:
         if x.stable_id not in fused and x.method not in ADJUNCTS:
-            yield (x.stable_id,x.bounds,x.role,x.stars,x.method,x.confirmed_at,x.created_at)
+            role_confirmed=x.conversion.retest_at if x.conversion is not None else x.confirmed_at
+            role_created=x.conversion.retest_at if x.conversion is not None else x.created_at
+            yield (x.stable_id,x.bounds,x.role,x.stars,"role_conversion" if x.conversion is not None else x.method,role_confirmed,role_created)
     for f in u.fusions:
         children=[mm[i]for i in f.member_ids]
-        kind=next(m for m in ("density","trendline","channel","gap","horizontal")if any(x.method==m for x in children))
-        yield (f.fused_id,f.bounds,f.role,f.stars,kind,max(x.confirmed_at for x in children),max(x.created_at for x in children))
+        kind="role_conversion" if any(x.conversion is not None for x in children) else next(m for m in ("density","trendline","channel","gap","horizontal")if any(x.method==m for x in children))
+        yield (f.fused_id,f.bounds,f.role,f.stars,kind,
+               max((x.conversion.retest_at if x.conversion is not None else x.confirmed_at for x in children),key=_time),
+               max((x.conversion.retest_at if x.conversion is not None else x.created_at for x in children),key=_time))
 
 @dataclass(frozen=True)
 class Path:
@@ -263,7 +294,13 @@ def evaluate_path(u,p):
             or type(p.buffer)not in (float,int) or not isfinite(p.buffer) or p.buffer<0):return {**out,"reason":"PATH_BINDING_INVALID"}
         rows=list(_rows(u))
         origin=next((x for x in rows if x[0]==p.origin_id),None)
-        if origin is None:return {**out,"reason":"ORIGIN_MISSING_OR_FUSED"}
+        if origin is None:
+            # §13.2 origin-only: admit the explicitly typed two-test fixture
+            # as A, never add it to the Chapter29 target obstacle archive.
+            j=next((x for x in u.members if x.stable_id==p.origin_id and x.method=="impulse_origin" and x.impulse_origin is not None),None)
+            if j is None or any(j.stable_id in f.member_ids for f in u.fusions):return {**out,"reason":"ORIGIN_MISSING_OR_FUSED"}
+            if u.root.lane!="SYNTHETIC_ONLY":return {**out,"reason":"V2_ACTUAL_IMPULSE_ORIGIN_ROLE_UNPROVED"}
+            if j.role!=("support" if p.direction=="long" else "resistance"):return {**out,"reason":"ORIGIN_ROLE_DIRECTION_MISMATCH"}
         if (p.direction=="long" and not p.stop<p.entry) or (p.direction=="short" and not p.stop>p.entry):return {**out,"reason":"PROTECTION_DIRECTION_INVALID"}
         if p.strategy=="PA":
             obs=[ObstacleEvidence(i,*b,r,confirmed,created,True,True,s,"support_resistance" if k=="horizontal" else k)for i,b,r,s,k,confirmed,created in rows]

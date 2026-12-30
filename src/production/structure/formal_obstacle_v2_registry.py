@@ -97,6 +97,15 @@ def read_actual_v2_registry(u,*,db_path,registry,registry_scope):
                 or x.role!=a['current_role'] or x.bounds!=tuple(a['geometry']) or x.role_proof_digest!=_hash(a)
                 or tuple(x.reaction_ids)!=tuple(a['reaction_event_ids']) or _time(x.confirmed_at)!=_time(a['raw_confirmed_at'])
                 or _time(x.known_at)!=_time(a['known_at'])):return done('V2_TYPED_ROLE_NOT_IN_ACTUAL_REVIEW')
+            if a['disposition']=='VERIFIED_CONVERTED':
+                rr=[q for q in review.verified_converted_obstacles if q[:3]==(x.period,x.method,x.stable_id)]
+                if len(rr)!=1 or x.conversion is None:return done('V2_CONVERTED_RETEST_MISSING')
+                ret=rr[0][-1];c=x.conversion
+                event=next((y for y in reversed(a['role_path'])if y[0]=='RETEST_CONFIRMED'),None)
+                native=frames[x.period].loc[:market]
+                if (event is None or not 0<=event[1]<len(native) or c.original_role!=a['original_role'] or event[2]!=x.role or tuple(ret[0])!=tuple(x.reaction_ids) or ret[1]!=c.retest_event_id or ret[2]!=c.independent_role_audit_digest or _time(c.retest_at)!=_time(native.index[event[1]]) or _time(x.created_at)!=_time(c.retest_at) or _time(x.confirmed_at)!=_time(c.retest_at)):
+                    return done('V2_CONVERTED_RETEST_NOT_IN_ACTUAL_REVIEW')
+            elif x.conversion is not None:return done('V2_CONVERSION_NOT_IN_ACTUAL_REVIEW')
             if x.method in {'trendline','channel'}:
                 da=a.get('dynamic_role_audit') or {};rec=da.get('recognition')
                 native=frames[x.period].loc[:market]
