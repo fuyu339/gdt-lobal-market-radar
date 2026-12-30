@@ -32,9 +32,20 @@ def scope_from_plist(path):
         obj=plistlib.load(f)
     args=obj["ProgramArguments"]
     require(obj["Label"]=="com.gdt.private-daily-backup" and isinstance(args,list)
-            and len(args)>=8 and args[2:5]==["-m","src.research_simplified.hybrid_simple_backup","pull"],
+            and len(args)>=8 and all(type(x)is str for x in args),
             "EXISTING_BACKUP_AGENT_REQUIRED")
-    require(args.count("--state")==1 and args.count("--database")==1 and args[args.index("--database")+1]==DB,
+    normal=args[2:5]==["-m","src.research_simplified.hybrid_simple_backup","pull"]
+    assist=args[2:5]==["-m","src.research_simplified.hybrid_simple_mac_recovery","assist"]
+    require(normal or assist,"EXISTING_BACKUP_AGENT_REQUIRED")
+    if assist:
+        # The approved hourly assistant replaces the pull subcommand but
+        # keeps the same private backup location. Accept only its exact
+        # existing DB scope (never infer a state from unrelated services).
+        extras=[args[i+1] for i,x in enumerate(args[:-1]) if x=="--extra-database"]
+        require(len(extras)==2 and set(extras)==EXPECTED_DBS-{DB} and
+                all(args.count(k)==1 for k in ("--expected-folder","--repo","--workflow","--gh")),
+                "EXISTING_ASSIST_BACKUP_SCOPE_INVALID")
+    require(args.count("--state")==1 and args.count("--database")==1 and args.index("--state")+1<len(args) and args.index("--database")+1<len(args) and args[args.index("--database")+1]==DB,
             "EXISTING_BACKUP_SCOPE_INVALID")
     return Path(obj["WorkingDirectory"]).resolve(),Path(args[args.index("--state")+1]).resolve()
 
