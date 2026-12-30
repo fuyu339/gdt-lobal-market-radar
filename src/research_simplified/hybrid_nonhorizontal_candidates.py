@@ -42,7 +42,8 @@ def _at(cache,index,synthetic):
     dynamic,_,_=dynamic_roles_at(cache,index,synthetic=synthetic)
     frame=cache.frame.iloc[:index+1].copy();_,h=_frame_digest(frame)
     s=cache.scope;sub=Scope(s.instrument_id,s.source_id,s.timeframe,s.captured_at,h)
-    impulse,_,_=impulse_current(frame,sub,synthetic=synthetic)
+    opts={'origin_evidence_sink':cache.v2_impulse_origin_receipts} if hasattr(cache,'v2_impulse_origin_receipts')else {}
+    impulse,_,_=impulse_current(frame,sub,synthetic=synthetic,**opts)
     from .hybrid_density_roles import density_roles_at
     density,_=density_roles_at(cache,index,synthetic=synthetic)
     return dynamic+impulse+density
@@ -207,7 +208,8 @@ def impulse_g_records_at(cache,index,*,synthetic):
     if type(index)is not int or not 19<=index<len(cache.frame):raise ValueError('IMPULSE_G_ROOT')
     prefix=cache.frame.iloc[:index+1].copy(deep=True);_,h=_frame_digest(prefix)
     sub=Scope(s.instrument_id,s.source_id,s.timeframe,s.captured_at,h)
-    proofs,counts,reasons=impulse_current(prefix,sub,synthetic=synthetic)
+    opts={'origin_evidence_sink':cache.v2_impulse_origin_receipts} if hasattr(cache,'v2_impulse_origin_receipts')else {}
+    proofs,counts,reasons=impulse_current(prefix,sub,synthetic=synthetic,**opts)
     diag={**counts,**{'REASON_'+k:v for k,v in reasons.items()}}
     records=[];keys=Counter()
     for p in proofs:

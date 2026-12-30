@@ -167,7 +167,7 @@ def dynamic_roles_at(cache,index,*,synthetic):
     return unique,dict(counts),root[2]
 
 
-def impulse_current(frame,scope,*,synthetic):
+def impulse_current(frame,scope,*,synthetic,origin_evidence_sink=None):
     """Strict two-test H4 nominal role proof with derived bar-end labels.
 
     Uses separate geometry on derived ends; source rows remain untouched.
@@ -216,6 +216,12 @@ def impulse_current(frame,scope,*,synthetic):
         counts['EARLIER_PREFIX_PROVED'if r['role_early_prefix_verified']is True else'CURRENT_ONLY_NO_EARLIER_PREFIX_PROOF']+=1
         p=_proof(scope,frame,z,'impulse_origin',role,known,
                  [x['same_source_event_id']for x in pair],None,source_label=labels[-1])
+        if origin_evidence_sink is not None:
+            from .hybrid_impulse_origin_v2 import make_receipt
+            receipt=make_receipt(f,z,r,p,expected,market)
+            if receipt is not None:
+                prior=origin_evidence_sink.setdefault(p.proof_id,receipt)
+                if prior!=receipt:raise ValueError('IMPULSE_ORIGIN_A_PROOF_CONFLICT')
         out.append(p)
     if _frame_digest(frame)!=(labels,h):raise ValueError('NONHORIZONTAL_SOURCE_CHANGED')
     return out,dict(counts),dict(reasons)
@@ -240,7 +246,8 @@ def current_roles(cache,*,synthetic):
         elif r['method']in ('density','fibonacci','gap'):
             counts[r['method']+('|ROLLING_GEOMETRY_ONLY_ROLE_UNKNOWN' if r['method']=='density' else '|ROLE_UNKNOWN')]+=1
     dynamic,dcounts,direction=dynamic_roles_at(cache,len(f)-1,synthetic=synthetic)
-    impulse,icounts,ireasons=impulse_current(f,scope,synthetic=synthetic)
+    opts={'origin_evidence_sink':cache.v2_impulse_origin_receipts} if hasattr(cache,'v2_impulse_origin_receipts')else {}
+    impulse,icounts,ireasons=impulse_current(f,scope,synthetic=synthetic,**opts)
     from .hybrid_density_roles import density_roles_at
     density,density_counts=density_roles_at(cache,len(f)-1,synthetic=synthetic)
     roles.extend(dynamic);roles.extend(impulse);roles.extend(density)

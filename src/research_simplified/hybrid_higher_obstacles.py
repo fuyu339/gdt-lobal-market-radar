@@ -183,7 +183,7 @@ def _path_references(detail,known,out,execution_frame_sha):
 
 
 def evaluate(daily,*,asset,instrument,source,execution_period,execution_frame,execution_frame_sha,
-             execution_capture_at,analysis_at,details,synthetic,retain_inventory=False):
+             execution_capture_at,analysis_at,details,synthetic,retain_inventory=False,v2_neutral_density=False):
     if daily.get('asset')!=asset or daily.get('period')!='D1' or execution_period not in ('D1','H4'):
         raise ValueError('HIGHER_OBSTACLE_OWNER_SCOPE')
     f=daily['frame'];cap=pd.Timestamp(_stamp(daily['captured_at']));excap=pd.Timestamp(_stamp(execution_capture_at));now=pd.Timestamp(_stamp(analysis_at))
@@ -251,7 +251,20 @@ def evaluate(daily,*,asset,instrument,source,execution_period,execution_frame,ex
             if ((after<lo) if role=='support' else (after>hi)).any():
                 r['adverse_close_role_not_current']+=1;continue
             known.append({'period':p,'method':'horizontal','role':v['role_kind'],'bounds':[float(z.zone_lower),float(z.zone_upper)],'identity':k});r['known_valid_raw_horizontal']+=1
-        r.update(status='CURRENT_CONDITIONAL_HORIZONTAL_ROLE_AUDITED_NOT_FULL_FUSION',per_method=counts)
+        if v2_neutral_density is True:
+            from .hybrid_neutral_density_obstacles import exact_neutral_density
+            r['known_neutral_density_obstacles']=0
+            if continuity and f.loc[elapsed,'is_closed'].eq(True).all() and stats['density']['detector_oracle_full_multiset_equal'] is True:
+                group_sha=_frame_digest(x)[1]
+                for q in raw:
+                    if q['method']!='density':continue
+                    z=q['zone'];k=('density',str(z.zone_id),str(z.zone_version),tuple(_stamp(t)for t in z.anchor_dates))
+                    if identities[k]!=1:continue
+                    witness=exact_neutral_density(x,q,oracle[2]['density'],k,group_sha)
+                    if witness is None:continue
+                    known.append({'period':p,'method':'density','role':'both','bounds':witness['bounds'],'identity':k,'role_scope':witness['role_scope'],'proof_id':witness['proof_id'],'source_group_frame_sha256':group_sha})
+                    counts['density']['known_valid_role_count']+=1;counts['density']['unproved_role_count']-=1;r['known_neutral_density_obstacles']+=1
+        r.update(status='CURRENT_CONDITIONAL_HORIZONTAL_AND_NEUTRAL_DENSITY_AUDITED_NOT_FULL_FUSION'if v2_neutral_density is True else'CURRENT_CONDITIONAL_HORIZONTAL_ROLE_AUDITED_NOT_FULL_FUSION',per_method=counts)
         # A completed-week dynamic boundary is not its current price. Reuse
         # the exact synthetic nested daily role proof and frozen weekly
         # projection clock; no live or H4 dynamic projection admission.
@@ -298,7 +311,7 @@ def evaluate(daily,*,asset,instrument,source,execution_period,execution_frame,ex
         if _pos(entry)and direction in ('long','short'):
             role='resistance'if direction=='long'else'support';poss=[]
             for q in known:
-                if q['role']!=role:continue
+                if q['role']!=role and not (q.get('method')=='density' and q.get('role')=='both'):continue
                 lo,hi=q['bounds']
                 if hi<entry if direction=='long'else lo>entry:continue
                 dist=max(0.,lo-entry if direction=='long'else entry-hi);poss.append((dist,lo if direction=='long'else hi,q['period']))
@@ -434,6 +447,9 @@ def verify_owner_higher_reference(detail,receipt,execution_frame_sha,*,synthetic
     known=receipt.get('known')
     if not isinstance(known,list):return False
     for row in known:
+        if row.get('method')=='density':
+            from .hybrid_neutral_density_obstacles import NEUTRAL_SCOPE
+            if not(row.get('role')=='both' and row.get('period')in ('D1','W1','MN') and row.get('role_scope')==NEUTRAL_SCOPE and all(isinstance(row.get(k),str)and len(row[k])==64 and set(row[k])<=set('0123456789abcdef')for k in ('proof_id','source_group_frame_sha256')) and len(row.get('bounds',()))==2 and all(_pos(v)for v in row['bounds']) and row['bounds'][0]<row['bounds'][1]):return False
         if row.get('method') in ('trendline','channel') and not (
             synthetic is True and period=='D1' and row.get('period')=='W1'
             and row.get('projected_at')==receipt['current_execution_end']

@@ -412,6 +412,9 @@ def _render_lines(d):
                  '参考布局几何（非成交）':c.get('layout_geometry_bounds'),'保护侧结构边界':c.get('protective_structure_edge'),
                  '条件保护（非实际止损）':c.get('conditional_model_protection'),'实际入场':c.get('actual_entry'),'实际止损':c.get('actual_stop'),
                  '参考目标':c.get('target'),'参考RR':c.get('reference_RR'),'主要风险':c.get('risk_notes'),'硬阻断':None if new is None else new['blocked_reasons']}
+        from .hybrid_impulse_origin_v2 import describe_origin_A
+        impulse=describe_origin_A(c)
+        if impulse is not None:details['起涨跌区域A证据（仅独立源测试，不作为目标）']=impulse
         from .hybrid_background_report import describe
         background=describe(c,new,r)
         if background:

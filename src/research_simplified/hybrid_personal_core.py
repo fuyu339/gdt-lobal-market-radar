@@ -111,11 +111,14 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
         q=float(Decimal(10)**(-max(len(x.split('.')[1])for x in texts)));atr=compute_indicators(f).atr20_prev.iloc[-30:]
         if all(pd.notna(v)and .05*float(v)>=q for v in atr):tick=q
     cache=PrefixCache(f,Scope(symbol,intake.PROVIDER,period,cap,h));branches={};errors={};details=[]
+    cache.v2_impulse_origin_receipts={}
     for n,fn in [('PA_G12',lambda:_calculate_bound(f,symbol,symbol,intake.PROVIDER,cap,h,synthetic=False,period=period,return_private_details=True,prefix_cache=cache,tick_size=tick,tick_basis='EXPLICIT_CONDITIONAL_TICK'if tick is not None else None)),('G3456',lambda:_compute(cache,tick,synthetic=False,return_private_details=True))]:
         try:branches[n],e=fn();details+=e
         except (ValueError,TypeError,KeyError,ArithmeticError)as e:errors[n]=type(e).__name__
     ri,roles=inventory_handoff(cache,synthetic=False,return_private_details=True);si=compile_inventory(cache,roles,synthetic=False,v2_neutral_density=True,v2_role_conversion=True)
+    from .hybrid_impulse_origin_v2 import attach_origin_A
     for e in details:
+        attach_origin_A(e,cache.v2_impulse_origin_receipts)
         e['roster_asset_id']=a;e['seven_obstacle_diagnostic']=diagnose(e,si);e['known_seven_path_reference']=seven_paths(e,si)
         e['entry_local_corridors']=entry_corridors(e,si,e['known_seven_path_reference'])
     if period=='D1':
@@ -135,7 +138,7 @@ def scan_scope(source,daily,*,h4=None,private_root=None):
             ctx['context_counts']=k['counts']
         except (ValueError,TypeError,KeyError,ArithmeticError):ctx['context_counts']='UNKNOWN'
         try:
-            hs,hrows=higher_obstacles(daily,asset=a,instrument=symbol,source=intake.PROVIDER,execution_period=period,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,retain_inventory=True)
+            hs,hrows=higher_obstacles(daily,asset=a,instrument=symbol,source=intake.PROVIDER,execution_period=period,execution_frame=f,execution_frame_sha=h,execution_capture_at=cap,analysis_at=datetime.now(timezone.utc),details=details,synthetic=False,retain_inventory=True,v2_neutral_density=True)
             hr=hs.pop('private_path_inventory_receipt',None)
             for e in details:e['higher_obstacle_diagnostic']=hrows[e['candidate_id']]
             ctx['higher_counts']=hs['counts']
