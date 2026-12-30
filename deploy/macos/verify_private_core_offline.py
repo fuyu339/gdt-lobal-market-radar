@@ -38,7 +38,7 @@ def scope_from_plist(path):
             "EXISTING_BACKUP_SCOPE_INVALID")
     return Path(obj["WorkingDirectory"]).resolve(),Path(args[args.index("--state")+1]).resolve()
 
-def snapshot_from_marker(state,day,backup,private_state):
+def snapshot_from_marker(state,day,backup,private_state,*,allow_data_only=False):
     b=backup.private(state/"backups")
     marker=b/("day-"+day+"-"+DB+".json")
     private_state.source(marker)
@@ -63,7 +63,7 @@ def snapshot_from_marker(state,day,backup,private_state):
     sp=private_state.source(s/key)
     require(private_state.digest(sp)==hashes[key],"SNAPSHOT_SUMMARY_HASH_MISMATCH")
     prev=json.loads(sp.read_bytes())
-    require(prev["status"]=="PRIVATE_REPORT_READY" and prev["M5"]=="LOCKED"
+    require(prev["status"] in (("PRIVATE_REPORT_READY","PRIVATE_DATA_ONLY") if allow_data_only else ("PRIVATE_REPORT_READY",)) and prev["M5"]=="LOCKED"
             and prev["publication"]=="BLOCKED_PRIVATE_ONLY","PREVIOUS_REPORT_NOT_READY")
     return s,marker,marker_pin,{k:hashes[k] for k in (DB,key)},prev
 

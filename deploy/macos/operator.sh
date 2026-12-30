@@ -70,6 +70,12 @@ status)
   run_shared status --runtime mac
   ;;
 start|scan)
+  if [[ "$cmd" == scan && "${1:-}" == --backup-report ]]; then
+    [[ $# == 2 && "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo 'Usage: scan.command --backup-report YYYY-MM-DD' >&2; exit 2; }
+    interp="$PY"
+    if [[ -x "$STATE/venv/bin/python" && ! -L "$STATE/venv" ]]; then interp="$STATE/venv/bin/python"; fi
+    exec "$interp" -B "$ROOT/deploy/macos/backup_report.py" --state "$STATE" --day "$2"
+  fi
   check_python; ensure_state
   case "${1:-}" in
   --batch)
