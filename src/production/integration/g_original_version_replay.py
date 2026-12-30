@@ -1,0 +1,145 @@
+"""Prove first trigger for an old, unchanged horizontal V2 original version.
+
+Original frozen G kernel is authoritative. Never re-freeze at current i-1.
+An earlier observed trigger blocks current admission until the original event
+history is independently reconstructed; current obstacle geometry is never used
+to conclude any earlier event's target, confirmation or terminal outcome.
+"""
+from dataclasses import replace
+from math import isfinite
+import sqlite3
+import pandas as pd
+from src.production.g import FrozenZone,replay_g
+from src.production.structure.formal_obstacle_v2 import PERIODS
+from src.production.structure.formal_replay import build_g_zone_archive,build_g_obstacle_archive
+from .historical_inventory import CandidateSlot,_digest
+from .formal_v2_clock import V2SnapshotClockEvidence,verify_actual_clock
+from .gb_actual_phase_v2 import _source_tick
+
+def _utc(v):
+    t=pd.Timestamp(v)
+    if pd.isna(t) or t.tzinfo is None:raise ValueError('ORIGINAL_G_CLOCK_AWARE')
+    return t.tz_convert('UTC')
+def _need(ok,code):
+    if not ok:raise ValueError(code)
+def _base(reason,*,synthetic):
+    return {'schema':'GDT_G_FIXED_ORIGINAL_VERSION_REPLAY_V1','status':'UNKNOWN','reason':reason,
+            'lane':'SYNTHETIC_ONLY' if synthetic else 'ACTUAL_REVIEW_ONLY','actual_source_verified':False,
+            'formal_trade_eligible':None,'formal_exhaustive':False,'live_inventory_ready':False,
+            'actual_fill':None,'M5':'LOCKED','zone_archive':None,'obstacle_archive':None,'event':None}
+
+def _slot(slot,bars,f):
+    _need(type(slot)is CandidateSlot and slot.method=='G' and slot.rule in ('G1','G2','G3','G4')
+          and type(slot.zone_version)is int and slot.zone_version==1
+          and slot.direction==('long' if slot.rule in ('G1','G3')else 'short'),'ORIGINAL_G_SLOT_SCOPE')
+    i=slot.signal_idx;idx=bars.index
+    _need(type(i)is int and type(f)is int and 30<=f<i-1<len(idx)-1 and slot.pattern_start_idx==i
+          and isinstance(idx,pd.DatetimeIndex) and idx.tz is not None and idx.is_unique and idx.is_monotonic_increasing
+          and _utc(slot.prior_as_of)==_utc(idx[i-1]) and _utc(slot.cutoff)==_utc(idx[i]),'ORIGINAL_G_INITIAL_OR_SIGNAL_SCOPE')
+    payload=['G',slot.instrument_id,slot.snapshot_id,slot.timeframe,slot.cutoff,slot.rules_hash,slot.direction,slot.rule,slot.prior_as_of,slot.zone_id,slot.zone_version]
+    _need(_digest(payload)==slot.slot_id,'ORIGINAL_G_SLOT_ID_MISMATCH')
+    return i
+
+def _trigger_component(slot,bars,zone,obstacles,*,symbol,tick,synthetic):
+    """Pure original-kernel prefix comparison. Never certifies source by itself."""
+    i=_slot(slot,bars,zone.frozen_idx);role='support' if slot.rule in ('G1','G4')else 'resistance'
+    _need(type(zone)is FrozenZone and zone.zone_id==slot.zone_id and zone.version==slot.zone_version and zone.role==role and zone.valid is True and zone.formal_stars in (3.5,4,4.5,5),'ORIGINAL_G_FROZEN_SCOPE')
+    _need(type(tick)in(int,float) and isfinite(tick) and tick>0 and all('is_closed'in bars and x in (True,1) for x in bars.iloc[:i+1]['is_closed']),'ORIGINAL_G_COMPLETE_BAR_OR_TICK')
+    # For the earlier prefix *only* the original trigger index matters. No
+    # current obstacle set is provided and old event state is never inferred.
+    previous=replay_g(bars.iloc[:i],zone,(),instrument=symbol,timeframe=slot.timeframe,tick_size=tick,history_complete=True,obstacles_complete=False)[slot.rule]
+    out={**_base('ORIGINAL_G_PRIOR_TRIGGER_UNRESOLVED',synthetic=synthetic),'initial_frozen_index':zone.frozen_idx,
+         'slot_id':slot.slot_id,'prior_trigger_index':previous.signal_idx}
+    if previous.signal_idx is not None:
+        return {**out,'reason':'ORIGINAL_G_EARLIER_TRIGGER_EVENT_HISTORY_REQUIRED','earlier_runtime_event_id':previous.event_id,
+                'earlier_signal_time':previous.signal_time}
+    if not all(previous.gates.get(k)is True for k in ('history','zone','timeframe')) or previous.flags:
+        raise ValueError('ORIGINAL_G_PREVIOUS_TRIGGER_DETECTION_INCOMPLETE')
+    if previous.status=='EXPIRED' and slot.rule in ('G1','G2') and previous.last_status_idx==zone.frozen_idx+12 and previous.transitions[-1]['reason']=='FIRST_TOUCH_DEADLINE_12_BARS':
+        return {**out,'status':'NO_BIRTH_TECHNICALLY_VERIFIED','reason':'ORIGINAL_G_REVERSAL_ALREADY_EXPIRED_WITHOUT_TOUCH','technical_no_birth':True}
+    _need(previous.status=='WATCH' and previous.last_status_idx==i-1 and previous.transitions[-1]['reason']=='AWAIT_FIRST_TOUCH_OR_CLOSED_BREAKOUT','ORIGINAL_G_PREVIOUS_TRIGGER_DETECTION_INCOMPLETE')
+    # Current signal only uses its own independently reviewed obstacle set.
+    current=replay_g(bars.iloc[:i+1],zone,tuple(obstacles),instrument=symbol,timeframe=slot.timeframe,tick_size=tick,history_complete=True,obstacles_complete=True)[slot.rule]
+    _need(all(current.gates.get(k)is True for k in ('history','zone','timeframe')),'ORIGINAL_G_CURRENT_TRIGGER_SCOPE')
+    if current.signal_idx is None:
+        _need(not current.flags and ((current.status=='WATCH' and current.last_status_idx==i and current.transitions[-1]['reason']=='AWAIT_FIRST_TOUCH_OR_CLOSED_BREAKOUT') or (slot.rule in ('G1','G2') and current.status=='EXPIRED' and current.last_status_idx==zone.frozen_idx+12 and current.transitions[-1]['reason']=='FIRST_TOUCH_DEADLINE_12_BARS')),'ORIGINAL_G_CURRENT_TRIGGER_UNKNOWN')
+        return {**out,'status':'NO_BIRTH_TECHNICALLY_VERIFIED','reason':'ORIGINAL_G_CURRENT_NO_FIRST_TRIGGER','technical_no_birth':True}
+    _need(current.signal_idx==i,'ORIGINAL_G_PRIOR_TRIGGER_CONTRADICTION')
+    if slot.rule in ('G1','G2') and current.status=='INVALID' and current.gates.get('trigger')is False:
+        return {**out,'status':'NO_BIRTH_TECHNICALLY_VERIFIED','reason':'ORIGINAL_G_FIRST_TOUCH_FAILED_ORIGINAL_CONDITIONS','technical_no_birth':True}
+    _need(current.event_id and current.gates.get('trigger')is True and current.gates.get('target')is True and current.status in ('WAIT_CONFIRM','WAIT_RETEST','MISSED','INVALID'),'ORIGINAL_G_CURRENT_TRIGGER_OR_PROTECTION_UNKNOWN')
+    return {**out,'status':'CURRENT_FIRST_TRIGGER_VERIFIED','reason':'ORIGINAL_G_FIRST_TRIGGER_AT_CURRENT_SIGNAL','event':current}
+
+def rehearse_fixed_original_version(slot,bars,zone,obstacles,*,symbol,tick):
+    """Isolated deterministic fixtures through original kernel; never actual."""
+    try:return _trigger_component(slot,bars,zone,obstacles,symbol=symbol,tick=tick,synthetic=True)
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError)as e:return _base(str(e),synthetic=True)
+
+def _raw_member(snapshot,slot):
+    m=[v for v in snapshot.universe.members if v.stable_id==slot.zone_id]
+    _need(len(m)==1,'ORIGINAL_G_ACTIVE_MEMBER_MISSING_OR_DUPLICATE');m=m[0]
+    _need(m.method=='horizontal' and m.active is True and type(m.version)is int and m.version==slot.zone_version==1 and m.conversion is None and m.dynamic is None and m.impulse_origin is None,'ORIGINAL_G_FIXED_HORIZONTAL_FIRST_VERSION_REQUIRED')
+    return m
+
+def _registry_member(snapshot,clock,slot):
+    root=snapshot.universe.root
+    batch=clock.registry.as_of(clock.registry_scope,root.registry_known_at)
+    _need(batch is not None and batch['batch_id']==root.registry_batch_id,'ORIGINAL_G_REGISTRY_ROOT_MISMATCH')
+    candidates=[v for v in batch['zones'] if slot.zone_id in v['constituent_ids']]
+    _need(len(candidates)==1,'ORIGINAL_G_RAW_FUSED_REGISTRY_MAPPING_UNVERIFIED')
+    v=candidates[0]
+    _need(v['zone_version']==1 and _utc(v['version_known_at'])==_utc(v['first_known_at']) and clock.registry.get_version(clock.registry_scope,v['zone_id'],1,root.registry_known_at)==v,'ORIGINAL_G_REGISTRY_ORIGINAL_VERSION_UNVERIFIED')
+    return v
+
+def _member_binding(m):
+    return (m.stable_id,m.version,m.method,m.period,m.role,m.active,m.bounds,_utc(m.created_at),_utc(m.confirmed_at),_utc(m.known_at),m.stars,m.parent_id)
+
+def verify_fixed_original_version_replay(slot,frames,clocks,*,initial_as_of,latest_decision_at):
+    """Actual typed first admission + every reviewed closed root to signal.
+
+    Requires independently verified previous raw absence and genuine original
+    registry genesis. For a fixed horizontal old version only, prove no
+    unobserved role interruption: registry suffix alone is not sufficient,
+    because a zone can disappear/reappear under same material/version.
+    Returns technical result and exact original typed archives to callers;
+    no independent event continuity or A qualification is issued here.
+    """
+    try:
+        _need(set(frames)==set(PERIODS) and type(clocks)is dict,'ORIGINAL_G_ACTUAL_FRAME_OR_CLOCK_SCOPE')
+        bars=frames[slot.timeframe];idx=pd.DatetimeIndex(bars.index).tz_convert('UTC');at=_utc(initial_as_of)
+        _need(at in idx and 'bar_start'in bars and 'is_closed'in bars,'ORIGINAL_G_INITIAL_ACTUAL_CLOSED_ROOT_REQUIRED')
+        f=int(idx.get_loc(at));i=_slot(slot,bars,f);required=tuple(t.isoformat() for t in idx[f-1:i+1]);_need(set(clocks)==set(required),'ORIGINAL_G_EACH_CLOSED_ROLE_REVIEW_REQUIRED')
+        latest=_utc(latest_decision_at);snapshots=[];proofs=[];previous_known=None;first_clock=clocks[required[1]]
+        for j,key in enumerate(required,f-1):
+            c=clocks[key]
+            _need(type(c)is V2SnapshotClockEvidence and c.universe.root.lane=='ACTUAL_REVIEW_ONLY' and c.universe.root.rules_hash==slot.rules_hash and c.db_path==first_clock.db_path and c.registry_scope==first_clock.registry_scope,'ORIGINAL_G_ACTUAL_CLOCK_CUSTODY_OR_RULES')
+            known=_utc(c.decision_at);_need(previous_known is None or previous_known<known,'ORIGINAL_G_ACTUAL_REVIEW_CLOCK_REGRESSION')
+            deadline=min(latest,_utc(bars.iloc[j+1]['bar_start'])) if j<i else latest
+            s=verify_actual_clock(c,frames,snapshot_id=slot.snapshot_id,instrument_id=slot.instrument_id,timeframe=slot.timeframe,market_as_of=idx[j],latest_decision_at=deadline)
+            _need(s is not None,'ORIGINAL_G_INDEPENDENT_ACTUAL_SOURCE_OR_REGISTRY_CLOCK_UNVERIFIED')
+            previous_known=known;snapshots.append(s);proofs.append((key,s.evidence_reference))
+        absent,initial,prior,signal=snapshots[0],snapshots[1],snapshots[-2],snapshots[-1]
+        _need(not any(m.stable_id==slot.zone_id for m in absent.universe.members) and not any(x.raw_id==slot.zone_id for x in absent.universe.exclusions),'ORIGINAL_G_PRIOR_RAW_ABSENCE_NOT_PROVED')
+        first=_raw_member(initial,slot);_need(idx[f-1]<_utc(first.confirmed_at)<=idx[f]<=_utc(first.known_at)<=_utc(first_clock.decision_at),'ORIGINAL_G_FIRST_ADMISSION_CLOCK_UNPROVED')
+        record=_registry_member(initial,first_clock,slot)
+        _need(_utc(record['first_known_at'])==_utc(initial.universe.root.registry_known_at),'ORIGINAL_G_REGISTRY_NOT_FIRST_ADMISSION')
+        start=build_g_zone_archive(initial,bars,slot.zone_id);origin=start.zone
+        for j,s in enumerate(snapshots[1:-1],f):
+            c=clocks[idx[j].isoformat()];m=_raw_member(s,slot);row=_registry_member(s,c,slot)
+            _need(_member_binding(m)==_member_binding(first) and row==record,'ORIGINAL_G_FIXED_ROLE_VERSION_CONTINUITY_UNPROVED')
+            z=next((v for v in s.zones if v.zone_id==slot.zone_id),None)
+            _need(z is not None and z.associated_mn_w1 and FrozenZone.from_structure(z,bars,frozen_idx=f,valid=True)==origin,'ORIGINAL_G_FROZEN_PARENT_OR_ZONE_CHANGED')
+        _need(prior.evidence_reference==slot.prior_evidence_id and signal.evidence_reference==slot.signal_evidence_id and prior.prefix_digests==dict(slot.prior_prefix_digests) and signal.prefix_digests==dict(slot.signal_prefix_digests) and prior.zone_proof_id(slot.zone_id)==slot.zone_freeze_proof_id,'ORIGINAL_G_SLOT_CATALOG_BINDING_MISMATCH')
+        oa=build_g_obstacle_archive(signal,bars);_need(oa.signal_index==i,'ORIGINAL_G_SIGNAL_OBSTACLE_ROOT_MISMATCH')
+        a,tick=_source_tick(clocks[required[-1]],slot,frames,idx[i],_utc(clocks[required[-1]].decision_at))
+        _need(type(tick)in(int,float) and isfinite(tick) and tick>0 and all(abs(float(v)/tick-round(float(v)/tick))<=1e-7 for v in bars.iloc[:i+1][['open','high','low','close']].to_numpy().ravel()),'ORIGINAL_G_TICK_GRID_UNVERIFIED')
+        result=_trigger_component(slot,bars,origin,oa.obstacles,symbol=a['symbol'],tick=tick,synthetic=False)
+        # Return the *initial* rather than i-1 zone archive, preserving both
+        # historical evidence clocks for the existing native adapter.
+        start=replace(start,provenance='archived',archived_at=initial.registry_known_at,clock=first_clock)
+        oa=replace(oa,provenance='archived',archived_at=signal.registry_known_at,clock=clocks[required[-1]])
+        return {**result,'actual_source_verified':True,'original_clock_bindings':tuple(proofs),'original_registry_first_known_at':str(record['first_known_at']),
+                'original_zone_freeze_proof_id':start.proof_id,'current_prior_zone_proof_id':slot.zone_freeze_proof_id,
+                'zone_archive':start,'obstacle_archive':oa}
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,StopIteration,OSError,sqlite3.Error)as e:
+        return _base(str(e) if type(e)is ValueError and str(e).isupper() else 'ORIGINAL_G_ACTUAL_EVIDENCE_UNVERIFIED',synthetic=False)
