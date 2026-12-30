@@ -19,6 +19,7 @@ class PAComponentBinding:
 class GBComponentBinding:
     slot_id: str
     clocks: Mapping
+    prepared_requests: tuple|None = None
 
 
 @dataclass(frozen=True)
@@ -62,10 +63,18 @@ def audit_lifecycle_components(requirements, frames, asset, catalogs, components
                 ok=r.get('status')=='PARTIAL_PA_COMPONENT_RECOMPUTED' and r.get('source_lane')=='ACTUAL_REVIEW_ONLY'
                 kind='PA'
             elif type(c) is GBComponentBinding and s.method=='G' and s.rule in ('G3','G4'):
-                from .gb_actual_phase_v2 import project_actual_gb
-                r=project_actual_gb(s,frames,c.clocks,latest_decision_at=cutoff)
-                ok=r.get('status')=='ACTUAL_TECHNICAL_PHASE' and r.get('actual_clock_binding_verified') is True
-                kind='GB'
+                if c.prepared_requests is None:
+                    from .gb_actual_phase_v2 import project_actual_gb
+                    r=project_actual_gb(s,frames,c.clocks,latest_decision_at=cutoff)
+                    ok=r.get('status')=='ACTUAL_TECHNICAL_PHASE' and r.get('actual_clock_binding_verified') is True
+                    kind='GB'
+                else:
+                    # The explicit quote window cannot fall back to an
+                    # unfilled technical-only phase if its evidence is absent.
+                    from .gb_confirmed_quote_v2 import verify_actual_gb_clean_confirmed_window
+                    r=verify_actual_gb_clean_confirmed_window(s,frames,c.clocks,prepared_requests=c.prepared_requests,latest_decision_at=cutoff)
+                    ok=r.get('status')=='ACTUAL_CLEAN_GB_WINDOW_COMPONENT' and r.get('actual_source_verified') is True
+                    kind='GB_CONFIRMED'
             elif type(c) is GRConfirmedComponentBinding and s.method=='G' and s.rule in ('G1','G2'):
                 from .historical_lifecycle_v2 import verify_actual_gr_clean_confirmed_window
                 r=verify_actual_gr_clean_confirmed_window(s,frames,c.prior_clock,c.signal_clock,
