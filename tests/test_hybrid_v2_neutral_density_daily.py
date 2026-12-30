@@ -53,7 +53,7 @@ class TestV2NeutralDensityDaily(TestCase):
         source={'asset':'G18','period':'D1','frame':tk.TestKernel().fixture(),'captured_at':'2024-12-01T00:00:00+00:00','price_texts':['1.0000']}
         with patch.object(daily,'_calculate_bound',return_value=({},[])),patch.object(daily,'_compute',return_value=({},[])),patch.object(daily,'inventory_handoff',return_value=({},{})),patch.object(daily,'compile_inventory',side_effect=StopAtInventory) as hook:
             with self.assertRaises(StopAtInventory):daily.scan_scope(source,None)
-        self.assertEqual(hook.call_args.kwargs,{'synthetic':False,'v2_neutral_density':True})
+        self.assertEqual(hook.call_args.kwargs,{'synthetic':False,'v2_neutral_density':True,'v2_role_conversion':True})
     def test_density_overlap_and_tie_do_not_skip_to_farther(self):
         d=gt.G12ReferenceTarget().unit('G1');d['conditional_plan']=build(d)
         def inventory(bounds,dup):

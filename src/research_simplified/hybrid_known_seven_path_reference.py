@@ -139,6 +139,7 @@ def _e1_signal_close_reference(detail,atoms,eligible,q,stop,*,known_close=None):
     _,edge,r=near[0];target=edge-sign*q['target_buffer']
     out.update(status='NEAREST_EDGE_NO_POSITIVE_BUFFERED_SPACE_FROM_SIGNAL_CLOSE',
                nearest_known_raw_method=r['method'],nearest_known_raw_edge=edge,nearest_role_proof_id=r['proof_id'])
+    if r.get('obstacle_kind')=='role_conversion':out['nearest_known_obstacle_kind']='role_conversion'
     if r['method'] in ('trendline','channel'):
         out['future_projection_must_be_rechecked']=True
     if _pos(target) and sign*(target-anchor)>0:
@@ -236,6 +237,7 @@ def calculate(detail,inv):
         or inv.get('instrument_id')!=detail.get('instrument_id') or inv.get('period')!=detail.get('execution_period')
         or inv.get('current_market_label')!=detail.get('current_market_label')):raise ValueError('KNOWN_SEVEN_PATH_OWNER_BINDING')
     from .hybrid_neutral_density_obstacles import role_scope,opposing
+    from .hybrid_native_conversion_obstacles import valid_conversion_transport
     p=build(detail)
     if p!=detail.get('conditional_plan'):raise ValueError('KNOWN_SEVEN_PATH_PLAN_BINDING')
     basis=_stage_basis(detail,p)
@@ -254,7 +256,7 @@ def calculate(detail,inv):
                 or v.get('proved_role')!=r.get('role') or v.get('method')!=r.get('method') or tuple(v['bounds'])!=tuple(bounds)
                 or role_scope(r.get('method'),r.get('role')) is None or r.get('formal') is not None
                 or not isinstance(r.get('proof_id'),str) or len(r['proof_id'])!=64
-                or r.get('role_scope')!=role_scope(r['method'],r['role'])
+                or not ((r.get('role_scope')==role_scope(r['method'],r['role']) and 'conversion_evidence'not in r and 'obstacle_kind'not in r) or valid_conversion_transport(r,inv))
                 or len(bounds)!=2 or not all(_pos(x)for x in bounds)or bounds[0]>bounds[1]):raise ValueError('KNOWN_SEVEN_PATH_ROLE_BINDING')
             seen.add(k)
             if opposing(r,desired):eligible.append((k,r))
@@ -283,6 +285,7 @@ def calculate(detail,inv):
                     _,edge,k,r=nearest[0];target=edge-sign*q['target_buffer'];rr=gross_rr(entry,stop,target,side)
                     result.update(status='CONDITIONAL_KNOWN_ROLE_SUBSET_IF_RETAINED'if rr is not None else'NEAREST_EDGE_NO_POSITIVE_BUFFERED_REWARD',
                         nearest_known_raw_method=r['method'],nearest_known_raw_edge=edge,nearest_role_proof_id=r['proof_id'])
+                    if r.get('obstacle_kind')=='role_conversion':result['nearest_known_obstacle_kind']='role_conversion'
                     if rr is not None:result.update(known_subset_buffered_target=target,gross_scenario_RR=rr)
             out['paths'].append(result)
     if detail.get('strategy')=='PA' and out['paths']:

@@ -16,7 +16,7 @@ from .hybrid_fibonacci_context import audit as audit_fibonacci_context
 
 def _pos(v):return type(v)in(int,float)and isfinite(v)and v>0
 
-def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None,v2_neutral_density=False):
+def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None,v2_neutral_density=False,v2_role_conversion=False):
     from .hybrid_nonhorizontal_roles import ConditionalRole,_project_index,_proof
     from .hybrid_nonhorizontal_candidates import _proof_bound
     f=cache.frame;s=cache.scope;n=len(f);root,oracle,audits=cache.root(n-1);raw=root[0];stats=root[1]
@@ -71,6 +71,15 @@ def compile_inventory(cache,handoff,*,synthetic,nested_d1_context=None,v2_neutra
                 reasons[m+'|ROLE_REPLAY_UNPROVED']+=1;continue
             role_proved.add(k);role_by_key[k]=obj.role
             if z.zone_stars<3:reasons[m+'|VALID_ROLE_BUT_BELOW_ORIGINAL_OBSTACLE_STAR_GATE']+=1;continue
+            if v2_role_conversion is True and 'role_conversion' in z.evidence_types:
+                from .hybrid_native_conversion_obstacles import exact_native_h4_conversion
+                witness,reason=exact_native_h4_conversion(f,r,audits.get(z),oracle[2]['horizontal'],k,s,synthetic=synthetic)
+                reasons['horizontal|'+reason]+=1
+                if witness is not None:
+                    known.append(witness);mapped.add(k);continue
+                # Missing finer retest proof preserves the legacy horizontal
+                # conditional reference but grants no converted-role witness.
+
         elif m in ('trendline','channel'):
             if not (_proof_bound(obj,cache,n-1) or nested_proved.get(obj.proof_id)==obj) or obj.projection_model is None or obj.role!=z.kind or _project_index(dict(obj.projection_model),n-1).hex()!=lo.hex() or lo!=hi or obj.proof_id!=_proof(s,f,z,m,obj.role,pd.Timestamp(obj.modeled_at),obj.reaction_ids,dict(obj.projection_model)).proof_id:
                 reasons[m+'|DYNAMIC_PROJECTION_OR_ROLE_UNPROVED']+=1;continue
@@ -151,6 +160,7 @@ def diagnose(detail,inv):
     if closest==0 or len(rows)!=1:return {**out,'reason':'KNOWN_LOCAL_GEOMETRY_OVERLAPPING_OR_TIED'}
     distance,edge,m,selected=rows[0]
     out.update(known_local_nearest_edge=edge,known_local_distance=distance,known_local_method=m,reason='NEAREST_KNOWN_RAW_LOCAL_GEOMETRY_NOT_EFFECTIVE_FIRST_OBSTACLE')
+    if selected.get('obstacle_kind')=='role_conversion':out['known_local_obstacle_kind']='role_conversion'
     stop=detail.get('conditional_model_protection')
     # Raw boundary / model risk at observed composite close. This is not a
     # buffered target, RR or a fill claim; other closer unknowns may exist.
