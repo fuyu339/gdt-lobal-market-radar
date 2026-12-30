@@ -2,7 +2,7 @@
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from hashlib import sha256
-import contextlib,fcntl,json,os,sqlite3,ssl,time,urllib.request,urllib.error,urllib.parse
+import contextlib,fcntl,json,math,os,sqlite3,ssl,time,urllib.request,urllib.error,urllib.parse
 from . import hybrid_twelve_current as intake
 from . import hybrid_twelve_owner as owner
 from . import hybrid_personal_catalog as catalog
@@ -94,7 +94,13 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     if not assets or any(a not in ALLOWED for a in assets) or len(assets)!=len(set(assets)):
         raise ValueError('PERSONAL_NON_M5_SCOPE_STOP')
     if type(max_price_requests) is not int or not 0<=max_price_requests<=((38 if registered_expansion is not None else 24) if _batch else 4):raise ValueError('PERSONAL_REQUEST_CAP')
-    if _batch and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
+    # Only the default registered ordinary FX daily batch may derive a
+    # longer finite wait from its actually admitted pending request count.
+    # An explicit caller limit, history, first-read and crypto modes retain
+    # their original 240-second upper bound.
+    auto_daily_wait=(_batch and max_wait_seconds is None and registered_expansion is not None and metadata_batch is None and price_batch is None and not crypto_price and not history_backfill)
+    if _batch and not auto_daily_wait and (type(max_wait_seconds) is not int or not 0<=max_wait_seconds<=240):raise ValueError('PERSONAL_BATCH_SCOPE')
+    if auto_daily_wait:max_wait_seconds=240
     if metadata_batch is not None and (not _batch or metadata_batch not in METADATA_BATCHES):raise ValueError('PERSONAL_METADATA_SCOPE')
     if metadata_assets is not None and (metadata_batch is None or not metadata_assets or not set(metadata_assets)<=set(a for a,_ in METADATA_BATCHES[metadata_batch])):raise ValueError('PERSONAL_METADATA_SCOPE')
     if price_batch is not None and (not _batch or metadata_batch is not None or price_batch not in EXPANSION_BATCHES):raise ValueError('PERSONAL_EXPANSION_SCOPE')
@@ -316,6 +322,13 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             if price_batch is not None:max_price_requests=min(max_price_requests,2*len(EXPANSION_BATCHES[price_batch]))
             result['deferred_pages']=max(0,len(pending)-max_price_requests)
             pending=pending[:max_price_requests]
+            if auto_daily_wait and daily_targets:
+                # Include the single usage request. One 60.1s window per
+                # seven requests includes an initial already-full minute.
+                # 38 prices + one query => six windows, at most 361 seconds.
+                # Actual provider/local credit checks and earlier ordinary
+                # assets' priority remain unchanged.
+                max_wait_seconds=max(240,math.ceil(math.ceil((len(pending)+1)/7)*60.1))
             if history_backfill and not pending:
                 result['status']='HISTORY_NO_UNATTEMPTED_GAP';return result
             metadata_targets=metadata_pending()
@@ -387,12 +400,15 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
     return result
 
 
-def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=240,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False,crypto_incremental=False,history_backfill=False):
+def collect_batches(root,*,assets=ALLOWED,credential_getter,old_attempts=(),legacy_lock=None,lock_path=None,max_wait_seconds=None,metadata_batch=None,price_batch=None,expansion_rights=None,registered_expansion=None,metadata_assets=None,crypto_price=False,crypto_incremental=False,history_backfill=False):
     """Candidate daily collector for the twelve approved non-M5 assets.
     One writer, one usage probe if work exists, disjoint groups of up to two
-    assets/four pages, at most 24 price requests. Wait at most four minutes
-    across all groups, defer instead of retrying any failed/unknown request.
+    assets/four pages, at most 24 ordinary or 38 registered FX price requests.
+    Normal wait is at most four minutes; default registered daily can derive
+    up to 361 seconds from actual pending scopes. No failed/unknown retry.
     """
+    if max_wait_seconds is None and not (registered_expansion is not None and metadata_batch is None and price_batch is None and not crypto_price and not history_backfill):
+        max_wait_seconds=240
     return collect(root,assets=assets,credential_getter=credential_getter,
         old_attempts=old_attempts,legacy_lock=legacy_lock,lock_path=lock_path,
         max_price_requests=2*len(assets)+(14 if registered_expansion is not None and price_batch is None else 0),_batch=True,max_wait_seconds=max_wait_seconds,metadata_batch=metadata_batch,price_batch=price_batch,expansion_rights=expansion_rights,registered_expansion=registered_expansion,metadata_assets=metadata_assets,crypto_price=crypto_price,crypto_incremental=crypto_incremental,history_backfill=history_backfill)
