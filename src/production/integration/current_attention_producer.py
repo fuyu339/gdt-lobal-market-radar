@@ -135,7 +135,11 @@ def produce_private_current_attention(directory,*,assets,analysis_at,state_db=No
     with load_current_attention_inputs(directory,assets=assets,analysis_at=analysis_at) as (inputs,bad):
         result=compute_actual_attention_boards(inputs);observations=[]
         if state_db is not None:
-            proved={r['instrument_id'] for r in result.get('per_asset',()) if r.get('actual_source_verified') is True}
+            # Prospective raw versions must not be circularly contingent on
+            # already having a fully verified historical raw role. The exact
+            # independently reconciled current source is required, and the
+            # raw observer independently recomputes the role evidence itself.
+            proved={r['instrument_id'] for r in result.get('per_asset',()) if r.get('actual_current_source_reconciled') is True}
             for inp in inputs:
                 if (type(inp.clock)is not V2SnapshotClockEvidence or inp.source.instrument_id not in proved):continue
                 try:

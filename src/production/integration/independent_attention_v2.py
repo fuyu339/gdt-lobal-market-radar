@@ -143,7 +143,10 @@ def compute_actual_attention(inp):
             return _unknown('ATTENTION_FRESHNESS_SOURCE_REVISIONS_CHANGED')
         asset=_metadata(req);periods=_periods(frames)
         result=_actual_legacy(inp,frames,asset,market,decision,periods) if type(inp.clock)is SnapshotClockEvidence else _actual_v2(inp,frames,asset,market,decision,periods)
-        return {**result,'market_as_of':market.isoformat(),'decision_at':decision.isoformat()}
+        # Independently reconciled today's raw source is sufficient to
+        # prospectively observe raw versions. It does not certify V2 role,
+        # T/Attention, full inventory, or any trade decision.
+        return {**result,'actual_current_source_reconciled':True,'market_as_of':market.isoformat(),'decision_at':decision.isoformat()}
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,StopIteration,OSError,sqlite3.Error,ImportError):
         return _unknown('ATTENTION_ACTUAL_SOURCE_OR_PROOF_MALFORMED')
 
