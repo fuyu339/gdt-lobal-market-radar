@@ -153,7 +153,8 @@ def produce_and_checkpoint(path,directory,*,assets,analysis_at):
     """
     from src.production.integration.current_inventory_producer import produce_actual_current_inventory
     from src.research_simplified.hybrid_personal_formal_a_board import CurrentInventory
-    wanted=tuple(sorted(set(assets)));now=iso(analysis_at);inventory=produce_actual_current_inventory(directory,assets=wanted,analysis_at=analysis_at)
+    wanted=tuple(sorted(set(assets)));now=iso(analysis_at);state_path=_db(path)
+    inventory=produce_actual_current_inventory(directory,assets=wanted,analysis_at=analysis_at,prior_state_db=state_path)
     need(type(inventory)is CurrentInventory and inventory.lane==ACTUAL and iso(inventory.decision_at)==now,'FORMAL_STATE_ACTUAL_PRODUCER_LANE_OR_CLOCK')
     observed=[];matches={}
     for e in inventory.evaluations:

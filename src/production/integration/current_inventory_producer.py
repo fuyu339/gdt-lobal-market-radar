@@ -163,7 +163,7 @@ def _run_verified(group,contexts,*,synthetic=False):
           'FORMAL_A_CURRENT_ORIGINAL_RUNNER_INCOMPLETE')
     return CurrentAssetEvaluation(group.asset,group.snapshot_id,group.decision_at,group.market_as_of,not synthetic,r)
 
-def produce_actual_current_inventory(directory,*,assets,analysis_at):
+def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_db=None):
     """Fixed actual callable from shared cloud/Mac current-A consumer.
     No path dispatcher or B recalculation here. VerifiedAssetContexts is
     never deserialized or inferred from the request list, and an absent
@@ -205,7 +205,15 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at):
                     try:
                         from .current_inventory_contexts import build_verified_current_contexts
                     except ImportError as e:raise ValueError('FORMAL_A_CURRENT_LIFECYCLE_SEED_AND_CONTEXTS_NOT_IMPLEMENTED') from e
-                    ctx=build_verified_current_contexts(group,requirements,asset=group.asset,frames=group.frames,analysis_at=now)
+                    # Previous checkpoint is only a historical reference.
+                    # The current contexts assembler must independently replay
+                    # all events/source clocks before it can become a seed.
+                    prior=None
+                    if prior_state_db is not None:
+                        from src.production.lifecycle.formal_current_inventory_state import load_seed_reference
+                        prior=load_seed_reference(prior_state_db,a)
+                        _need(prior.get('current_verified') is False and prior.get('status')!='FORMAL_STATE_SEED_CORRUPT_OR_UNKNOWN','FORMAL_A_PRIOR_STATE_CORRUPT_OR_UNKNOWN')
+                    ctx=build_verified_current_contexts(group,requirements,asset=group.asset,frames=group.frames,analysis_at=now,prior_seed_reference=prior)
                     _need(type(ctx)is runner.VerifiedAssetContexts,'FORMAL_A_CURRENT_LIFECYCLE_CONTEXTS_UNPROVED')
                     out.append(_run_verified(group,ctx))
                 except ImportError:bad[a]='FORMAL_A_CURRENT_REQUIRED_VERIFIER_NOT_IMPLEMENTED'

@@ -16,7 +16,7 @@ class TestFormalStateCurrentBoard(unittest.TestCase):
             expected=CurrentInventory('PRIVATE_CURRENT_PRODUCT',now,(),(('G18','MISSING_COMPLETE_ACTUAL_SCOPE'),))
             with patch('src.production.integration.current_inventory_producer.produce_actual_current_inventory',return_value=expected) as call:
                 board=production_current(folder,assets=('G18',),analysis_at=now,state_db=db)
-            call.assert_called_once();self.assertFalse(board.serialized()['formal_A_board_complete'])
+            call.assert_called_once();self.assertEqual(call.call_args.kwargs['prior_state_db'],db);self.assertFalse(board.serialized()['formal_A_board_complete'])
             self.assertEqual(board.diagnostics['event_state_checkpoint']['checkpoint_count'],0)
             with sqlite3.connect(db) as c:
                 self.assertEqual(c.execute('SELECT status FROM runs').fetchone()[0],'READY_WITH_REPORT')
