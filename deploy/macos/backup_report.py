@@ -73,8 +73,20 @@ def main(argv=None):
                     bc=broker_load(policy_dir,now=broker_clock)
                 except (ValueError,OSError):bc=('OWNER_BROKER_CONTEXT_INVALID',{})
             with patch.object(socket.socket,'connect',denied),patch.object(socket.socket,'connect_ex',denied),patch.object(socket,'create_connection',denied),patch.object(socket,'getaddrinfo',denied):
-                formal_dir=state/'formal-v2'
-                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}),**({'formal_v2_directory':formal_dir} if formal_dir.exists() or formal_dir.is_symlink() else {}))
+                formal_dir=state/'formal-v2';formal_options={}
+                if formal_dir.exists() or formal_dir.is_symlink():
+                    formal_options['formal_v2_directory']=formal_dir
+                    # A reference report may use an independently hash-
+                    # verified disposable daily-state copy, never mutate
+                    # the valid original Mac backup or cloud daily DB.
+                    try:
+                        old.require(ps.digest(ps.source(marker))==pin,'ORIGINAL_SNAPSHOT_CHANGED')
+                        sp=source/'daily-runs.sqlite';spin=json.loads(marker.read_bytes())['hashes'][sp.name]
+                        shutil.copyfile(ps.source(s/sp.name),sp);sp.chmod(0o600)
+                        ps.verify_immutable_backup(sp,spin);old.require(backup.integrity(sp),'FORMAL_STATE_COPY_INVALID')
+                        hashes[sp.name]=spin;formal_options['formal_state_db']=sp
+                    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):pass
+                r=core.run(source,scan_assets,runroot/'report',**({'registered_expansion':registered} if admitted else {}),**({'broker_context':bc,'analysis_at':broker_clock} if bc[0]!='OWNER_BROKER_CONTEXT_MISSING' else {}),**formal_options)
             ps.verify_immutable_backup(dst,hashes[old.DB])
         old.require(attempts==0,'NETWORK_ACCESS_ATTEMPTED')
         old.require(r['status']=='PRIVATE_PERSONAL_REPORT_WRITTEN' and r['M5']=='LOCKED' and r['publication']=='BLOCKED_PRIVATE_ONLY','CORE_RUN_NOT_READY')

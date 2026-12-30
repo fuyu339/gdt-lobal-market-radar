@@ -168,7 +168,7 @@ def _scope_allowed(scope,universe):
         a=='G30' or universe[a]['symbol'].replace('/','').upper() in catalog.PRIMARY+catalog.SIX_EXPANSION for a in scope)
 
 
-def production_current(directory,*,assets,analysis_at):
+def production_current(directory,*,assets,analysis_at,state_db=None):
     """The only production route to the A consumer. The exact module and
     function below must be implemented as the independent *complete current*
     producer, never an importer of precomputed result JSON. It must generate
@@ -186,5 +186,20 @@ def production_current(directory,*,assets,analysis_at):
         from src.production.integration.current_inventory_producer import produce_actual_current_inventory
     except ImportError:
         return _unknown('FORMAL_A_COMPLETE_CURRENT_PRODUCER_NOT_IMPLEMENTED')
-    try:return _consume(produce_actual_current_inventory(directory,assets=wanted,analysis_at=analysis_at),analysis_at,authorized_assets=authorized)
-    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,sqlite3.Error):return _unknown('FORMAL_A_CURRENT_PRODUCER_REJECTED')
+    try:
+        if state_db is not None:
+            from dataclasses import replace
+            from src.production.lifecycle.formal_current_inventory_state import produce_and_checkpoint
+            # Exactly one actual producer invocation; continuity checking and
+            # private SQLite checkpoint precede any formal A ranking.
+            inventory,receipt=produce_and_checkpoint(state_db,directory,assets=wanted,analysis_at=analysis_at)
+            board=_consume(inventory,analysis_at,authorized_assets=authorized)
+            safe={k:receipt[k] for k in ('status','scope_count','checkpoint_count','M5')}
+            return replace(board,diagnostics={**board.diagnostics,'event_state_checkpoint':safe})
+        inventory=produce_actual_current_inventory(directory,assets=wanted,analysis_at=analysis_at)
+        # Offline readers without a disposable verified state copy may still
+        # report missing evidence, but must never promote an uncheckpointed
+        # actual candidate (no previous event continuity was checked).
+        if inventory.evaluations:return _unknown('FORMAL_A_CURRENT_EVENT_STATE_REQUIRED')
+        return _consume(inventory,analysis_at,authorized_assets=authorized)
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,sqlite3.Error):return _unknown('FORMAL_A_CURRENT_PRODUCER_OR_STATE_REJECTED')

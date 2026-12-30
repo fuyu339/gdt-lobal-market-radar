@@ -215,6 +215,14 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             with stage_store(state,store) as (formal_status,formal_directory):
                 if formal_status!='FORMAL_V2_EVIDENCE_NOT_REGISTERED':
                     scan_opts.update(formal_v2_input_status=formal_status,formal_v2_directory=formal_directory)
+                if formal_directory is not None:
+                    # Existing private daily-runs SQLite already participates
+                    # in the ordinary backup. A missing/corrupt checkpoint may
+                    # block formal A, never the ordinary B report.
+                    try:
+                        with closing(_day_db(data)):pass
+                        scan_opts['formal_state_db']=data/EXTRA[-1]
+                    except (ValueError,OSError,sqlite3.Error):pass
                 d=scan(data,scan_assets,output,**scan_opts)
             scan_elapsed=time.perf_counter()-scan_started
             result['report']={k:d.get(k) for k in ('status','total_candidates','total_paired','displayed_assets_by_model','formal_net_RR','actual_latest_market_verified','private_report_receipt_sha256','errors','formal_gap_summary','runtime_metrics')}

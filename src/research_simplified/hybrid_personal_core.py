@@ -256,7 +256,7 @@ def _scan_jobs(jobs,workers):
 
 
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None):
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None):
     started=time.perf_counter()
     root=owner._private_dir(Path(root));db=root/'current-product.sqlite';owner._private_file(db)
     model.verify_definition();scopes=[];summaries=[];errors={}
@@ -295,7 +295,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # Whole current A is a separate in-process consumer; path packets do
     # not establish inventory completeness or current market validation.
     from . import hybrid_personal_formal_a_board as a_board
-    current_a=a_board.production_current(formal_v2_directory,assets=assets,analysis_at=analysis_at)
+    current_a=a_board.production_current(formal_v2_directory,assets=assets,analysis_at=analysis_at,state_db=formal_state_db)
     a_status=current_a.serialized()
     formal_execution['formal_A_board_complete']=a_status['formal_A_board_complete']
     formal_execution['formal_market_inventory_complete']=a_status['formal_market_inventory_complete']
