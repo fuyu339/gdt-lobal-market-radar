@@ -33,7 +33,8 @@ def _metadata_routes(symbol):
             ('/earliest_timestamp',{'symbol':symbol,'interval':'1day'}),
             ('/earliest_timestamp',{'symbol':symbol,'interval':'4h','timezone':'UTC'}))
 def _metadata_route_allowed(path,params):
-    return any((path,params) in _metadata_routes(s) for group in METADATA_BATCHES.values() for _,s in group)
+    from . import hybrid_personal_history_metadata as history_metadata
+    return history_metadata.allowed(path,params) or any((path,params) in _metadata_routes(s) for group in METADATA_BATCHES.values() for _,s in group)
 
 def now(): return datetime.now(UTC)
 def _send(path,params,key):
