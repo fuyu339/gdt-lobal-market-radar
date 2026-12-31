@@ -278,13 +278,33 @@ def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None,
         except Exception as exc:attention['reason']='ATTENTION_RUNTIME_ERROR:'+type(exc).__name__.upper()
     return paths,board,attention
 
-def _formal_at_decision(directory,assets,analysis_at,*,input_status=None,state_db=None):
-    """One exact typed clock shared by formal lanes; historical is read-only."""
-    from src.production.integration.formal_decision_clock import resolve,CURRENT,HISTORY,BLOCKED,FormalDecisionClock
+def _capture_formal_decision(directory,assets,actual_decision_at):
+    """Capture the formal clock once at actual shared-core entry.
+
+    A caller-supplied B cutoff can be intentionally historical (Mac backup,
+    broker references, test/replay). Its equality to a stale review must
+    never mint present authority. The independent review pin chooses the
+    formal reference cutoff; the physical entry boundary determines whether
+    that cutoff can even be considered for current verification.
+    """
+    from src.production.integration.formal_decision_clock import resolve,BLOCKED,FormalDecisionClock
+    at=pd.Timestamp(actual_decision_at)
+    try:return resolve(directory,assets=assets,analysis_at=at)
+    except Exception:return FormalDecisionClock(BLOCKED,at,at,reason="FORMAL_DECISION_CLOCK_RUNTIME_ERROR")
+
+
+def _formal_at_decision(directory,assets,analysis_at,*,input_status=None,state_db=None,_captured_clock=None):
+    """One exact typed clock shared by formal lanes; historical is read-only.
+
+    The production entry always supplies its own frozen clock captured before
+    B computation. The explicit argument is internal (not a CLI/serialized
+    qualification assertion), so retrospective B timestamps cannot alter it.
+    """
+    from src.production.integration.formal_decision_clock import CURRENT,HISTORY,FormalDecisionClock
     from src.production.integration.current_source_report_freshness import verify_registered_current_source_coverage,_summary,_row
     from . import hybrid_personal_formal_v2 as formal,hybrid_personal_formal_a_board as a_board
-    try:clock=resolve(directory,assets=assets,analysis_at=analysis_at)
-    except Exception:clock=FormalDecisionClock(BLOCKED,pd.Timestamp(analysis_at),pd.Timestamp(analysis_at),reason="FORMAL_DECISION_CLOCK_RUNTIME_ERROR")
+    clock=_captured_clock if _captured_clock is not None else _capture_formal_decision(directory,assets,analysis_at)
+    require(type(clock)is FormalDecisionClock,'FORMAL_DECISION_CLOCK_TYPED')
     cut=clock.decision_at
     def unknown_source(reason,at):
         return _summary(tuple(assets),[_row(a,status=reason) for a in assets],at)
@@ -338,6 +358,7 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     model.verify_definition();scopes=[];summaries=[];errors={}
     analysis_at=analysis_at or datetime.now(timezone.utc)
     require(analysis_at.tzinfo is not None and analysis_at<=datetime.now(timezone.utc),'PERSONAL_CORE_ANALYSIS_CLOCK')
+    captured_formal_clock=_capture_formal_decision(formal_v2_directory,assets,program_started_at)
     require(type(workers)is int and workers in (1,2),'PERSONAL_CORE_WORKERS')
     from .hybrid_private_broker_context import load as broker_load
     bc=broker_context if broker_context is not None else broker_load(root,now=analysis_at)
@@ -368,8 +389,9 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # Absence or rejected inputs cannot stop the ordinary private report.
     from . import hybrid_personal_formal_v2 as formal
     (formal_execution,current_a,attention,formal_fresh,formal_clock,as_of_reference)=_formal_at_decision(
-        formal_v2_directory,assets,analysis_at,input_status=formal_v2_input_status,state_db=formal_state_db)
+        formal_v2_directory,assets,analysis_at,input_status=formal_v2_input_status,state_db=formal_state_db,_captured_clock=captured_formal_clock)
     formal_clock['program_started_at_utc']=program_started_at.isoformat()
+    formal_clock['B_analysis_at_utc']=analysis_at.isoformat()
     formal_clock['report_generated_at_utc']=built['generated_at_utc']
     built['formal_decision_clock']=formal_clock
     built['safe_summary']['formal_decision_clock']={k:v for k,v in formal_clock.items() if k!='market_cutoffs_utc'}

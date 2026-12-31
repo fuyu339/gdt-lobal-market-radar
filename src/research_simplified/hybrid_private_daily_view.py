@@ -97,7 +97,7 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
     if day!=local.date().isoformat():lines.append('日报归属日与实际分析日不同；保留真实分析时点，不将延迟视为实时。')
     if report.get('formal_decision_clock'):
         clock=report['formal_decision_clock']
-        lines.append('正式分析决策时钟：'+_line([('模式',clock.get('mode')),('正式截止UTC',clock.get('formal_decision_at_utc')),('独立审定UTC',clock.get('independent_review_at_utc')),('运行UTC',clock.get('run_analysis_at_utc'))]))
+        lines.append('正式分析决策时钟：'+_line([('模式',clock.get('mode')),('正式截止UTC',clock.get('formal_decision_at_utc')),('独立审定UTC',clock.get('independent_review_at_utc')),('实际正式分析边界UTC',clock.get('current_decision_boundary_at_utc')),('B分析UTC',clock.get('B_analysis_at_utc'))]))
     if report.get('formal_as_of_reference') is not None:
         lines.append('AS_OF_REVIEWED_CUTOFF_NOT_CURRENT：历史审定时点只读参考，非当前A榜，不更新当前活动库存；完整历史参考见私人报告。')
     freshness=report.get('formal_source_current_freshness')or{}

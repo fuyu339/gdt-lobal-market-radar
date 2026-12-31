@@ -31,6 +31,7 @@ class FormalDecisionClock:
 
     def report(self):
         return {'mode':self.mode,'run_analysis_at_utc':self.run_at.isoformat(),
+                'current_decision_boundary_at_utc':self.run_at.isoformat(),
                 'formal_decision_at_utc':self.decision_at.isoformat(),
                 'independent_review_at_utc':None if self.independently_reviewed_at is None else self.independently_reviewed_at.isoformat(),
                 'market_cutoffs_utc':dict(self.market_cutoffs),'reason':self.reason,
