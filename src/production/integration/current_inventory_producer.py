@@ -219,11 +219,16 @@ def produce_actual_current_inventory(directory,*,assets,analysis_at,prior_state_
                         if source is not None:
                             from .current_v2_genesis_contexts import evaluate_actual_v2_genesis_asset,V2VerifiedGenesisAssetEvaluation
                             from src.production.__main__ import rule_hash
+                            prior_v2=None
+                            if prior_state_db is not None:
+                                from src.production.lifecycle.formal_v2_inventory_state import load_v2_seed_reference
+                                prior_v2=load_v2_seed_reference(prior_state_db,a)
                             g=evaluate_actual_v2_genesis_asset(source.frames,source.asset,snapshot_id=source.snapshot_id,cutoff=now,
                                 rules_hash=rule_hash(),
                                 genesis_request=source.genesis_request,genesis_evidence=source.genesis_evidence,
                                 freshness_evidence=source.freshness_evidence,catalog_clocks=source.catalog_clocks,slot_inputs=source.slot_inputs,
-                                slot_input_source=source.slot_input_source)
+                                slot_input_source=source.slot_input_source,native_calendar=source.native_calendar,
+                                prior_v2_seed_reference=prior_v2)
                             ev=g.get('actual_evaluation')
                             _need(g.get('status')=='ACTUAL_V2_GENESIS_ASSET_EVALUATED' and type(ev)is V2VerifiedGenesisAssetEvaluation,
                                   g.get('reason') or 'FORMAL_A_ACTUAL_GENESIS_EVALUATION_UNVERIFIED')

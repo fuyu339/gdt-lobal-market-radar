@@ -106,6 +106,36 @@ def _merge(head,new):
         need(cur['last_closed_at']>=old['last_closed_at'],'V2_STATE_SLOT_CLOCK_REGRESSED')
         allowed={'NO_BIRTH':{'NO_BIRTH'},'TERMINAL':{'TERMINAL'},'CURRENT':{'CURRENT','TERMINAL'},'PENDING':{'PENDING','CURRENT','TERMINAL'}}
         need(cur['kind'] in allowed[old['kind']],'V2_STATE_OLDER_EVENT_REOPENED_OR_REGRESSED')
+        if old['kind'] in ('TERMINAL','NO_BIRTH'):
+            need(cur['last_closed_at']==old['last_closed_at'],'V2_STATE_TERMINAL_OR_NEGATIVE_CLOCK_REWRITTEN')
+
+def _check_recomputed_reference(reference,*,lane,asset,rules,decision,slots):
+    """Compare independently replayed membership, not the prior hash as truth."""
+    if reference is None:return
+    need(type(reference)is dict and reference.get('current_verified')is False,
+         'V2_STATE_PRIOR_REFERENCE_INVALID')
+    if reference.get('status')=='V2_STATE_SEED_MISSING':
+        need(reference.get('payload')is None,'V2_STATE_PRIOR_REFERENCE_INVALID')
+        return
+    old=reference.get('payload')
+    need(reference.get('status')=='V2_STATE_PRIOR_CHECKPOINT_NEEDS_COMPLETE_INDEPENDENT_RECOMPUTATION'
+         and type(old)is dict and digest(old)==reference.get('payload_sha256')
+         and old.get('schema')==SCHEMA and old.get('lane')==lane and old.get('instrument_id')==asset
+         and old.get('rules_hash')==rules and iso(old['decision_at'])<=iso(decision)
+         and type(old.get('slots'))is dict,'V2_STATE_PRIOR_REFERENCE_SCOPE_OR_HASH_INVALID')
+    _merge(old,{'rules_hash':rules,'slots':slots})
+
+
+def verify_recomputed_prior_v2(proof,reference):
+    """Actual complete typed recomputation only; prior reference cannot grant it."""
+    from src.production.integration.current_v2_genesis_contexts import V2VerifiedGenesisCurrentContexts
+    need(type(proof)is V2VerifiedGenesisCurrentContexts and proof.source_lane==ACTUAL,
+         'V2_STATE_COMPLETE_ACTUAL_REPLAY_REQUIRED')
+    slots=_slots(proof.canonical_slot_states,market=iso(proof.market_as_of),
+                 event_digest=proof.event_state_sha256,active=proof.active_event_ids,terminal=proof.terminal_event_ids)
+    _check_recomputed_reference(reference,lane=ACTUAL,asset=proof.instrument_id,rules=proof.rules_hash,
+                                 decision=proof.decision_at,slots=slots)
+
 
 def _save(db,p):
     lane,a,at=p['lane'],p['instrument_id'],p['decision_at'];head,pin=_head(db,lane,a)

@@ -97,6 +97,7 @@ class V2GenesisAssetInputs:
     catalog_clocks:object
     slot_inputs:tuple=()
     slot_input_source:V2GenesisSlotInputSource|None=None
+    native_calendar:object|None=None
 
 def _canonical_states(req,review,local):
     by={s.slot_id:s for s in req['slots']}
@@ -121,10 +122,10 @@ def _blocked(reason):
             'actual_current_inventory_complete':False,'formal_exhaustive':False,'live_inventory_ready':False,
             'formal_A_board_complete':False,'M5':'LOCKED'}
 
-def _current_freshness(frames,request,evidence,cutoff):
+def _current_freshness(frames,request,evidence,cutoff,*,native_calendar=None):
     _need(type(evidence)is CurrentFreshnessEvidence and _utc(request.decision_at)==_utc(cutoff),
           'V2_GENESIS_CURRENT_INDEPENDENT_FRESHNESS_REQUIRED')
-    fresh=verify_actual_current_freshness(request,evidence)
+    fresh=verify_actual_current_freshness(request,evidence,native_calendar=native_calendar)
     _need(fresh.get('source_authority_verified')is True and fresh.get('actual_latest_market_verified')is True
           and _utc(fresh.get('analysis_at'))==_utc(cutoff) and _utc(fresh.get('market_as_of'))==_utc(request.market_as_of),
           'V2_GENESIS_CURRENT_ACTUAL_MARKET_UNVERIFIED')
@@ -183,7 +184,7 @@ def _select_genesis_slot_inputs(source,req,frames,asset,*,snapshot_id,cutoff,rul
               root=private_dir(Path(source.root)),pa_index=source.pa_index,freshness=freshness_evidence)
 
 def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,
-                                       freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None):
+                                       freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None,native_calendar=None):
     """Recompute all legally possible slots from official prewarmup empty root.
 
     Can return actual complete original CandidateInventory only here after:
@@ -197,11 +198,11 @@ def build_verified_v2_genesis_contexts(frames,asset,*,snapshot_id,cutoff,rules_h
         from src.production.__main__ import rule_hash
         _need(rules_hash==rule_hash(),'V2_GENESIS_CURRENT_FROZEN_RULES_HASH_MISMATCH')
         req=enumerate_actual_v2_genesis_requirements(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
-            genesis_request=genesis_request,genesis_evidence=genesis_evidence,catalog_clocks=catalog_clocks)
+            genesis_request=genesis_request,genesis_evidence=genesis_evidence,catalog_clocks=catalog_clocks,**({'native_calendar':native_calendar} if native_calendar is not None else {}))
         _need(req.get('status')=='ACTUAL_V2_GENESIS_REQUIREMENTS_VERIFIED' and req.get('requirements_verified')is True
               and req.get('source_authority_verified')is True and req.get('initial_pre_warmup_seed_verified')is True,
               'V2_GENESIS_ACTUAL_COMPLETE_HISTORICAL_REQUIREMENTS_UNVERIFIED')
-        _current_freshness(frames,genesis_request,freshness_evidence,cutoff)
+        _current_freshness(frames,genesis_request,freshness_evidence,cutoff,native_calendar=native_calendar)
         if slot_input_source is not None:
             _need(type(slot_inputs)is tuple and not slot_inputs,'V2_GENESIS_MULTIPLE_SLOT_INPUT_SOURCES_FORBIDDEN')
             slot_inputs=_select_genesis_slot_inputs(slot_input_source,req,frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,
@@ -312,19 +313,24 @@ def _evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,context
     return a,method_states,plans,result
 
 def evaluate_actual_v2_genesis_asset(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,
-                                      freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None):
+                                      freshness_evidence,catalog_clocks,slot_inputs=(),slot_input_source=None,native_calendar=None,prior_v2_seed_reference=None):
     """Executable separate V2 actual asset evaluation through original rules.
 
     Always reconstruct complete typed contexts from actual evidence in this
     process. No accepting caller-passed context or result. An asset-level
     result is not a complete global/ETF A board or a V1 replay receipt.
     """
-    built=build_verified_v2_genesis_contexts(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,
-        genesis_request=genesis_request,genesis_evidence=genesis_evidence,freshness_evidence=freshness_evidence,
-        catalog_clocks=catalog_clocks,slot_inputs=slot_inputs,slot_input_source=slot_input_source)
-    if built.get('status')!='ACTUAL_V2_COMPLETE_GENESIS_CURRENT_CONTEXTS':return built
-    full=built['verified_contexts']
     try:
+        # Single unified production entry: rebuild from independently
+        # registered source and check past canonical membership *before*
+        # evaluating original adapter/rank plans. No V1 replay fabrication.
+        from .current_inventory_contexts import build_verified_current_contexts
+        from types import SimpleNamespace
+        source=V2GenesisAssetInputs(frames,asset,snapshot_id,genesis_request,genesis_evidence,
+             freshness_evidence,catalog_clocks,slot_inputs,slot_input_source,native_calendar)
+        full=build_verified_current_contexts(SimpleNamespace(snapshot_id=snapshot_id,rules_hash=rules_hash),None,
+            asset=asset,frames=frames,analysis_at=cutoff,complete_source=source,
+            prior_v2_seed_reference=prior_v2_seed_reference)
         a,method_states,plans,result=_evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,full.contexts,full.pending_methods,synthetic=False)
         typed=V2VerifiedGenesisAssetEvaluation(full,a,method_states,tuple(plans),result)
         return {'actual_evaluation':typed,'status':'ACTUAL_V2_GENESIS_ASSET_EVALUATED','instrument_id':asset['instrument_id'],'snapshot_id':snapshot_id,
@@ -359,7 +365,7 @@ def evaluate_actual_v2_genesis_current_pool(entries,*,authorized_assets,cutoff,r
                   all(a.get(k)==v for k,v in bases[aid].items()),'V2_GENESIS_POOL_ASSET_DUPLICATE_OR_SCOPE_MISMATCH')
             r=evaluate_actual_v2_genesis_asset(e.frames,a,snapshot_id=e.snapshot_id,cutoff=c,rules_hash=rules_hash,
                 genesis_request=e.genesis_request,genesis_evidence=e.genesis_evidence,freshness_evidence=e.freshness_evidence,
-                catalog_clocks=e.catalog_clocks,slot_inputs=e.slot_inputs,slot_input_source=e.slot_input_source)
+                catalog_clocks=e.catalog_clocks,slot_inputs=e.slot_inputs,slot_input_source=e.slot_input_source,native_calendar=e.native_calendar)
             ev=r.get('actual_evaluation')
             if (r.get('status')!='ACTUAL_V2_GENESIS_ASSET_EVALUATED' or type(ev)is not V2VerifiedGenesisAssetEvaluation):
                 bad[aid]=r.get('reason','V2_GENESIS_ASSET_EVALUATION_UNVERIFIED');continue
@@ -469,7 +475,7 @@ def assess_verified_v2_genesis_evaluation(item,canonical_base,cutoff):
           and combined==item.asset_decision,'V2_GENESIS_CONSUMER_ORIGINAL_FROZEN_ASSESSMENT_MISMATCH')
     return combined
 
-def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None,synthetic_gb_requests=None):
+def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_gr_requests=None,synthetic_pa_inputs=None,synthetic_gb_requests=None,prior_synthetic_reference=None):
     """Original end-to-end genesis requirements -> original adapters -> rank.
 
     All market authority, actual A status and entries remain absent. The
@@ -481,6 +487,13 @@ def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,offici
     if base.get('status')!='SYNTHETIC_FULL_GENESIS_CONTEXT_SCOPE_REHEARSED_ONLY':return base
     try:
         from src.production.decisions import rank_boards
+        if prior_synthetic_reference is not None:
+            from src.production.lifecycle.formal_v2_inventory_state import _slots,_check_recomputed_reference,iso
+            l=base['local_candidates']
+            slots=_slots(base['synthetic_canonical_slot_states'],market=iso(market_as_of),event_digest=l.event_state_sha256,
+                         active=l.active_event_ids,terminal=l.terminal_event_ids)
+            _check_recomputed_reference(prior_synthetic_reference,lane='SYNTHETIC_ONLY',asset=asset['instrument_id'],
+                                        rules=rules_hash,decision=cutoff,slots=slots)
         a,m,plans,result=_evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,
             base['synthetic_contexts'],base['synthetic_pending_methods'],synthetic=True)
         _need(a.get('pool') in ('global','etf','reserve'),'V2_GENESIS_SYNTHETIC_POOL_SCOPE_REQUIRED')

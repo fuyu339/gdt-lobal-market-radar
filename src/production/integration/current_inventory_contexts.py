@@ -415,13 +415,33 @@ def _prior_seed_reference(reference,*,asset,rules_hash,analysis_at):
         _event(e,asset['instrument_id'],tf,last)
     return 'FORMAL_A_CURRENT_PRIOR_SEED_REFERENCE_VALID_NEEDS_INDEPENDENT_V2_REPLAY'
 
-def build_verified_current_contexts(group,requirements,*,asset,frames,analysis_at,slot_inputs=(),catalog_clocks=None,prior_seed_reference=None):
+def build_verified_current_contexts(group,requirements,*,asset,frames,analysis_at,slot_inputs=(),catalog_clocks=None,prior_seed_reference=None,complete_source=None,prior_v2_seed_reference=None):
     """Actual A consumer entry; no caller proof can set complete seed.
 
     Existing product has no source-independent, complete immutable earlier
     V2 active-event replay producer. Keep V1 runner contract unchanged and
     don't create CandidateInventory/VerifiedAssetContexts from partial data.
     """
+    if complete_source is not None:
+        # Complete source is raw typed evidence, not a caller-asserted
+        # CandidateInventory, prior result JSON, or a rolling requirement map.
+        from .current_v2_genesis_contexts import V2GenesisAssetInputs,build_verified_v2_genesis_contexts
+        _need(type(complete_source)is V2GenesisAssetInputs and complete_source.asset==asset
+              and complete_source.snapshot_id==group.snapshot_id and complete_source.frames is frames
+              and requirements is None and catalog_clocks is None and not slot_inputs
+              and prior_seed_reference is None,'V2_CURRENT_COMPLETE_SOURCE_SCOPE_OR_MIXED_LANE')
+        built=build_verified_v2_genesis_contexts(frames,asset,snapshot_id=group.snapshot_id,
+            cutoff=analysis_at,rules_hash=group.rules_hash,genesis_request=complete_source.genesis_request,
+            genesis_evidence=complete_source.genesis_evidence,freshness_evidence=complete_source.freshness_evidence,
+            catalog_clocks=complete_source.catalog_clocks,slot_inputs=complete_source.slot_inputs,
+            slot_input_source=complete_source.slot_input_source,native_calendar=complete_source.native_calendar)
+        _need(built.get('status')=='ACTUAL_V2_COMPLETE_GENESIS_CURRENT_CONTEXTS',
+              built.get('reason','V2_CURRENT_COMPLETE_SOURCE_REPLAY_UNVERIFIED'))
+        proof=built['verified_contexts']
+        from src.production.lifecycle.formal_v2_inventory_state import verify_recomputed_prior_v2
+        verify_recomputed_prior_v2(proof,prior_v2_seed_reference)
+        return proof
+    _need(prior_v2_seed_reference is None,'V2_CURRENT_PRIOR_WITHOUT_COMPLETE_SOURCE_REPLAY')
     seed_reason=_prior_seed_reference(prior_seed_reference,asset=asset,rules_hash=group.rules_hash,analysis_at=analysis_at)
     if catalog_clocks is not None:
         review=audit_actual_v2_slot_coverage(frames,asset,snapshot_id=group.snapshot_id,cutoff=analysis_at,
