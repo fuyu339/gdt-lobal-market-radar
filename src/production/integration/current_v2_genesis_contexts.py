@@ -487,13 +487,11 @@ def rehearse_v2_genesis_rank(frames,asset,*,snapshot_id,cutoff,rules_hash,offici
     if base.get('status')!='SYNTHETIC_FULL_GENESIS_CONTEXT_SCOPE_REHEARSED_ONLY':return base
     try:
         from src.production.decisions import rank_boards
-        if prior_synthetic_reference is not None:
-            from src.production.lifecycle.formal_v2_inventory_state import _slots,_check_recomputed_reference,iso
-            l=base['local_candidates']
-            slots=_slots(base['synthetic_canonical_slot_states'],market=iso(market_as_of),event_digest=l.event_state_sha256,
-                         active=l.active_event_ids,terminal=l.terminal_event_ids)
-            _check_recomputed_reference(prior_synthetic_reference,lane='SYNTHETIC_ONLY',asset=asset['instrument_id'],
-                                        rules=rules_hash,decision=cutoff,slots=slots)
+        from src.production.lifecycle.formal_v2_inventory_state import verify_recomputed_slot_continuity
+        l=base['local_candidates']
+        verify_recomputed_slot_continuity(base['synthetic_canonical_slot_states'],prior_synthetic_reference,
+            lane=l.source_lane,asset=asset['instrument_id'],rules=rules_hash,decision=cutoff,market=market_as_of,
+            event_digest=l.event_state_sha256,active=l.active_event_ids,terminal=l.terminal_event_ids)
         a,m,plans,result=_evaluate_original_complete_contexts(frames,asset,snapshot_id,cutoff,
             base['synthetic_contexts'],base['synthetic_pending_methods'],synthetic=True)
         _need(a.get('pool') in ('global','etf','reserve'),'V2_GENESIS_SYNTHETIC_POOL_SCOPE_REQUIRED')

@@ -126,15 +126,30 @@ def _check_recomputed_reference(reference,*,lane,asset,rules,decision,slots):
     _merge(old,{'rules_hash':rules,'slots':slots})
 
 
+def verify_recomputed_slot_continuity(states,reference,*,lane,asset,rules,decision,market,event_digest,active,terminal):
+    """Shared actual/synthetic post-replay gate; never an authority producer.
+
+    The calling actual path must first reconstruct a complete independently
+    verified source context. The explicitly synthetic rehearsal must first
+    run all original slot evaluators. This gate validates the same typed
+    canonical membership and prior continuity in both paths, returning no
+    qualification flag or result that a caller could promote to actual.
+    """
+    need(lane in (ACTUAL,SYNTHETIC) and type(asset)is str and bool(asset)
+         and SHA.fullmatch(rules or '') and iso(market)<=iso(decision),
+         'V2_STATE_RECOMPUTED_MEMBERSHIP_SCOPE_INVALID')
+    slots=_slots(states,market=iso(market),event_digest=event_digest,active=active,terminal=terminal)
+    _check_recomputed_reference(reference,lane=lane,asset=asset,rules=rules,decision=decision,slots=slots)
+
+
 def verify_recomputed_prior_v2(proof,reference):
     """Actual complete typed recomputation only; prior reference cannot grant it."""
     from src.production.integration.current_v2_genesis_contexts import V2VerifiedGenesisCurrentContexts
     need(type(proof)is V2VerifiedGenesisCurrentContexts and proof.source_lane==ACTUAL,
          'V2_STATE_COMPLETE_ACTUAL_REPLAY_REQUIRED')
-    slots=_slots(proof.canonical_slot_states,market=iso(proof.market_as_of),
-                 event_digest=proof.event_state_sha256,active=proof.active_event_ids,terminal=proof.terminal_event_ids)
-    _check_recomputed_reference(reference,lane=ACTUAL,asset=proof.instrument_id,rules=proof.rules_hash,
-                                 decision=proof.decision_at,slots=slots)
+    verify_recomputed_slot_continuity(proof.canonical_slot_states,reference,lane=ACTUAL,
+        asset=proof.instrument_id,rules=proof.rules_hash,decision=proof.decision_at,market=proof.market_as_of,
+        event_digest=proof.event_state_sha256,active=proof.active_event_ids,terminal=proof.terminal_event_ids)
 
 
 def _save(db,p):

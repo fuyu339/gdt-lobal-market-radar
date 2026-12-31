@@ -7,6 +7,8 @@ from tests.test_v2_genesis_rank_rehearsal import fixture,H
 from src.production.integration.current_v2_genesis_contexts import rehearse_v2_genesis_context_scope,rehearse_v2_genesis_rank,evaluate_actual_v2_genesis_asset
 from src.production.lifecycle.formal_v2_inventory_state import _slots,_check_recomputed_reference,SCHEMA
 from src.production.lifecycle.formal_current_inventory_state import digest,iso
+from src.production.lifecycle import formal_v2_inventory_state as state
+from unittest.mock import patch
 
 class P01Continuation(unittest.TestCase):
     def test_recomputed_pending_old_slot_becomes_current_and_negative_stays(self):
@@ -22,7 +24,14 @@ class P01Continuation(unittest.TestCase):
         payload={'schema':SCHEMA,'lane':'SYNTHETIC_ONLY','instrument_id':a['instrument_id'],'decision_at':p.isoformat(),'rules_hash':H,'slots':slots}
         def ref(data):return {'status':'V2_STATE_PRIOR_CHECKPOINT_NEEDS_COMPLETE_INDEPENDENT_RECOMPUTATION','current_verified':False,'payload':data,'payload_sha256':digest(data)}
         args=dict(snapshot_id='fixture',cutoff=c,rules_hash=H,official_inception_at=start,market_as_of=m,synthetic_snapshots=clocks,synthetic_gr_requests={s.slot_id:(q,)})
-        out=rehearse_v2_genesis_rank(f,a,**args,prior_synthetic_reference=ref(payload))
+        # Observe (never replace) the exact typed post-replay gate that the
+        # real current contexts builder also invokes. The complete synthetic
+        # proof remains synthetic through the original adapter and rank.
+        with patch.object(state,'verify_recomputed_slot_continuity',wraps=state.verify_recomputed_slot_continuity) as gate:
+            out=rehearse_v2_genesis_rank(f,a,**args,prior_synthetic_reference=ref(payload))
+            gate.assert_called_once()
+            self.assertEqual(gate.call_args.kwargs['lane'],'SYNTHETIC_ONLY')
+
         self.assertEqual(out['status'],'SYNTHETIC_GENESIS_ORIGINAL_ADAPTER_COMBINE_RANK_REHEARSED_ONLY',out.get('reason'))
         self.assertEqual(out['synthetic_ranking']['counts']['global_opportunities'],1)
         self.assertFalse(out['actual_current_inventory_complete']);self.assertIsNone(out['actual_ranking'])
@@ -53,3 +62,15 @@ class P01Continuation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'SCOPE_OR_HASH_INVALID'):
             _check_recomputed_reference(ref(payload),lane='ACTUAL_REVIEW_ONLY',asset=a['instrument_id'],rules=H,decision=c,slots=new_slots)
         print('OLD_IDENTITY_MISMATCH_OMISSION_TERMINAL_REOPEN_SYNTHETIC_PROMOTION_REJECTED')
+
+    def test_actual_complete_source_entry_does_not_promote_synthetic_replay(self):
+        from src.production.__main__ import rule_hash
+        f,a,start,m,c,clocks,s,q=fixture()
+        with patch.object(state,'verify_recomputed_slot_continuity',wraps=state.verify_recomputed_slot_continuity) as gate:
+            bad=evaluate_actual_v2_genesis_asset(f,a,snapshot_id='fixture',cutoff=c,rules_hash=rule_hash(),
+                genesis_request=None,genesis_evidence=None,freshness_evidence=None,catalog_clocks=clocks)
+            gate.assert_not_called()
+        self.assertEqual(bad['status'],'BLOCKED')
+        self.assertIsNone(bad['actual_evaluation'])
+        self.assertFalse(bad['formal_A_board_complete'])
+        print('ACTUAL_SHARED_PRODUCTION_ENTRY_BLOCKS_UNREGISTERED_SYNTHETIC_SOURCE_BEFORE_CONTINUITY')
