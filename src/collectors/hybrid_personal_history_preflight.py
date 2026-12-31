@@ -62,14 +62,16 @@ def verified_scopes(grant_raw, provider_evidence, retention_evidence, review_raw
         if asset not in ASSETS or set(scope) != {'symbol','periods'} or scope['symbol'] != ASSETS[asset] or not isinstance(scope['periods'],dict) or not scope['periods']:
             raise ValueError('HISTORY_SCOPE_ASSET')
         for period,window in scope['periods'].items():
-            if period not in PERIODS or set(window) != {'first','last','native_calendar_sha256'} or not isinstance(window['native_calendar_sha256'],str) or not HEX.fullmatch(window['native_calendar_sha256']):
+            if period not in PERIODS or set(window) != {'first','last','native_calendar_sha256','max_rows_per_request'} or not isinstance(window['native_calendar_sha256'],str) or not HEX.fullmatch(window['native_calendar_sha256']):
                 raise ValueError('HISTORY_SCOPE_PERIOD')
+            if type(window['max_rows_per_request']) is not int or not 2<=window['max_rows_per_request']<=5000:
+                raise ValueError('HISTORY_PAGE_LIMIT')
             lo,hi=map(lambda x:label(period,x),(window['first'],window['last']))
             if lo>hi or hi>=now.astimezone(UTC) or lo<now.astimezone(UTC)-timedelta(days=3660):
                 raise ValueError('HISTORY_RANGE')
     return g, digest(grant_raw)
 
-def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attempts, now, local_rolling_reserved, provider_daily_used, reserve_credits, remaining_seconds):
+def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attempts, now, local_rolling_reserved, provider_daily_used, reserve_credits, remaining_seconds, provider_usage_observed_at):
     """Return bounded exact disjoint date ranges; unknown/rejected attempts also block.
 
     Caller supplies actual privately read meter totals and attempts, not estimates.
@@ -79,6 +81,9 @@ def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attemp
     grant,pin=verified_scopes(grant_raw,provider_evidence,retention_evidence,review_raw,now=now)
     if any(type(x) is not int or x < 0 for x in (local_rolling_reserved,provider_daily_used,reserve_credits,remaining_seconds)) or reserve_credits<10:
         raise ValueError('HISTORY_BUDGET')
+    usage_at=utc(provider_usage_observed_at)
+    if usage_at.date()!=now.astimezone(UTC).date() or not timedelta(0)<=now-usage_at<=timedelta(minutes=5):
+        raise ValueError('HISTORY_PROVIDER_USAGE_EPOCH')
     attempts=tuple(attempts)
     if any(not isinstance(row,Mapping) or not {'asset','period','lower_label','upper_label'}<=set(row) for row in attempts):
         raise ValueError('HISTORY_ATTEMPT_LEDGER')
@@ -88,8 +93,8 @@ def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attemp
         time_budget+=1
     limit=min(credit_budget,time_budget)
     # Preserve native calendar labels as query bounds only: no OHLC, calendar or
-    # completeness is inferred from a date span. Conservative <=999 possible bars.
-    spans={'H4':timedelta(hours=4*998),'D1':timedelta(days=998),'W1':timedelta(days=7*998),'MN':timedelta(days=28*998)}
+    # completeness is inferred from a date span. Conservative fewer than the exact reviewed page limit.
+    steps={'H4':timedelta(hours=4),'D1':timedelta(days=1),'W1':timedelta(days=7),'MN':timedelta(days=28)}
     ranges=[]
     for asset in ASSETS:
         if asset not in grant['scopes']:continue
@@ -114,5 +119,5 @@ def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attemp
             if cursor<=hi:gaps.append((cursor,hi))
             for a,b in gaps:
                 while a<=b:
-                    end=min(b,a+spans[period]);ranges.append({'asset':asset,'symbol':ASSETS[asset],'period':period,'lower_label':format_label(period,a),'upper_label':format_label(period,end),'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'executable':False});a=end+unit
+                    end=min(b,a+steps[period]*(w['max_rows_per_request']-2));ranges.append({'asset':asset,'symbol':ASSETS[asset],'period':period,'lower_label':format_label(period,a),'upper_label':format_label(period,end),'reviewed_max_rows_per_request':w['max_rows_per_request'],'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'executable':False});a=end+unit
     return {'status':'OFFLINE_HISTORY_PREFLIGHT_ONLY','pending_pages':len(ranges),'pages':ranges[:limit],'deferred_pages':max(0,len(ranges)-limit),'price_credit_budget':credit_budget,'time_credit_budget':time_budget,'market_API_calls':0,'source_validation':'NOT_RUN','live_transport':'NOT_IMPLEMENTED'}
