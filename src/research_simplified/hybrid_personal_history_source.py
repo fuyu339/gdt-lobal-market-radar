@@ -24,12 +24,13 @@ def _query(page):
     if page['period']=='H4':args['timezone']='UTC'
     return args
 
-def _target_coverage(period,expected,observed,analysis_at,scope_first=None):
+def _target_coverage(period,expected,observed,analysis_at,scope_first=None,terminal=()):
     out={}
     for years in (7,10):
         begin=_years_before(analysis_at.astimezone(UTC),years).replace(hour=0,minute=0,second=0,microsecond=0)
         start=pre.format_label(period,begin);needed={x for x in expected if x>=start};available=needed&observed
-        out[str(years)]={'target_start':start,'reviewed_expected':len(needed),'reviewed_present':len(available),'reviewed_missing':len(needed-available),'scope_reaches_target_start':scope_first is not None and scope_first<=start,'status':'REVIEWED_LABELS_COMPLETE_ONLY' if needed and needed==available else 'REVIEWED_LABELS_INCOMPLETE','full_target_market_coverage':'NOT_PROVED'}
+        terminal_missing=(needed-available)&set(terminal);unresolved=needed-available-terminal_missing
+        out[str(years)]={'target_start':start,'reviewed_expected':len(needed),'reviewed_present':len(available),'reviewed_missing':len(needed-available),'reviewed_terminal_unavailable':len(terminal_missing),'unresolved_missing':len(unresolved),'scope_reaches_target_start':scope_first is not None and scope_first<=start,'status':'REVIEWED_LABELS_COMPLETE_ONLY' if needed and needed==available else ('REVIEWED_SCOPE_RESOLVED_WITH_UNAVAILABLE' if needed and not unresolved else 'REVIEWED_LABELS_INCOMPLETE'),'full_target_market_coverage':'NOT_PROVED'}
     return out
 
 class HistorySource:
@@ -58,15 +59,17 @@ class HistorySource:
             # Inspect non-price metadata first; on wrong/expired prior grants
             # do not retrieve their response BLOB or normalized prices.
             page=json.loads(planjson,object_pairs_hook=intake._unique)
-            if page.get('grant_sha256')!=pin:raise ValueError('HISTORY_READ_PRIOR_GRANT_REVIEW_REQUIRED')
+            _,original,original_pin,original_cals=self.registration.for_pin(page.get('grant_sha256'))
+            ow=original['scopes'][asset]['periods'][period]
+            original_calendar=original_cals[asset,period]
             a,b=pre.label(period,lo),pre.label(period,hi)
             if a>b or (last is not None and a<=last):raise ValueError('HISTORY_READ_ATTEMPT_OVERLAP')
             last=b;observed_attempts.append((lo,hi,status))
-            wanted={'asset':asset,'symbol':grant['scopes'][asset]['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':w['max_rows_per_request'],'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'executable':False}
-            if page!=wanted or not w['first']<=lo<=hi<=w['last'] or (period in intake.MINIMUM and hi>=intake.MINIMUM[period]):raise ValueError('HISTORY_READ_SCOPE')
+            wanted={'asset':asset,'symbol':grant['scopes'][asset]['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':ow['max_rows_per_request'],'grant_sha256':original_pin,'native_calendar_sha256':ow['native_calendar_sha256'],'executable':False}
+            if page!=wanted or not ow['first']<=lo<=hi<=ow['last'] or not w['first']<=lo<=hi<=w['last'] or (period in intake.MINIMUM and hi>=intake.MINIMUM[period]):raise ValueError('HISTORY_READ_SCOPE')
             if sid!=pre.digest(ex.canonical({k:v for k,v in page.items() if k not in ('grant_sha256','executable')})):raise ValueError('HISTORY_READ_PLAN_PIN')
             t=pre.utc(attempted)
-            if not pre.utc(grant['valid_from_utc'])<=t<pre.utc(grant['valid_until_utc']) or t>analysis_at:raise ValueError('HISTORY_READ_ATTEMPT_CLOCK')
+            if not pre.utc(original['valid_from_utc'])<=t<pre.utc(original['valid_until_utc']) or t>analysis_at:raise ValueError('HISTORY_READ_ATTEMPT_CLOCK')
             if status not in ('CAPTURED','CAPTURED_PARTIAL'):
                 # Unknown or rejected attempts remain visible and cannot be
                 # silently turned into accepted observations.
@@ -77,23 +80,29 @@ class HistorySource:
             cap=q.execute('SELECT receipt_json,raw FROM history_v2_captures WHERE scope_id=?',(sid,)).fetchone()
             if cap is None:raise ValueError('HISTORY_READ_CAPTURE_MISSING')
             r=json.loads(cap[0],object_pairs_hook=intake._unique);raw=cap[1];received=pre.utc(r['received_at_utc'])
-            if not t<=received<=analysis_at or received>=pre.utc(grant['valid_until_utc']):raise ValueError('HISTORY_READ_CAPTURE_CLOCK')
+            if not t<=received<=analysis_at or received>=pre.utc(original['valid_until_utc']):raise ValueError('HISTORY_READ_CAPTURE_CLOCK')
             if (r.get('schema'),r.get('provider'),r.get('page'),r.get('request'),r.get('body_sha256'),r.get('actual_current_market_qualification'),r.get('adapter_status'))!=('GDT_PRIVATE_NATIVE_HISTORY_RECEIPT_V1',pre.PROVIDER,page,_query(page),pre.digest(raw),False,'REGISTERED_PRIVATE_NATIVE_HISTORY_CAPTURE'):
                 raise ValueError('HISTORY_READ_RECEIPT_BINDING')
-            rows,gaps=ex._rows(raw,page,(zone,expected),received)
+            rows,gaps=ex._rows(raw,page,original_calendar,received,allow_empty=True)
             if r.get('rows_sha256')!=pre.digest(ex.canonical(rows)) or r.get('missing_labels')!=gaps or status!=('CAPTURED_PARTIAL' if gaps else 'CAPTURED') or rows!=q.execute('SELECT source_label,o,h,l,c FROM history_v2_rows WHERE scope_id=? ORDER BY source_label',(sid,)).fetchall():raise ValueError('HISTORY_READ_ROW_PARITY')
             for row in rows:
                 if row[0] in accepted:raise ValueError('HISTORY_READ_ROW_OVERLAP')
                 accepted[row[0]]=row[1:]
             missing.update(gaps);captures.append(received);receipts.append(pre.digest(cap[0].encode()))
+        from src.collectors import hybrid_personal_history_lifecycle as life
+        retry_rows,retry_status,retry_pins,retry_captures=life.read_retry_rows(q,self.registration,asset,period,as_of=analysis_at,clock=self.clock)
+        if set(accepted)&set(retry_rows):raise ValueError('HISTORY_READ_RETRY_DUPLICATE_ROW')
+        accepted.update(retry_rows);receipts.extend(retry_pins);captures.extend(retry_captures);missing.difference_update(retry_rows)
+        earliest=self.registration.availability.get((asset,period),{}).get('earliest_label')
         labels=sorted(accepted);expected_closed={l for l,v in expected.items() if v<=analysis_at}
+        terminal={l for l in expected_closed if earliest and l<earliest}|{l for l,s in retry_status.items() if s=='UNAVAILABLE_CONFIRMED_EMPTY_AFTER_RETRY'}
         numeric=[tuple(map(float,accepted[l]))+(True,) for l in labels]
         if any(not all(math.isfinite(x) for x in row[:4]) for row in numeric):raise ValueError('HISTORY_READ_NONFINITE_FLOAT')
         frame=pd.DataFrame(numeric,index=pd.DatetimeIndex([pre.label(period,l) for l in labels],tz=UTC),columns=['open','high','low','close','is_closed'])
         # Exact price text digest supports >10000 historical observations
         # without weakening frozen current-frame admission caps.
         pin_rows=pre.digest(ex.canonical([[l,*accepted[l]] for l in labels]))
-        return {'status':'HISTORY_READ_VERIFIED_PARTIAL' if labels else 'HISTORY_READ_NO_CAPTURE','asset':asset,'period':period,'frame':frame,'price_texts':accepted,'row_sha256':pin_rows,'receipt_sha256s':tuple(receipts),'capture_at':max(captures).isoformat() if captures else None,'available_rows':len(labels),'first_label':labels[0] if labels else None,'last_label':labels[-1] if labels else None,'reviewed_closed_labels':expected_closed,'analysis_at':analysis_at.isoformat(),'reviewed_scope_first':w['first'],'target_reviewed_coverage':_target_coverage(period,expected_closed,set(labels),analysis_at,w['first']),'reviewed_expected_closed_labels':len(expected_closed),'reviewed_missing_labels':len(expected_closed-set(labels)),'recorded_page_missing_labels':len(missing),'attempted_ranges':len(observed_attempts),'unknown_or_rejected_ranges':sum(s not in ('CAPTURED','CAPTURED_PARTIAL') for _,_,s in observed_attempts),'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'source_timezone':zone,'label_semantics':'UTC_START' if period=='H4' else 'SOURCE_NOMINAL_DATE_NOT_ACTUAL_PUBLICATION','formal_qualification':False,'current_history_target_years':7,'long_term_history_target_years':10,'reviewed_range_is_not_full_market_history':True}
+        return {'status':'HISTORY_READ_VERIFIED_PARTIAL' if labels else 'HISTORY_READ_NO_CAPTURE','asset':asset,'period':period,'frame':frame,'price_texts':accepted,'row_sha256':pin_rows,'receipt_sha256s':tuple(receipts),'capture_at':max(captures).isoformat() if captures else None,'available_rows':len(labels),'first_label':labels[0] if labels else None,'last_label':labels[-1] if labels else None,'reviewed_closed_labels':expected_closed,'reviewed_terminal_labels':terminal,'analysis_at':analysis_at.isoformat(),'reviewed_scope_first':w['first'],'target_reviewed_coverage':_target_coverage(period,expected_closed,set(labels),analysis_at,w['first'],terminal),'reviewed_expected_closed_labels':len(expected_closed),'reviewed_missing_labels':len(expected_closed-set(labels)),'recorded_page_missing_labels':len(missing),'retry_status_counts':{s:list(retry_status.values()).count(s) for s in set(retry_status.values())},'source_unavailable_reviewed_labels':sum(l<earliest for l in expected_closed) if earliest else 0,'source_earliest_reviewed_label':earliest,'attempted_ranges':len(observed_attempts),'unknown_or_rejected_ranges':sum(s not in ('CAPTURED','CAPTURED_PARTIAL') for _,_,s in observed_attempts),'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'source_timezone':zone,'label_semantics':'UTC_START' if period=='H4' else 'SOURCE_NOMINAL_DATE_NOT_ACTUAL_PUBLICATION','formal_qualification':False,'current_history_target_years':7,'long_term_history_target_years':10,'reviewed_range_is_not_full_market_history':True}
 
 def prepare_older_prefix(v1,history):
     """Construct a separate merged private frame, never a fake V1 proof.
@@ -114,7 +123,7 @@ def prepare_older_prefix(v1,history):
     if not merged.index.is_monotonic_increasing or not merged.index.is_unique or _frame_digest(merged.iloc[-250:])[1]!=tail:raise ValueError('HISTORY_PREFIX_TAIL_CHANGED')
     reviewed=history.get('reviewed_closed_labels',set())
     observed={pre.format_label(period,t.to_pydatetime()) for t in merged.index}
-    return {'status':'HISTORY_OLDER_PREFIX_PREPARED_SEPARATELY','merged_frame':merged,'unchanged_trailing250_sha256':tail,'history_rows':len(hf),'merged_rows':len(merged),'combined_reviewed_expected_labels':len(reviewed),'combined_reviewed_missing_labels':len(reviewed-observed),'combined_target_reviewed_coverage':_target_coverage(period,reviewed,observed,pre.utc(history['analysis_at']),history.get('reviewed_scope_first')),'first_label':merged.index[0].isoformat(),'last_label':merged.index[-1].isoformat(),'native_receipts':history['receipt_sha256s'],'v1_receipts':tuple(v1['receipt_sha256s']),'formal_qualification':False,'v1_higher_proof_replaced':False,'historical_science_admission':'NOT_RUN'}
+    return {'status':'HISTORY_OLDER_PREFIX_PREPARED_SEPARATELY','merged_frame':merged,'unchanged_trailing250_sha256':tail,'history_rows':len(hf),'merged_rows':len(merged),'combined_reviewed_expected_labels':len(reviewed),'combined_reviewed_missing_labels':len(reviewed-observed),'combined_target_reviewed_coverage':_target_coverage(period,reviewed,observed,pre.utc(history['analysis_at']),history.get('reviewed_scope_first'),history.get('reviewed_terminal_labels',())),'first_label':merged.index[0].isoformat(),'last_label':merged.index[-1].isoformat(),'native_receipts':history['receipt_sha256s'],'v1_receipts':tuple(v1['receipt_sha256s']),'formal_qualification':False,'v1_higher_proof_replaced':False,'historical_science_admission':'NOT_RUN'}
 
 def inventory(q,source,asset,v1_scopes,*,analysis_at):
     """Price-free private diagnostic only; optional core seam does not affect ranks."""
@@ -122,7 +131,7 @@ def inventory(q,source,asset,v1_scopes,*,analysis_at):
     for period in pre.PERIODS:
         try:
             h=source.load(q,asset,period,analysis_at=analysis_at)
-            item={k:v for k,v in h.items() if k not in ('frame','price_texts','receipt_sha256s','reviewed_closed_labels')}
+            item={k:v for k,v in h.items() if k not in ('frame','price_texts','receipt_sha256s','reviewed_closed_labels','reviewed_terminal_labels')}
             if period in ('D1','H4') and period in v1_scopes:
                 merged=prepare_older_prefix(v1_scopes[period],h)
                 item['prefix']={k:v for k,v in merged.items() if k not in ('merged_frame','native_receipts','v1_receipts')}

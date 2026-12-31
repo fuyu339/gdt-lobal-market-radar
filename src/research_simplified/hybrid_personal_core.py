@@ -359,6 +359,14 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     analysis_at=analysis_at or datetime.now(timezone.utc)
     require(analysis_at.tzinfo is not None and analysis_at<=datetime.now(timezone.utc),'PERSONAL_CORE_ANALYSIS_CLOCK')
     history_source=None;history_inventory=None
+    if private_history_store is None and backup_reference_day is not None:
+        # Verified local private backup registry only; no network or new key.
+        try:
+            from src.collectors.hybrid_personal_history_lifecycle import BackupRegistrationStore
+            from src.collectors.hybrid_personal_history_executor import REGISTRY
+            stored=BackupRegistrationStore(root/'personal-quota.sqlite')
+            if stored.names(REGISTRY)==[REGISTRY]:private_history_store=stored
+        except (ValueError,OSError,sqlite3.Error):pass
     if private_history_store is not None:
         from .hybrid_personal_history_source import HistorySource
         history_inventory={}

@@ -24,15 +24,13 @@ INTERVAL={'MN':'1month','W1':'1week','D1':'1day','H4':'4h'}
 
 def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
 
-def _registered(store,now):
-    matches=store.names(REGISTRY)
-    if not matches:return None
-    if matches!=[REGISTRY]:raise ValueError('HISTORY_REGISTRY_AMBIGUOUS')
-    obj=json.loads(store.get(REGISTRY),object_pairs_hook=intake._unique)
+def _pack_evidence(raw):
+    obj=json.loads(raw,object_pairs_hook=intake._unique)
     names=('grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64')
     if set(obj)!=set(names)|{'schema'} or obj['schema']!='GDT_PRIVATE_HISTORY_RANGE_REGISTRATION_V1':raise ValueError('HISTORY_REGISTRY_SHAPE')
-    evidence=tuple(base64.b64decode(obj[k],validate=True) for k in names)
-    grant,pin=pre.verified_scopes(*evidence,now=now)
+    return tuple(base64.b64decode(obj[k],validate=True) for k in names)
+
+def _calendars(store,grant):
     calendars={}
     for asset,scope in grant['scopes'].items():
         for period,w in scope['periods'].items():
@@ -54,14 +52,23 @@ def _registered(store,now):
                 expected[l]=close;prev=l;prev_close=close
             if min(expected)!=w['first'] or max(expected)!=w['last']:raise ValueError('HISTORY_NATIVE_CALENDAR_BOUNDS')
             calendars[asset,period]=(x['timezone'],expected)
-    return evidence,grant,pin,calendars
+    return calendars
 
-def _rows(raw,page,calendar,received):
+def _registered(store,now):
+    from . import hybrid_personal_history_lifecycle as life
+    matches=store.names(REGISTRY)
+    if not matches:return None
+    if matches!=[REGISTRY]:raise ValueError('HISTORY_REGISTRY_AMBIGUOUS')
+    evidence=_pack_evidence(store.get(REGISTRY));grant,pin=pre.verified_scopes(*evidence,now=now)
+    calendars=_calendars(store,grant)
+    return life.registration(store,evidence,grant,pin,calendars,now,read_pack=_pack_evidence,read_calendars=_calendars)
+
+def _rows(raw,page,calendar,received,*,allow_empty=False):
     """Verify exact reviewed provider native labels/close times and finite OHLC."""
     if type(raw)is not bytes or not 0<len(raw)<=intake.MAX_BYTES:raise ValueError('HISTORY_BODY')
     zone,expected=calendar;x=json.loads(raw,object_pairs_hook=intake._unique,parse_float=str,parse_int=str)
     meta=x.get('meta',{});values=x.get('values')
-    if x.get('status')!='ok' or (meta.get('symbol'),meta.get('interval'))!=(page['symbol'],INTERVAL[page['period']]) or meta.get('timezone',meta.get('exchange_timezone'))!=zone or not isinstance(values,list) or not 0<len(values)<page['reviewed_max_rows_per_request']:
+    if x.get('status')!='ok' or (meta.get('symbol'),meta.get('interval'))!=(page['symbol'],INTERVAL[page['period']]) or meta.get('timezone',meta.get('exchange_timezone'))!=zone or not isinstance(values,list) or not (0 if allow_empty else 1)<=len(values)<page['reviewed_max_rows_per_request']:
         raise ValueError('HISTORY_RESPONSE_SCOPE')
     accepted=[];prior=None
     for row in values:
@@ -82,9 +89,9 @@ def verify_archive(q,registered):
     _,_,pin,calendars=registered;observed=0
     for sid,plan_json,status,receipt_json,raw in q.execute("SELECT a.scope_id,a.plan_json,a.status,c.receipt_json,c.raw FROM history_v2_attempts a JOIN history_v2_captures c USING(scope_id)"):
         page=json.loads(plan_json,object_pairs_hook=intake._unique);receipt=json.loads(receipt_json,object_pairs_hook=intake._unique)
-        if page['grant_sha256']!=pin:raise ValueError('HISTORY_ARCHIVE_OLDER_GRANT_REVIEW_REQUIRED')
+        _,_,_,original_cals=registered.for_pin(page['grant_sha256'])
         if receipt['page']!=page or receipt['body_sha256']!=pre.digest(raw):raise ValueError('HISTORY_ARCHIVE_BINDING')
-        rows,missing=_rows(raw,page,calendars[page['asset'],page['period']],pre.utc(receipt['received_at_utc']))
+        rows,missing=_rows(raw,page,original_cals[page['asset'],page['period']],pre.utc(receipt['received_at_utc']),allow_empty=True)
         if receipt['rows_sha256']!=pre.digest(canonical(rows)) or receipt['missing_labels']!=missing or status!=('CAPTURED_PARTIAL' if missing else 'CAPTURED'):raise ValueError('HISTORY_ARCHIVE_ROW_PIN')
         if rows!=q.execute('SELECT source_label,o,h,l,c FROM history_v2_rows WHERE scope_id=? ORDER BY source_label',(sid,)).fetchall():raise ValueError('HISTORY_ARCHIVE_ROW_PARITY')
         observed+=len(rows)
@@ -99,7 +106,7 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
     """
     result={'status':'HISTORY_V2_DISABLED','actual_requests':0,'confirmed_http_200':0,'new_rows':0,'pages':[],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
     if enabled is not True:return result
-    if not callable(publish_intent) or type(max_seconds)is not int or not 60<=max_seconds<=1200 or type(reserve_credits)is not int or reserve_credits<30:raise ValueError('HISTORY_EXECUTION_BOUNDS')
+    if not callable(publish_intent) or type(max_seconds)is not int or not 60<=max_seconds<=5400 or type(reserve_credits)is not int or reserve_credits<30:raise ValueError('HISTORY_EXECUTION_BOUNDS')
     reg=_registered(store,now())
     if reg is None:return {**result,'status':'HISTORY_V2_NO_REVIEWED_REGISTRATION'}
     evidence,grant,pin,calendars=reg
@@ -112,6 +119,8 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
         q.executescript('''CREATE TABLE IF NOT EXISTS history_v2_attempts(scope_id TEXT PRIMARY KEY,asset TEXT NOT NULL,period TEXT NOT NULL,lower_label TEXT NOT NULL,upper_label TEXT NOT NULL,status TEXT NOT NULL,plan_json TEXT NOT NULL,attempted_at_utc TEXT NOT NULL,debit_id INTEGER NOT NULL REFERENCES debits(id));
         CREATE TABLE IF NOT EXISTS history_v2_captures(scope_id TEXT PRIMARY KEY REFERENCES history_v2_attempts(scope_id),receipt_json TEXT NOT NULL,raw BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS history_v2_rows(scope_id TEXT NOT NULL REFERENCES history_v2_captures(scope_id),source_label TEXT NOT NULL,o TEXT NOT NULL,h TEXT NOT NULL,l TEXT NOT NULL,c TEXT NOT NULL,PRIMARY KEY(scope_id,source_label));''')
+        from . import hybrid_personal_history_lifecycle as life
+        life.schema(q)
         # Same existing rolling account ledger, including unknown prior debits.
         def counts():return intake.quota_decision([datetime.fromisoformat(x[0]) for x in q.execute('SELECT start_utc FROM debits')],now=now())
         def time_left():return max(0,int(max_seconds-(monotonic()-start)))
@@ -134,10 +143,19 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
         def checkpoint():
             x=publish_intent()
             if not isinstance(x,dict) or x.get('status')!='PRIVATE_BACKUP_OK' or not x.get('manifest'):raise ValueError('HISTORY_PRIVATE_CHECKPOINT_UNVERIFIED')
+        try:
+            if life.snapshot_registration(q,root/'personal-quota.sqlite',store,reg,now=now()):checkpoint()
+        except (ValueError,OSError,sqlite3.Error):return {**result,'status':'HISTORY_V2_STOP_PRESERVE_ATTEMPTS'}
         # Native source coverage limited to explicitly reviewed range. Skip
         # existing attempted V1 scopes and every earlier V2 attempt, irrespective
         # of outcome, including interrupted durable intent.
         attempts=[dict(zip(('asset','period','lower_label','upper_label'),r)) for c,table in ((db,'attempts'),(q,'history_v2_attempts')) for r in c.execute(f'SELECT asset,period,lower_label,upper_label FROM {table}')]
+        availability,availability_added=life.available_exclusions(q,reg)
+        attempts.extend(availability)
+        if availability_added:
+            try:checkpoint()
+            except (ValueError,OSError,sqlite3.Error):return {**result,'status':'HISTORY_V2_STOP_PRESERVE_ATTEMPTS'}
+        result['source_unavailable_ranges']=len(availability)
         # Exclude only for planning, not durable attempt ledger. V1's valid
         # scope and future/not-closed labels remain separate ordinary work.
         for (asset,period),(_,cal) in calendars.items():
@@ -152,9 +170,12 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
             p=pre.plan(*evidence,attempts=attempts,now=now(),local_rolling_reserved=counts()['rolling_24h_reserved'],provider_daily_used=meter['daily_usage'],reserve_credits=reserve_credits,remaining_seconds=time_left(),provider_usage_observed_at=meter['usage_timestamp_utc'],priority_years=7)
             p['pages']=[x for x in p['pages'] if eligible_labels(x)]
             return p
+        # Exact previously missing labels only; new partial captures become
+        # eligible on a later batch, never replay transport-unknown attempts.
+        retries=life.retry_candidates(q,reg,as_of=now())
         # Only a non-executable existence precheck; zero is not actual meter.
         precheck=pending({'daily_usage':0,'usage_timestamp_utc':now().isoformat()})
-        if not precheck['pages']:return {**result,'status':'HISTORY_V2_NO_PENDING_OR_BUDGET'}
+        if not precheck['pages'] and (not retries or min(precheck['price_credit_budget'],precheck['time_credit_budget'])<=0):return {**result,'status':'HISTORY_V2_NO_PENDING_OR_BUDGET'}
         key=credential_getter();rights.match_account(grant,key)
         try:
             t=gate()
@@ -168,11 +189,43 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
             with q:q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',uid))
             result['confirmed_http_200']+=1;checkpoint();result['usage']=meter
             P=pending(meter);result['deferred_pages']=P['deferred_pages']
-            for page in P['pages']:
+            # Recent seven years first, then older approved history. A retry
+            # is a singleton with a revalidated partial parent, distinct from
+            # generic overlapping range planning and bounded to ten per batch.
+            cutoff=now().astimezone(UTC)
+            try:cutoff=cutoff.replace(year=cutoff.year-7)
+            except ValueError:cutoff=cutoff.replace(year=cutoff.year-7,day=28)
+            retries.sort(key=lambda x:pre.pre_label_before_priority(x[2],cutoff))
+            retry_work=[('retry',x) for x in retries[:10]]
+            normal_work=[('normal',(None,None,x)) for x in P['pages']]
+            work=sorted(normal_work+retry_work,key=lambda x:(pre.pre_label_before_priority(x[1][2],cutoff),x[0]=='retry'))[:min(P['price_credit_budget'],P['time_credit_budget'])]
+            for mode,(parent,parent_pin,page) in work:
                 cal=calendars[page['asset'],page['period']];eligible=eligible_labels(page)
                 if not eligible:continue
                 page={**page,'lower_label':min(eligible),'upper_label':max(eligible)}
                 t=gate(meter)
+                if mode=='retry':
+                    label=page['lower_label']
+                    if page['upper_label']!=label or label not in life.partial_parent(q,reg,parent,as_of=now())[2]:raise ValueError('HISTORY_RETRY_LABEL_NOT_DEFINITIVE')
+                    retry_id=pre.digest(canonical({'parent_scope_id':parent,'parent_receipt_sha256':parent_pin,'page':page}))
+                    with q:
+                        rid=debit(t,'/time_series')
+                        q.execute('INSERT INTO history_v2_retries VALUES(?,?,?,?,?,?,?,?,?)',(page['asset'],page['period'],label,parent,retry_id,canonical(page).decode(),'ATTEMPTED_UNKNOWN',t.isoformat(),rid))
+                    checkpoint()
+                    if not current():raise ValueError('HISTORY_TIME_OR_RIGHTS_DEFER')
+                    args=life.request_args(page);result['actual_requests']+=1;raw,received=send('/time_series',args,key);result['confirmed_http_200']+=1
+                    with q:q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',rid))
+                    try:rows,missing=_rows(raw,page,cal,received,allow_empty=True)
+                    except (ValueError,KeyError,TypeError,ArithmeticError):
+                        with q:q.execute('UPDATE history_v2_retries SET status=? WHERE retry_id=?',('REJECTED_PROVIDER_DATA',retry_id))
+                        checkpoint();continue
+                    status='CAPTURED' if rows else 'UNAVAILABLE_CONFIRMED_EMPTY_AFTER_RETRY'
+                    receipt={'schema':'GDT_PRIVATE_NATIVE_HISTORY_RETRY_RECEIPT_V1','provider':pre.PROVIDER,'parent_scope_id':parent,'parent_receipt_sha256':parent_pin,'page':page,'request':args,'body_sha256':pre.digest(raw),'rows_sha256':pre.digest(canonical(rows)),'missing_labels':missing,'received_at_utc':received.isoformat(),'actual_current_market_qualification':False}
+                    with q:
+                        q.execute('INSERT INTO history_v2_retry_captures VALUES(?,?,?)',(retry_id,canonical(receipt).decode(),raw))
+                        if rows:q.execute('INSERT INTO history_v2_retry_rows VALUES(?,?,?,?,?,?)',(retry_id,*rows[0]))
+                        q.execute('UPDATE history_v2_retries SET status=? WHERE retry_id=?',(status,retry_id))
+                    checkpoint();result['new_rows']+=len(rows);result['pages'].append({'asset':page['asset'],'period':page['period'],'valid_rows':len(rows),'missing_rows':len(missing),'retry_status':status});continue
                 # Request exact native approved bounds only. Durable attempt
                 # and same debit transaction precedes the private checkpoint.
                 sig=pre.digest(canonical({k:v for k,v in page.items() if k not in ('grant_sha256','executable')}))
@@ -186,7 +239,7 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
                 result['actual_requests']+=1;raw,received=send('/time_series',args,key)
                 result['confirmed_http_200']+=1
                 with q:q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',rid))
-                try:rows,missing=_rows(raw,page,cal,received)
+                try:rows,missing=_rows(raw,page,cal,received,allow_empty=True)
                 except (ValueError,KeyError,TypeError,ArithmeticError):
                     with q:q.execute('UPDATE history_v2_attempts SET status=? WHERE scope_id=?',('REJECTED_PROVIDER_DATA',sig))
                     checkpoint();result['status']='HISTORY_V2_REJECTED_PAGE';return result

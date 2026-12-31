@@ -43,7 +43,7 @@ def verified_scopes(grant_raw, provider_evidence, retention_evidence, review_raw
         raise ValueError('HISTORY_EVIDENCE_SIZE')
     g = json.loads(grant_raw)
     fields = {'schema','provider','account_plan','account_salt','account_binding','valid_from_utc','valid_until_utc','provider_evidence_sha256','retention_evidence_sha256','review_sha256','private_only','scopes'}
-    if set(g) != fields or g['schema'] != SCHEMA or g['provider'] != PROVIDER or g['account_plan'] != 'basic' or g['private_only'] is not True:
+    if set(g) not in (fields,fields|{'retained_history_grant_pins'}) or g['schema'] != SCHEMA or g['provider'] != PROVIDER or g['account_plan'] != 'basic' or g['private_only'] is not True:
         raise ValueError('HISTORY_GRANT_SHAPE')
     if now.tzinfo is None or not utc(g['valid_from_utc']) <= now < utc(g['valid_until_utc']):
         raise ValueError('HISTORY_GRANT_EXPIRED')
@@ -56,14 +56,18 @@ def verified_scopes(grant_raw, provider_evidence, retention_evidence, review_raw
     expected.update(schema='GDT_PRIVATE_HISTORY_RANGE_REVIEW_V1',decision='APPROVED_PRIVATE_HISTORY_EXACT_RANGE')
     if review != expected:
         raise ValueError('HISTORY_REVIEW_SCOPE')
+    if 'retained_history_grant_pins' in g:
+        pins=g['retained_history_grant_pins']
+        if not isinstance(pins,list) or not 0<len(pins)<=64 or any(not isinstance(x,str) or not HEX.fullmatch(x) for x in pins) or len(pins)!=len(set(pins)):raise ValueError('HISTORY_RETAINED_GRANT_PINS')
     if not isinstance(g['scopes'],dict) or not g['scopes']:
         raise ValueError('HISTORY_SCOPE_MISSING')
     for asset,scope in g['scopes'].items():
         if asset not in ASSETS or set(scope) != {'symbol','periods'} or scope['symbol'] != ASSETS[asset] or not isinstance(scope['periods'],dict) or not scope['periods']:
             raise ValueError('HISTORY_SCOPE_ASSET')
         for period,window in scope['periods'].items():
-            if period not in PERIODS or set(window) != {'first','last','native_calendar_sha256','max_rows_per_request'} or not isinstance(window['native_calendar_sha256'],str) or not HEX.fullmatch(window['native_calendar_sha256']):
+            if period not in PERIODS or set(window) not in ({'first','last','native_calendar_sha256','max_rows_per_request'},{'first','last','native_calendar_sha256','max_rows_per_request','source_availability_sha256'}) or not isinstance(window['native_calendar_sha256'],str) or not HEX.fullmatch(window['native_calendar_sha256']):
                 raise ValueError('HISTORY_SCOPE_PERIOD')
+            if 'source_availability_sha256' in window and (not isinstance(window['source_availability_sha256'],str) or not HEX.fullmatch(window['source_availability_sha256'])):raise ValueError('HISTORY_AVAILABILITY_PIN')
             if type(window['max_rows_per_request']) is not int or not 2<=window['max_rows_per_request']<=5000:
                 raise ValueError('HISTORY_PAGE_LIMIT')
             lo,hi=map(lambda x:label(period,x),(window['first'],window['last']))

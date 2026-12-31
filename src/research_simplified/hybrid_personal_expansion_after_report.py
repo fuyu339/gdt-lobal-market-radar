@@ -73,7 +73,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             end=datetime.fromisoformat(os.environ['GDT_HISTORY_V2_DEADLINE_UTC'])
             now=collector.now()
             if end.tzinfo is None:raise ValueError('HISTORY_DEADLINE')
-            seconds=min(600,int((end-now).total_seconds())-120)
+            seconds=min(5400,int((end-now).total_seconds())-120)
             if seconds<60:return {'status':'HISTORY_V2_TIME_DEFER_REPORT_PRESERVED','stages':stages}
             def persist():
                 # Executor holds this very production.lock; no nested lock.

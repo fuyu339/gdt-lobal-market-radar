@@ -52,6 +52,9 @@ jobs:
           t=datetime.now(ZoneInfo('Australia/Adelaide')).replace(hour=8,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
           enabled=os.environ['EVENT']=='workflow_dispatch' or os.environ['NOMINAL']==f'{t.minute} {t.hour} * * *'
           with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('run='+str(enabled).lower()+'\n')
+          from datetime import timedelta
+          # Leave conservative checkout/start overhead within 90 minute job cap.
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write('GDT_HISTORY_V2_DEADLINE_UTC='+(datetime.now(timezone.utc)+timedelta(minutes=85)).isoformat()+'\n')
           PYTHON
       - name: Prepare existing private Drive credential and pinned runtime
         if: steps.slot.outputs.run == 'true'
@@ -81,6 +84,7 @@ jobs:
           INITIAL: ${{ inputs.initial_seed }}
           RECOVER: ${{ inputs.recover_private }}
           GDT_PRIVATE_REPORT_COMPRESS: ${{ vars.GDT_PRIVATE_REPORT_COMPRESS }}
+          GDT_ENABLE_HISTORY_V2: ${{ vars.GDT_ENABLE_HISTORY_V2 }}
           CORE_WORKERS: ${{ vars.GDT_PERSONAL_CORE_WORKERS }}
           GDT_ENABLE_ETF_DIRECTORY: ${{ vars.GDT_ENABLE_ETF_DIRECTORY }}
           TREASURY_REFERENCE: ${{ vars.GDT_ENABLE_TREASURY_REFERENCE }}
