@@ -89,6 +89,25 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
                 return {'status':'HISTORY_V2_BATCH_REPORT_PRESERVED','stages':stages}
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
             return {'status':'HISTORY_V2_BLOCKED_REPORT_PRESERVED','stages':stages}
+    # Independent metadata-only opt-in. Never implies any price/retention
+    # grant; if history remains pending it has priority above this stage.
+    if os.getenv('GDT_ENABLE_HISTORY_METADATA')=='true':
+        from src.collectors import hybrid_personal_history_metadata as metadata
+        from datetime import datetime
+        try:
+            end=datetime.fromisoformat(os.environ['GDT_HISTORY_V2_DEADLINE_UTC'])
+            if end.tzinfo is None:raise ValueError('HISTORY_METADATA_DEADLINE')
+            seconds=min(5400,int((end-collector.now()).total_seconds())-120)
+            if seconds<60:return {'status':'HISTORY_METADATA_TIME_DEFER_REPORT_PRESERVED','stages':stages}
+            def persist_metadata():
+                out=backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+                found=backup.latest(store,database)
+                if not found or found[0]!=out['manifest']:raise ValueError('HISTORY_METADATA_MANIFEST_READBACK')
+                return out
+            outcome=metadata.execute_after_report(data,credential_getter,lock_path=state/'production.lock',publish_intent=persist_metadata,enabled=True,max_seconds=seconds)
+            stages.append({'batch':'history_metadata','stage':'review_only_metadata','status':outcome['status'],'requests':outcome['actual_requests'],'new_metadata':outcome['new_metadata'],'price_requests':0,'price_rights':'NOT_VERIFIED'})
+            if outcome['status']!='HISTORY_METADATA_NO_PENDING':return {'status':'HISTORY_METADATA_BATCH_REPORT_PRESERVED','stages':stages}
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return {'status':'HISTORY_METADATA_BLOCKED_REPORT_PRESERVED','stages':stages}
     # Original three FX batches retain directory/earliest tests. The additional
     # fixed catalog batch permits only exact directory lookups, not prices.
     # Complete pending metadata even when no lawful price registration exists.

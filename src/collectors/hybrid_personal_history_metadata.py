@@ -60,6 +60,33 @@ def earliest_label(raw,period,received):
     if stamp>received:raise ValueError('HISTORY_METADATA_FUTURE')
     return label
 
+def reuse_v1_identity_metadata(q,binding):
+    """Reuse exact verified directory/D1/H4 observations, not price rights.
+
+    Existing V1 expansion metadata needs only this restricted identity and
+    earliest-label proof. Never overwrite previously attempted V1 metadata.
+    """
+    from .windows_twelve_metadata_probe import earliest
+    q.execute('CREATE TABLE IF NOT EXISTS expansion_metadata(asset TEXT PRIMARY KEY,batch TEXT NOT NULL,status TEXT NOT NULL,started_utc TEXT NOT NULL,receipt TEXT)')
+    added=0
+    for batch,items in collector.EXPANSION_BATCHES.items():
+        for asset,symbol in items:
+            if q.execute('SELECT 1 FROM expansion_metadata WHERE asset=?',(asset,)).fetchone():continue
+            rows={s:(status,t,raw) for s,status,t,raw in q.execute("SELECT step,status,observed_at_utc,receipt_json FROM history_metadata_steps WHERE asset=? AND step IN ('directory','D1','H4')",(asset,))}
+            if set(rows)!=set(('directory','D1','H4')) or rows['directory'][0]!='BASIC_DIRECTORY_OBSERVED' or any(rows[p][0]!='EARLIEST_METADATA_OBSERVED' for p in ('D1','H4')):continue
+            proof={'asset':asset,'symbol':symbol,'price_entitlement':'NOT_VERIFIED','price_reads':'NOT_RUN'}
+            for i,s in enumerate(('directory','D1','H4')):
+                status,t,raw=rows[s];r=json.loads(raw,object_pairs_hook=intake._unique);body=base64.b64decode(r['raw_response_b64'],validate=True)
+                expected=routes(symbol)[STEPS.index(s)][1]
+                if (r['schema'],r['account_binding'],r['asset'],r['symbol'],r['period'],r['request'],r['body_sha256'],r['price_rights_review'])!=('GDT_PRIVATE_HISTORY_METADATA_OBSERVATION_V1',binding,asset,symbol,s,expected,pre.digest(body),'NOT_VERIFIED'):raise ValueError('HISTORY_METADATA_V1_REUSE_SCOPE')
+                parsed=json.loads(body,object_pairs_hook=intake._unique);_reject_prices(parsed)
+                proof['directory' if s=='directory' else s]=symbol_metadata(parsed,symbol) if s=='directory' else earliest(parsed,INTERVAL[s])
+                proof[f'receipt_{i}']={'sha256':r['body_sha256'],'received_at_utc':r['observed_at_utc']}
+            proof['status']='METADATA_COMPLETE_PRICE_RIGHTS_UNVERIFIED';proof['derived_from_review_only_history_metadata']=True
+            with q:q.execute('INSERT INTO expansion_metadata VALUES(?,?,?,?,?)',(asset,batch,proof['status'],rows['directory'][1],canonical(proof).decode()))
+            added+=1
+    q.commit();return added
+
 def execute_after_report(root,credential_getter,*,lock_path,publish_intent,enabled=False,
                          now=collector.now,send=collector._send,sleep=time.sleep,
                          monotonic=time.monotonic,reserve_credits=30,max_seconds=600):
@@ -67,7 +94,7 @@ def execute_after_report(root,credential_getter,*,lock_path,publish_intent,enabl
             'new_metadata':0,'price_requests':0,'new_rows':0,'price_entitlement':'NOT_VERIFIED',
             'retention_rights':'NOT_VERIFIED','native_calendar':'NOT_VERIFIED','M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
     if enabled is not True:return result
-    if not callable(publish_intent) or type(max_seconds)is not int or not 60<=max_seconds<=1200 or type(reserve_credits)is not int or reserve_credits<30:raise ValueError('HISTORY_METADATA_BOUNDS')
+    if not callable(publish_intent) or type(max_seconds)is not int or not 60<=max_seconds<=5400 or type(reserve_credits)is not int or reserve_credits<30:raise ValueError('HISTORY_METADATA_BOUNDS')
     root=owner._private_dir(Path(root));lock_path=Path(lock_path)
     if lock_path not in (root/'production.lock',root.parent/'production.lock'):raise ValueError('HISTORY_METADATA_LOCK')
     owner._private_file(root/'personal-quota.sqlite')
@@ -88,7 +115,10 @@ def execute_after_report(root,credential_getter,*,lock_path,publish_intent,enabl
                 else:
                     for period in INTERVAL:
                         if (asset,period) not in statuses:yield asset,symbol,period
-        if next(pending(),None) is None:return {**result,'status':'HISTORY_METADATA_NO_PENDING'}
+        if next(pending(),None) is None:
+            binding=q.execute('SELECT binding FROM history_metadata_account WHERE singleton=1').fetchone()
+            if binding and reuse_v1_identity_metadata(q,binding[0]):checkpoint()
+            return {**result,'status':'HISTORY_METADATA_NO_PENDING'}
         def left():return max(0,int(max_seconds-(monotonic()-start)))
         def current():return now().astimezone(UTC).date()==epoch and left()>=30
         def gate(meter=None):
@@ -158,6 +188,7 @@ def execute_after_report(root,credential_getter,*,lock_path,publish_intent,enabl
                          'calendar_review':'NOT_VERIFIED','price_rights_review':'NOT_VERIFIED','retention_review':'NOT_VERIFIED'}
                 with q:q.execute('UPDATE history_metadata_steps SET status=?,receipt_json=? WHERE asset=? AND step=?',(status,canonical(receipt).decode(),asset,which))
                 checkpoint();result['new_metadata']+=1
+            if reuse_v1_identity_metadata(q,binding):checkpoint()
             result['status']='HISTORY_METADATA_BATCH_COMPLETE'
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError,RuntimeError):result['status']='HISTORY_METADATA_STOP_PRESERVE_ATTEMPTS'
     return result
