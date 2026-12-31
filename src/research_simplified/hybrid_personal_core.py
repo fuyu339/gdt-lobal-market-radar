@@ -278,8 +278,59 @@ def _optional_formal_lanes(directory, assets, analysis_at, *, input_status=None,
         except Exception as exc:attention['reason']='ATTENTION_RUNTIME_ERROR:'+type(exc).__name__.upper()
     return paths,board,attention
 
+def _formal_at_decision(directory,assets,analysis_at,*,input_status=None,state_db=None):
+    """One exact typed clock shared by formal lanes; historical is read-only."""
+    from src.production.integration.formal_decision_clock import resolve,CURRENT,HISTORY,BLOCKED,FormalDecisionClock
+    from src.production.integration.current_source_report_freshness import verify_registered_current_source_coverage,_summary,_row
+    from . import hybrid_personal_formal_v2 as formal,hybrid_personal_formal_a_board as a_board
+    try:clock=resolve(directory,assets=assets,analysis_at=analysis_at)
+    except Exception:clock=FormalDecisionClock(BLOCKED,pd.Timestamp(analysis_at),pd.Timestamp(analysis_at),reason="FORMAL_DECISION_CLOCK_RUNTIME_ERROR")
+    cut=clock.decision_at
+    def unknown_source(reason,at):
+        return _summary(tuple(assets),[_row(a,status=reason) for a in assets],at)
+    def freshness(at,receipts):
+        try:return verify_registered_current_source_coverage(directory,assets=assets,analysis_at=at,source_receipts=receipts)
+        except Exception:return unknown_source('FORMAL_SOURCE_RUNTIME_ERROR',at)
+    if clock.mode==CURRENT:
+        source_receipts=[]
+        paths,board,attention=_optional_formal_lanes(directory,assets,cut,input_status=input_status,state_db=state_db,source_receipts=source_receipts)
+        return paths,board,attention,freshness(cut,source_receipts),clock.report(),None
+    # Never invoke current inventory producer or Attention/checkpoint on an
+    # earlier/ambiguous review. Current reports remain explicitly incomplete.
+    reason=clock.mode
+    paths=formal._unknown(reason)
+    board=a_board._unknown(reason)
+    attention={'coverage':'UNKNOWN','global_attention':[],'etf_attention':[],'verified_asset_count':0,
+               'requested_input_asset_count':len(assets),'publication':'BLOCKED_PRIVATE_ONLY','formal_trade_eligible':None,'reason':reason}
+    fresh=unknown_source(reason,clock.run_at)
+    historical=None
+    if clock.mode==HISTORY:
+        source=freshness(cut,())
+        # This result is *only* about the reviewed cutoff, not today.
+        # Retain historical path calculations in a separate reference, not
+        # the live formal execution/board/receipt/eligible-path counters.
+        source_rows=source.get('per_asset',())
+        verified=tuple(r['instrument_id'] for r in source_rows if r.get('source_authority_verified') is True)
+        historical={'status':HISTORY,'decision_at_utc':cut.isoformat(),'actual_latest_market_verified':False,
+                    'formal_trade_eligible':None,'current_checkpoint_written':False,'source_verified_asset_count':len(verified),
+                    'historical_path_results':[]}
+        if verified:
+            try:
+                result=formal.evaluate(directory,assets=verified,analysis_at=cut,input_status=input_status)
+                for row in result.get('formal_path_results',()):
+                    historical['historical_path_results'].append({
+                        'status':HISTORY,'instrument_id':row['instrument_id'],'timeframe':row['timeframe'],
+                        'path_id':row['path_id'],'decision_at':row['decision_at'],
+                        'historical_net_RR':row['evidence'].get('formal_net_RR'),
+                        'historical_RR_classification':row['evidence'].get('classification'),
+                        'formal_trade_eligible':None})
+            except Exception:
+                historical['path_status']='FORMAL_HISTORICAL_REFERENCE_RUNTIME_ERROR'
+    return paths,board,attention,fresh,clock.report(),historical
+
 def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None,backup_reference_day=None,report_day=None):
     started=time.perf_counter()
+    program_started_at=datetime.now(timezone.utc)
     if backup_reference_day is not None:
         from datetime import date
         require(isinstance(backup_reference_day,str) and date.fromisoformat(backup_reference_day).isoformat()==backup_reference_day,'PERSONAL_CORE_BACKUP_REFERENCE_DAY')
@@ -316,17 +367,14 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     # through the formal frozen path adapter, not ranked as B candidates.
     # Absence or rejected inputs cannot stop the ordinary private report.
     from . import hybrid_personal_formal_v2 as formal
-    source_receipts=[]
-    formal_execution,current_a,attention=_optional_formal_lanes(formal_v2_directory,assets,analysis_at,
-                                     input_status=formal_v2_input_status,state_db=formal_state_db,source_receipts=source_receipts)
-    # Formal source-only coverage is independent of B provider-tail data and
-    # optional A/Attention strategy results. Reuse a just-verified actual
-    # source receipt from Attention only if exact same owner pin/DB/clock.
-    from src.production.integration.current_source_report_freshness import verify_registered_current_source_coverage,_summary,_row
-    try:
-        formal_fresh=verify_registered_current_source_coverage(formal_v2_directory,assets=assets,analysis_at=analysis_at,source_receipts=source_receipts)
-    except Exception:
-        formal_fresh=_summary(tuple(assets),[_row(a,status='FORMAL_SOURCE_RUNTIME_ERROR') for a in assets],pd.Timestamp(analysis_at))
+    (formal_execution,current_a,attention,formal_fresh,formal_clock,as_of_reference)=_formal_at_decision(
+        formal_v2_directory,assets,analysis_at,input_status=formal_v2_input_status,state_db=formal_state_db)
+    formal_clock['program_started_at_utc']=program_started_at.isoformat()
+    formal_clock['report_generated_at_utc']=built['generated_at_utc']
+    built['formal_decision_clock']=formal_clock
+    built['safe_summary']['formal_decision_clock']={k:v for k,v in formal_clock.items() if k!='market_cutoffs_utc'}
+    if as_of_reference is not None:
+        built['formal_as_of_reference']=as_of_reference
     built['formal_source_current_freshness']=formal_fresh
     built['safe_summary']['formal_source_current_freshness']={k:formal_fresh[k] for k in
         ('status','requested_asset_count','verified_latest_asset_count','verified_legal_available_asset_count','actual_latest_market_verified')}

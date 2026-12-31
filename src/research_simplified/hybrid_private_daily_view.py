@@ -95,6 +95,11 @@ def render(report,*,analysis_at,report_receipt_sha256,synthetic=False,report_day
            '本文件只摘录同一批已计算及已排序结果，完整解释及V2分段原报告另有备份。']
     if backup_ref:lines.append('备份标记日：'+_text(report['report_source'].get('backup_marker_day'))+'；本地无联网采集，不代表当前云端日报。')
     if day!=local.date().isoformat():lines.append('日报归属日与实际分析日不同；保留真实分析时点，不将延迟视为实时。')
+    if report.get('formal_decision_clock'):
+        clock=report['formal_decision_clock']
+        lines.append('正式分析决策时钟：'+_line([('模式',clock.get('mode')),('正式截止UTC',clock.get('formal_decision_at_utc')),('独立审定UTC',clock.get('independent_review_at_utc')),('运行UTC',clock.get('run_analysis_at_utc'))]))
+    if report.get('formal_as_of_reference') is not None:
+        lines.append('AS_OF_REVIEWED_CUTOFF_NOT_CURRENT：历史审定时点只读参考，非当前A榜，不更新当前活动库存；完整历史参考见私人报告。')
     freshness=report.get('formal_source_current_freshness')or{}
     counts=report.get('safe_summary')or{}
     lines+=['','行情覆盖：'+_line([('正式源当前状态',freshness.get('status')),('已验最新资产',freshness.get('verified_latest_asset_count')),

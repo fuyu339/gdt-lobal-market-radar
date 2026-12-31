@@ -386,6 +386,10 @@ def _render_lines(d,*,formal_board=None):
        '<p>'+esc(d['lane'])+'；实际生成 UTC '+esc(d['generated_at_utc'])+'；私人限定范围。不是正式交易资格、盈利验证或08:30实际发布。只按可靠下界排序；不补榜、不使用可能上界。原基准保留。</p>']
     if (d.get('report_source') or {}).get('mode')=='MAC_OFFLINE_BACKUP_REFERENCE':
         yield '<p><strong>Mac本地备份参考日报（非云端实时日报）</strong>；备份标记日 '+esc(d['report_source']['backup_marker_day'])+'；本次未联网采集，基础候选来自所选备份；正式资格仅在独立当前证据可证时判断。</p>'
+    if d.get('formal_decision_clock'):
+        yield '<p>正式分析决策时钟（独立于实际运行及报告生成）：'+esc(d['formal_decision_clock'])+'</p>'
+    if d.get('formal_as_of_reference') is not None:
+        yield '<h2>历史审定时点（只读参考，非当前A榜）</h2><pre>'+esc(d['formal_as_of_reference'])+'</pre>'
     rr_state=d['safe_summary'].get('current_inventory_RR')
     if rr_state is not None:
         yield '<p>独立正式当前库存净RR验证：'+esc(rr_state['status'])+'；已验证路径数 '+esc(rr_state['verified_current_paths'])+'（与独立局部路径包分开；缺证不是零机会）。</p>'
