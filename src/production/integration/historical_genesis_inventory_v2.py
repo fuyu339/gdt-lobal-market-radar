@@ -12,7 +12,7 @@ from collections.abc import Mapping
 import sqlite3
 import pandas as pd
 from src.patterns import pinbar,engulfing
-from src.production.structure.formal_genesis_seed_v2 import (verify_actual_official_genesis,rehearse_genesis_warmup)
+from src.production.structure.formal_genesis_seed_v2 import (verify_actual_official_genesis,rehearse_genesis_warmup,_native_warmup_bounds)
 from src.production.structure.formal_replay import _availability_digests
 from .formal_v2_clock import V2SnapshotClockEvidence,V2VerifiedSnapshot,verify_actual_clock
 from .historical_inventory_v2 import _scope,_verify_timing,_snapshot_catalog
@@ -124,6 +124,16 @@ def enumerate_actual_v2_genesis_requirements(frames,asset,*,snapshot_id,cutoff,r
     genesis=verify_actual_official_genesis(genesis_request,genesis_evidence,native_calendar=native_calendar)
     return _build(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,genesis=genesis,clocks=catalog_clocks,synthetic=False)
 
-def rehearse_v2_genesis_requirements(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots):
-    genesis=rehearse_genesis_warmup(frames,asset,official_inception_at=official_inception_at,market_as_of=market_as_of)
+def rehearse_v2_genesis_requirements(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots,synthetic_native_schedule=None):
+    if synthetic_native_schedule is None:
+        genesis=rehearse_genesis_warmup(frames,asset,official_inception_at=official_inception_at,market_as_of=market_as_of)
+    else:
+        # This branch is rehearsal-only. Calendar parsing and exact native
+        # nesting are the same components used by actual inception; none of
+        # the schedule fields grants actual source authority here.
+        try:
+            genesis={'status':'GENESIS_SYNTHETIC_WARMUP_BOUND_ONLY','source_authority_verified':False,
+                     **_native_warmup_bounds(frames,asset,official_inception_at,market_as_of,synthetic_native_schedule)}
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError) as ex:
+            return {**_fail([str(ex)]),'source_authority_verified':False,'initial_active_seed_verified':False,'M5':'LOCKED'}
     return _build(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,genesis=genesis,clocks=synthetic_snapshots,synthetic=True)
