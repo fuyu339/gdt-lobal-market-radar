@@ -64,6 +64,31 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
     batch. Optional failures do not invalidate that published private report.
     """
     stages=[]
+    # Default-disabled; no existing workflow variable or grant is synthesized.
+    # Only the existing healthy-after-report/daily-lock path may invoke V2.
+    if os.getenv('GDT_ENABLE_HISTORY_V2')=='true':
+        from src.collectors import hybrid_personal_history_executor as history
+        from datetime import datetime,timezone
+        try:
+            end=datetime.fromisoformat(os.environ['GDT_HISTORY_V2_DEADLINE_UTC'])
+            now=collector.now()
+            if end.tzinfo is None:raise ValueError('HISTORY_DEADLINE')
+            seconds=min(600,int((end-now).total_seconds())-120)
+            if seconds<60:return {'status':'HISTORY_V2_TIME_DEFER_REPORT_PRESERVED','stages':stages}
+            def persist():
+                # Executor holds this very production.lock; no nested lock.
+                # Existing writer's content-addressed uploads/readbacks protect
+                # raw intent before external requests and unchanged report.
+                out=backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+                found=backup.latest(store,database)
+                if not found or found[0]!=out['manifest']:raise ValueError('HISTORY_MANIFEST_READBACK')
+                return out
+            outcome=history.execute_after_report(data,store,credential_getter,lock_path=state/'production.lock',publish_intent=persist,enabled=True,max_seconds=seconds)
+            stages.append({'batch':'history_v2','stage':'native_history','status':outcome['status'],'requests':outcome['actual_requests'],'new_rows':outcome['new_rows']})
+            if outcome['status'] not in ('HISTORY_V2_NO_REVIEWED_REGISTRATION','HISTORY_V2_NO_PENDING_OR_BUDGET'):
+                return {'status':'HISTORY_V2_BATCH_REPORT_PRESERVED','stages':stages}
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
+            return {'status':'HISTORY_V2_BLOCKED_REPORT_PRESERVED','stages':stages}
     # Original three FX batches retain directory/earliest tests. The additional
     # fixed catalog batch permits only exact directory lookups, not prices.
     # Complete pending metadata even when no lawful price registration exists.
