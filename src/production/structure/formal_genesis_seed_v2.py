@@ -23,6 +23,7 @@ from .formal_replay import _availability_digests
 from .formal_obstacle_v2_source import ActualAttentionRequest,_approved_current_source,_utc_nested_prefix_receipt,Blocked
 
 SCHEMA='GDT_V2_OFFICIAL_MARKET_INCEPTION_REVIEW_V1'
+NATIVE_SCHEMA='GDT_V2_OFFICIAL_NATIVE_FX_MARKET_INCEPTION_REVIEW_V1'
 PERIODS=('MN','W1','D1','H4')
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 MAX_BYTES=1024*1024
@@ -51,6 +52,12 @@ def _official(v):
         return p.scheme=='https' and (p.hostname=='binance.com' or p.hostname.endswith('.binance.com')) and not p.username and not p.password and len(p.path)>1
     except (TypeError,ValueError,AttributeError):return False
 
+def _https_host(v):
+    try:
+        p=urlsplit(v)
+        return p.hostname if p.scheme=='https' and p.hostname and not p.username and not p.password and len(p.path)>1 else None
+    except (TypeError,ValueError,AttributeError):return None
+
 def _parse(e):
     _need(type(e)is OfficialMarketInceptionEvidence,'GENESIS_INDEPENDENT_REVIEW_REQUIRED')
     _need(type(e.raw)is bytes and 0<len(e.raw)<=MAX_BYTES and isinstance(e.independently_registered_sha256,str)
@@ -61,11 +68,14 @@ def _parse(e):
           'market_as_of','decision_at','reviewed_at','official_inception_at','official_inception_url','official_inception_document_sha256',
           'independent_inception_review_reference','earlier_market_nonexistence_review_reference',
           'source_prefix_digests','source_availability_digests'}
-    _need(type(x)is dict and set(x)==keys and x['schema']==SCHEMA,'GENESIS_EXACT_REVIEW_SCOPE_INVALID')
+    _need(type(x)is dict and ((set(x)==keys and x['schema']==SCHEMA) or
+          (set(x)==keys|{'historical_calendar_sha256'} and x['schema']==NATIVE_SCHEMA and
+           isinstance(x['historical_calendar_sha256'],str) and HEX.fullmatch(x['historical_calendar_sha256']))),
+          'GENESIS_EXACT_REVIEW_SCOPE_INVALID')
     _need(all(isinstance(x[k],str) and HEX.fullmatch(x[k]) for k in ('config_hash','source_contract_sha256','official_inception_document_sha256')),
           'GENESIS_REVIEW_DIGEST_INVALID')
     _need(all(_ref(x[k]) for k in ('instrument_id','source_id','source_snapshot_id','independent_inception_review_reference','earlier_market_nonexistence_review_reference'))
-          and _official(x['official_inception_url']),'GENESIS_OFFICIAL_INCEPTION_AND_EARLIER_NONEXISTENCE_UNVERIFIED')
+          and (_official(x['official_inception_url']) if x['schema']==SCHEMA else _https_host(x['official_inception_url'])),'GENESIS_OFFICIAL_INCEPTION_AND_EARLIER_NONEXISTENCE_UNVERIFIED')
     inception,market,decision,reviewed=(_ts(x[k]) for k in ('official_inception_at','market_as_of','decision_at','reviewed_at'))
     _need(inception<market<=reviewed<=decision,'GENESIS_INCEPTION_OR_REVIEW_CLOCK_INVALID')
     for k in ('source_prefix_digests','source_availability_digests'):
@@ -126,6 +136,32 @@ def _warmup_bounds(frames,asset,inception,market):
             'warmup_complete_at':_iso(warm),'minimum_complete_at':{k:_iso(v)for k,v in minimum_ends.items()},
             'first_possible_signals':out}
 
+def _native_warmup_bounds(frames,asset,inception,market,schedule):
+    """A complete independently registered native inception calendar, never a cache-first inference."""
+    from .formal_native_fx_calendar import exact_h4_nesting
+    _need(schedule['coverage_start']==_ts(inception) and schedule['cutoff']==_ts(market)
+          and exact_h4_nesting(frames,schedule),
+          'GENESIS_NATIVE_INCEPTION_CALENDAR_OR_NESTING_UNVERIFIED')
+    _need(bool(asset.get('required_execution')) and set(asset['required_execution'])<=set(('D1','H4')),
+          'GENESIS_FOUR_PERIOD_EXECUTION_SCOPE')
+    ends={}
+    for tf in PERIODS:
+        f=frames[tf]
+        _need(len(f)>=MINIMUM[tf] and f.index.is_unique and f.index.is_monotonic_increasing
+              and 'is_closed' in f and f.is_closed.isin((True,1)).all(),
+              'GENESIS_NATIVE_COMPLETE_PREFIX_REQUIRED:'+tf)
+        ends[tf]=_ts(f.index[MINIMUM[tf]-1])
+    warm=max(ends.values());out={}
+    for tf in sorted(asset['required_execution']):
+        f=frames[tf];j=int(f.index.searchsorted(warm,side='left'));i=j+1
+        _need(i<len(f),'GENESIS_NO_POST_WARMUP_SIGNAL_WINDOW:'+tf)
+        out[tf]={'first_qualified_prior_index':j,'first_possible_signal_index':i,
+                 'first_qualified_prior_close':_iso(f.index[j]),'first_possible_signal_close':_iso(f.index[i])}
+    return {'native_first_possible_h4_start':_iso(schedule['rows']['H4'][0][0]),
+            'first_complete_period_start':{k:_iso(schedule['rows'][k][0][0]) for k in PERIODS},
+            'warmup_complete_at':_iso(warm),'minimum_complete_at':{k:_iso(v) for k,v in ends.items()},
+            'first_possible_signals':out}
+
 def rehearse_genesis_warmup(frames,asset,*,official_inception_at,market_as_of):
     """Math component on deterministic fixtures; cannot assert actual seed."""
     try:return {'status':'GENESIS_SYNTHETIC_WARMUP_BOUND_ONLY','source_authority_verified':False,
@@ -133,7 +169,7 @@ def rehearse_genesis_warmup(frames,asset,*,official_inception_at,market_as_of):
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError) as ex:
         return {'status':'GENESIS_WARMUP_BOUND_UNVERIFIED','reason':str(ex),'source_authority_verified':False,'initial_active_seed_verified':False,'M5':'LOCKED'}
 
-def verify_actual_official_genesis(request,evidence):
+def verify_actual_official_genesis(request,evidence,*,native_calendar=None):
     """Independently reopen exact canonical approved RAW source from inception.
 
     On success this proves the no-formal-event *pre-warmup boundary*, not a
@@ -150,18 +186,33 @@ def verify_actual_official_genesis(request,evidence):
               'GENESIS_ACTUAL_SOURCE_SCOPE_OR_DECISION_MISMATCH')
         config=load_config();matrix=load_matrix();_need(x['config_hash']==digest([*config,matrix]),'GENESIS_CANONICAL_CONFIG_MISMATCH')
         assets=[a for a in config[0]['instruments'] if a['instrument_id']==request.instrument_id]
-        _need(len(assets)==1 and assets[0].get('asset_class')=='CRYPTO_SPOT' and x['source_id']=='binance_spot_rest',
-              'GENESIS_EXISTING_OFFICIAL_SOURCE_INCEPTION_UNSUPPORTED')
-        frames,source,contract=_approved_current_source(request,market,decision,lambda *a,**k:None)
-        _need(source==x['source_id'] and contract.get('contract_version')=='BINANCE_SPOT_REST_DEFAULT_UTC_BOUNDARIES_V1'
-              and x['source_contract_sha256']==digest(contract)
+        native=x['schema']==NATIVE_SCHEMA
+        _need(len(assets)==1 and ((not native and native_calendar is None and assets[0].get('asset_class')=='CRYPTO_SPOT' and x['source_id']=='binance_spot_rest')
+          or (native and assets[0].get('asset_class')=='FX' and native_calendar is not None)),
+          'GENESIS_EXISTING_OFFICIAL_SOURCE_INCEPTION_UNSUPPORTED')
+        # A new FX calendar cannot itself create a rights grant, nor may its
+        # first cache row be construed as a market's earlier nonexistence.
+        frames,source,contract=_approved_current_source(request,market,decision,lambda *a,**k:None,native_calendar=native_calendar)
+        _need(source==x['source_id'] and x['source_contract_sha256']==digest(contract)
               and x['official_inception_url']!=contract.get('official_reference'),
               'GENESIS_EXACT_APPROVED_SOURCE_INCEPTION_CONTRACT_MISMATCH')
         _need(historical_prefix_digests(frames,market)==x['source_prefix_digests']
-              and _availability_digests(frames,market,decision)==x['source_availability_digests']
-              and _utc_nested_prefix_receipt(frames,market,decision,request.instrument_id,source)['verified'] is True,
+              and _availability_digests(frames,market,decision)==x['source_availability_digests'],
               'GENESIS_ACTUAL_COMPLETE_SOURCE_OR_REVISION_OR_NESTING_UNVERIFIED')
-        bounds=_warmup_bounds(frames,assets[0],start,market)
+        if native:
+            from .formal_native_fx_calendar import parse_registered
+            _need(contract.get('contract_version')=='V2_PINNED_NATIVE_FX_CALENDAR_V1'
+                  and _https_host(x['official_inception_url'])==_https_host(contract.get('official_reference'))
+                  and x['historical_calendar_sha256']==native_calendar.independently_registered_sha256,
+                  'GENESIS_NATIVE_OFFICIAL_REVIEW_OR_CALENDAR_MISMATCH')
+            schedule=parse_registered(native_calendar,asset=assets[0],source_id=source,config=config,matrix=matrix,
+                                      snapshot_id=request.snapshot_id,market=market,decision=decision)
+            bounds=_native_warmup_bounds(frames,assets[0],start,market,schedule)
+        else:
+            _need(contract.get('contract_version')=='BINANCE_SPOT_REST_DEFAULT_UTC_BOUNDARIES_V1'
+                  and _utc_nested_prefix_receipt(frames,market,decision,request.instrument_id,source)['verified'] is True,
+                  'GENESIS_ACTUAL_COMPLETE_SOURCE_OR_REVISION_OR_NESTING_UNVERIFIED')
+            bounds=_warmup_bounds(frames,assets[0],start,market)
         return {'status':'ACTUAL_OFFICIAL_GENESIS_PRE_WARMUP_BOUND_VERIFIED','source_authority_verified':True,
                 'initial_pre_warmup_seed_verified':True,'initial_active_seed_verified':False,
                 'initial_pre_warmup_active_event_ids':[],'review_sha256':evidence.independently_registered_sha256,

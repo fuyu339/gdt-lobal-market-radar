@@ -119,9 +119,9 @@ def _build(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis,clocks,synthetic
         return {**_fail([str(ex)],scope=scope),'source_authority_verified':False,
                 'initial_pre_warmup_seed_verified':False,'initial_active_seed_verified':False,'M5':'LOCKED'}
 
-def enumerate_actual_v2_genesis_requirements(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,catalog_clocks):
+def enumerate_actual_v2_genesis_requirements(frames,asset,*,snapshot_id,cutoff,rules_hash,genesis_request,genesis_evidence,catalog_clocks,native_calendar=None):
     """Full earlier root and every later possible signal: no rolling omission."""
-    genesis=verify_actual_official_genesis(genesis_request,genesis_evidence)
+    genesis=verify_actual_official_genesis(genesis_request,genesis_evidence,native_calendar=native_calendar)
     return _build(frames,asset,snapshot_id=snapshot_id,cutoff=cutoff,rules_hash=rules_hash,genesis=genesis,clocks=catalog_clocks,synthetic=False)
 
 def rehearse_v2_genesis_requirements(frames,asset,*,snapshot_id,cutoff,rules_hash,official_inception_at,market_as_of,synthetic_snapshots):

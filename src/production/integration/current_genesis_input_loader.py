@@ -13,7 +13,7 @@ import pandas as pd
 from . import formal_v2_transport as tr
 from .formal_v2_clock import V2SnapshotClockEvidence
 from .pa_adapter import historical_prefix_digests
-from src.production.structure.formal_genesis_seed_v2 import (OfficialMarketInceptionEvidence,verify_actual_official_genesis,_parse)
+from src.production.structure.formal_genesis_seed_v2 import (OfficialMarketInceptionEvidence,verify_actual_official_genesis,_parse,NATIVE_SCHEMA)
 from src.production.structure.formal_obstacle_v2_source import ActualAttentionRequest,_approved_current_source
 from src.production.structure.formal_current_freshness import CurrentFreshnessEvidence,verify_actual_current_freshness,parse_registered
 from src.production.structure.formal_replay import _availability_digests
@@ -21,6 +21,7 @@ from src.production.structure.registry import ZoneRegistry
 from src.production.structure.formal_obstacle_v2_materialization import parse_completion_reference,resolve_actual_completion
 
 CATALOG_SCHEMA='GDT_V2_OFFICIAL_GENESIS_CATALOG_INDEX_V1'
+NATIVE_CATALOG_SCHEMA='GDT_V2_OFFICIAL_NATIVE_FX_GENESIS_CATALOG_INDEX_V1'
 def _need(ok,reason):
     if not ok:raise ValueError(reason)
 def _clock(v):
@@ -52,6 +53,7 @@ class GenesisSourceGroup:
     frames:dict
     source_snapshot_id:str
     source_db_path:Path
+    native_calendar:object=None
 
 def _required(frames,asset,genesis,now):
     """Exact frozen prewarmup prior onward, never recent-window substitution."""
@@ -86,7 +88,7 @@ def _archive_clocks(group,archive,expected,scope):
             if k not in expected:continue
             _need((r.instrument_id,r.snapshot_id,r.rules_hash,r.lane)==
                   (group.asset['instrument_id'],group.snapshot_id,group.rules_hash,'ACTUAL_REVIEW_ONLY')
-                  and c.db_path==group.source_db_path and c.registry_scope==scope and c.native_calendar is None
+                  and c.db_path==group.source_db_path and c.registry_scope==scope and (c.native_calendar is None)==(group.native_calendar is None)
                   and _clock(c.decision_at)<=expected[k],'GENESIS_LOADER_ARCHIVE_CLOCK_SCOPE')
             if k in clocks:_need(_identity(c)==_identity(clocks[k]),'GENESIS_LOADER_ARCHIVE_CLOCK_CONFLICT')
             else:clocks[k]=c
@@ -96,15 +98,21 @@ def _catalog_refs(root,registration,group,expected):
     if 'catalog_file' not in registration:return {}
     raw=_registered(root,registration['catalog_file'],registration['catalog_sha256'],tr.MAX_PACKET)
     x=tr._json(raw,tr.MAX_PACKET)
-    tr.shape(x,('schema','references'));_need(x['schema']==CATALOG_SCHEMA and type(x['references'])is list,'GENESIS_LOADER_CATALOG_INDEX_SCHEMA')
+    tr.shape(x,('schema','references'));native=group.native_calendar is not None
+    _need(x['schema']==(NATIVE_CATALOG_SCHEMA if native else CATALOG_SCHEMA) and type(x['references'])is list,'GENESIS_LOADER_CATALOG_INDEX_SCHEMA')
     refs={}
     for xref in x['references']:
+        cal=None
+        if native:
+            tr.shape(xref,('reference','calendar_file','calendar_sha256'))
+            cal=_calendar(root,xref['calendar_file'],xref['calendar_sha256'])
+            xref=xref['reference']
         ref=parse_completion_reference(xref);_need(ref is not None,'GENESIS_LOADER_CATALOG_REFERENCE_REQUIRED')
         k=(ref.execution_timeframe,_clock(ref.market_as_of).isoformat())
         _need(k in expected and k not in refs and ref.instrument_id==group.asset['instrument_id'] and
               ref.logical_snapshot_id==group.snapshot_id and ref.registry_scope==registration['registry_scope']
               and _clock(ref.registry_known_at)<=expected[k],'GENESIS_LOADER_CATALOG_REFERENCE_SCOPE')
-        refs[k]=ref
+        refs[k]=(ref,cal)
     return refs
 
 def _collect_complete_clocks(group,archive,expected,registration,root,reg,state_db):
@@ -113,14 +121,20 @@ def _collect_complete_clocks(group,archive,expected,registration,root,reg,state_
     # Before expensive actual clock readbacks, require complete referenced
     # calendar membership. Missing data never launches a massive partial scan.
     _need(set(clocks)|set(refs)==set(expected),'GENESIS_LOADER_COMPLETE_ALL_PRIOR_CLOCKS_MISSING')
-    for k,ref in refs.items():
-        clock=resolve_actual_completion(root,ref,db_path=group.source_db_path,registry=reg,native_calendar=None,
+    for k,(ref,cal) in refs.items():
+        clock=resolve_actual_completion(root,ref,db_path=group.source_db_path,registry=reg,native_calendar=cal,
             latest_decision_at=expected[k],expected_asset=group.asset['instrument_id'],expected_timeframe=k[0],
             expected_registry_scope=registration['registry_scope'],expected_market_as_of=k[1],raw_state_db=state_db)
         _need(clock.universe.root.rules_hash==group.rules_hash,'GENESIS_LOADER_RULESET_MISMATCH')
         if k in clocks:_need(_identity(clock)==_identity(clocks[k]),'GENESIS_LOADER_DUPLICATE_CLOCK_CONFLICT')
         else:clocks[k]=clock
     return clocks
+
+def _calendar(root,name,pin):
+    from src.production.structure.formal_native_fx_calendar import NativeFXCalendarEvidence
+    _need(type(name)is str and re.fullmatch(r'calendar-[A-Za-z0-9_-]{1,72}\.json',name),
+          'GENESIS_LOADER_NATIVE_CALENDAR_FILENAME')
+    return NativeFXCalendarEvidence(_registered(root,name,pin,tr.MAX_REVIEW),pin)
 
 def prepare_actual_genesis_scope(root,asset_id,pin,archive,*,analysis_at,stack,state_db=None):
     """Build only current, independently sourced typed genesis input arguments.
@@ -143,17 +157,21 @@ def prepare_actual_genesis_scope(root,asset_id,pin,archive,*,analysis_at,stack,s
         _need(not any(Path(str(p)+s).exists() or Path(str(p)+s).is_symlink() for s in ('-wal','-shm','-journal')),
               'GENESIS_LOADER_IMMUTABLE_SOURCE_SIDECAR')
     canonical=[a for a in load_config()[0]['instruments'] if a['instrument_id']==asset_id]
-    _need(len(canonical)==1 and canonical[0].get('asset_class')=='CRYPTO_SPOT' and x['source_id']=='binance_spot_rest',
-          'GENESIS_LOADER_OFFICIAL_SOURCE_UNSUPPORTED')
+    native=x['schema']==NATIVE_SCHEMA
+    cal=_calendar(root,pin['calendar_file'],pin['calendar_sha256']) if native else None
+    _need(len(canonical)==1 and ((native and canonical[0].get('asset_class')=='FX'
+          and x['historical_calendar_sha256']==cal.independently_registered_sha256)
+          or (not native and 'calendar_file' not in pin and canonical[0].get('asset_class')=='CRYPTO_SPOT'
+          and x['source_id']=='binance_spot_rest')), 'GENESIS_LOADER_OFFICIAL_SOURCE_UNSUPPORTED')
     # No path packet or quote required. The same originally approved source
     # resolver independently supplies all four periods and metadata.
     tf=sorted(canonical[0]['required_execution'])[0]
     market=_clock(x['market_as_of'])
     request=ActualAttentionRequest(db,x['source_snapshot_id'],asset_id,tf,market,now)
-    genesis=verify_actual_official_genesis(request,evidence)
+    genesis=verify_actual_official_genesis(request,evidence,native_calendar=cal)
     _need(genesis.get('status')=='ACTUAL_OFFICIAL_GENESIS_PRE_WARMUP_BOUND_VERIFIED'
           and genesis.get('source_authority_verified') is True,'GENESIS_LOADER_ACTUAL_OFFICIAL_ROOT_UNVERIFIED')
-    frames,source,_=_approved_current_source(request,market,now,lambda *a,**k:None)
+    frames,source,_=_approved_current_source(request,market,now,lambda *a,**k:None,native_calendar=cal)
     _need(source==x['source_id'] and historical_prefix_digests(frames,market)==genesis['source_prefix_digests']
           and _availability_digests(frames,market,now)==genesis['source_availability_digests'],'GENESIS_LOADER_APPROVED_SOURCE_CHANGED')
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
@@ -161,9 +179,9 @@ def prepare_actual_genesis_scope(root,asset_id,pin,archive,*,analysis_at,stack,s
         _need(row is not None,'GENESIS_LOADER_SOURCE_METADATA_MISSING');asset=json.loads(row[0])
     _need(all(asset.get(k)==v for k,v in canonical[0].items()),'GENESIS_LOADER_CANONICAL_ASSET_SCOPE')
     group=GenesisSourceGroup(asset,registration['logical_snapshot_id'],rule_hash(),now,market,frames,
-                             request.snapshot_id,db)
+                             request.snapshot_id,db,cal)
     fraw=_registered(root,pin['file'],pin['sha256'],tr.MAX_REVIEW)
-    fresh=CurrentFreshnessEvidence(fraw,pin['sha256']);f=verify_actual_current_freshness(request,fresh)
+    fresh=CurrentFreshnessEvidence(fraw,pin['sha256']);f=verify_actual_current_freshness(request,fresh,native_calendar=cal)
     _need(f.get('source_authority_verified') is True and f.get('actual_latest_market_verified') is True
           and _clock(f['market_as_of'])==market and _clock(f['analysis_at'])==now,'GENESIS_LOADER_ACTUAL_FRESHNESS_UNKNOWN')
     fr=parse_registered(fresh)
@@ -183,4 +201,4 @@ def prepare_actual_genesis_scope(root,asset_id,pin,archive,*,analysis_at,stack,s
     from .current_v2_genesis_contexts import V2GenesisAssetInputs,V2GenesisSlotInputSource
     slot_source=V2GenesisSlotInputSource(group,scoped,root,pin.get('pa_slots',{}),fresh)
     return V2GenesisAssetInputs(frames,asset,group.snapshot_id,request,evidence,fresh,clocks,
-                                slot_input_source=slot_source)
+                                slot_input_source=slot_source,native_calendar=cal)
