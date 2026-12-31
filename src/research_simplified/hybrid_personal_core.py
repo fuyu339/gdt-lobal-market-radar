@@ -348,7 +348,7 @@ def _formal_at_decision(directory,assets,analysis_at,*,input_status=None,state_d
                 historical['path_status']='FORMAL_HISTORICAL_REFERENCE_RUNTIME_ERROR'
     return paths,board,attention,fresh,clock.report(),historical
 
-def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None,backup_reference_day=None,report_day=None):
+def run(root, assets, output, *, retained_pins=None,registered_expansion=None,reference_context=None,workers=1,analysis_at=None,broker_context=None,formal_v2_directory=None,formal_v2_input_status=None,formal_state_db=None,backup_reference_day=None,report_day=None,private_history_store=None):
     started=time.perf_counter()
     program_started_at=datetime.now(timezone.utc)
     if backup_reference_day is not None:
@@ -358,6 +358,12 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
     model.verify_definition();scopes=[];summaries=[];errors={}
     analysis_at=analysis_at or datetime.now(timezone.utc)
     require(analysis_at.tzinfo is not None and analysis_at<=datetime.now(timezone.utc),'PERSONAL_CORE_ANALYSIS_CLOCK')
+    history_source=None;history_inventory=None
+    if private_history_store is not None:
+        from .hybrid_personal_history_source import HistorySource
+        history_inventory={}
+        try:history_source=HistorySource(private_history_store,access_at=datetime.now(timezone.utc))
+        except (ValueError,TypeError,KeyError,OSError):history_inventory['status']='HISTORY_REGISTRATION_BLOCKED'
     captured_formal_clock=_capture_formal_decision(formal_v2_directory,assets,program_started_at)
     require(type(workers)is int and workers in (1,2),'PERSONAL_CORE_WORKERS')
     from .hybrid_private_broker_context import load as broker_load
@@ -373,12 +379,19 @@ def run(root, assets, output, *, retained_pins=None,registered_expansion=None,re
                 for p in ('D1','H4'):
                     try:ps[p]=crypto.load_source(c,a,p,registered_expansion,analysis_at) if a in crypto.ASSETS else load_source(c,a,p,trusted_receipt_pins=None if retained_pins is None else retained_pins[(a,p)],analysis_at=analysis_at,registered_expansion=registered_expansion)
                     except (ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error)as e:errors[a+'/'+p]=str(e) if re.fullmatch('[A-Z0-9_]+',str(e))else type(e).__name__
+                if history_source is not None:
+                    from .hybrid_personal_history_source import inventory_from_path
+                    try:history_inventory[a]=inventory_from_path(root/'personal-quota.sqlite',history_source,a,ps,analysis_at=analysis_at)
+                    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):history_inventory[a]={'status':'HISTORY_READ_BLOCKED'}
+                # Never feed merged history into frozen V1 score/higher-context
+                # or independent formal evidence interfaces.
                 yield a,ps,analysis_at,bc
         for ss,ii,ee in _scan_jobs(jobs(),workers):
             scopes.extend(ss);summaries.extend(ii);errors.update(ee)
     require(bool(scopes),'NO_ADMITTED_SCOPE')
     scanned=time.perf_counter()
     built=paired._build(scopes+treasury_reference_scopes(reference_context),synthetic=False,model_definition_sha=model.DEFINITION_SHA256)
+    if history_inventory is not None:built['private_history_inventory']={'scope':'PRIVATE_READ_ONLY_CONDITIONAL_HISTORY','current_target_years':7,'long_term_target_years':10,'formal_qualification':False,'assets':history_inventory}
     formal_gaps=formal_gap_summary(built['pair_rows'])
     from .hybrid_conditional_cost_capacity import summarize as summarize_cost_capacity
     formal_gaps['conditional_cost_capacity']=summarize_cost_capacity(x['detail'] for x in built['pair_rows'])

@@ -71,7 +71,10 @@ def verified_scopes(grant_raw, provider_evidence, retention_evidence, review_raw
                 raise ValueError('HISTORY_RANGE')
     return g, digest(grant_raw)
 
-def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attempts, now, local_rolling_reserved, provider_daily_used, reserve_credits, remaining_seconds, provider_usage_observed_at):
+def pre_label_before_priority(page,cutoff):
+    return label(page['period'],page['lower_label'])<cutoff.replace(hour=0,minute=0,second=0,microsecond=0)
+
+def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attempts, now, local_rolling_reserved, provider_daily_used, reserve_credits, remaining_seconds, provider_usage_observed_at, priority_years=None):
     """Return bounded exact disjoint date ranges; unknown/rejected attempts also block.
 
     Caller supplies actual privately read meter totals and attempts, not estimates.
@@ -79,6 +82,12 @@ def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attemp
     This is only an offline preflight, never an executable transport authorization.
     """
     grant,pin=verified_scopes(grant_raw,provider_evidence,retention_evidence,review_raw,now=now)
+    if priority_years not in (None,7):raise ValueError('HISTORY_PRIORITY_TARGET')
+    cutoff=None
+    if priority_years is not None:
+        t=now.astimezone(UTC)
+        try:cutoff=t.replace(year=t.year-priority_years)
+        except ValueError:cutoff=t.replace(year=t.year-priority_years,day=28)
     if any(type(x) is not int or x < 0 for x in (local_rolling_reserved,provider_daily_used,reserve_credits,remaining_seconds)) or reserve_credits<10:
         raise ValueError('HISTORY_BUDGET')
     usage_at=utc(provider_usage_observed_at)
@@ -117,7 +126,15 @@ def plan(grant_raw, provider_evidence, retention_evidence, review_raw, *, attemp
                 cursor=max(cursor,b+unit)
                 if cursor>hi:break
             if cursor<=hi:gaps.append((cursor,hi))
+            if cutoff is not None:
+                split=cutoff.replace(hour=0,minute=0,second=0,microsecond=0)
+                recent=[];older=[]
+                for a,b in gaps:
+                    if a<split:older.append((a,min(b,split-unit)))
+                    if b>=split:recent.append((max(a,split),b))
+                gaps=recent+older
             for a,b in gaps:
                 while a<=b:
                     end=min(b,a+steps[period]*(w['max_rows_per_request']-2));ranges.append({'asset':asset,'symbol':ASSETS[asset],'period':period,'lower_label':format_label(period,a),'upper_label':format_label(period,end),'reviewed_max_rows_per_request':w['max_rows_per_request'],'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'executable':False});a=end+unit
+    if cutoff is not None:ranges.sort(key=lambda x:(pre_label_before_priority(x,cutoff),))
     return {'status':'OFFLINE_HISTORY_PREFLIGHT_ONLY','pending_pages':len(ranges),'pages':ranges[:limit],'deferred_pages':max(0,len(ranges)-limit),'price_credit_budget':credit_budget,'time_credit_budget':time_budget,'market_API_calls':0,'source_validation':'NOT_RUN','live_transport':'NOT_IMPLEMENTED'}

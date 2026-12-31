@@ -223,7 +223,9 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             # The actual default production callable accepts the immutable
             # run-day independently of its later analysis time. Legacy
             # injected test/research callables keep their existing ABI.
-            if scan is core.run:scan_opts['report_day']=day
+            if scan is core.run:
+                scan_opts['report_day']=day
+                if enable_registered_expansion and os.getenv('GDT_ENABLE_HISTORY_V2')=='true':scan_opts['private_history_store']=store
             if core_workers==2:scan_opts['workers']=2
             from .hybrid_private_broker_context import load_store
             broker_clock=datetime.now(UTC);bc=load_store(store,now=broker_clock)

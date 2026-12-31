@@ -149,7 +149,7 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
             # intake floor: no future V1 gap/first-read can re-download it.
             return [l for l,v in calendars[page['asset'],page['period']][1].items() if page['lower_label']<=l<=page['upper_label'] and v<=now()-timedelta(minutes=2) and (page['period'] not in intake.MINIMUM or l<intake.MINIMUM[page['period']])]
         def pending(meter):
-            p=pre.plan(*evidence,attempts=attempts,now=now(),local_rolling_reserved=counts()['rolling_24h_reserved'],provider_daily_used=meter['daily_usage'],reserve_credits=reserve_credits,remaining_seconds=time_left(),provider_usage_observed_at=meter['usage_timestamp_utc'])
+            p=pre.plan(*evidence,attempts=attempts,now=now(),local_rolling_reserved=counts()['rolling_24h_reserved'],provider_daily_used=meter['daily_usage'],reserve_credits=reserve_credits,remaining_seconds=time_left(),provider_usage_observed_at=meter['usage_timestamp_utc'],priority_years=7)
             p['pages']=[x for x in p['pages'] if eligible_labels(x)]
             return p
         # Only a non-executable existence precheck; zero is not actual meter.
