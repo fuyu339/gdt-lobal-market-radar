@@ -1,0 +1,60 @@
+# One-time preview layout only, no report/market data or production access.
+name: GDT public layout preview
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        required: true
+        type: choice
+        options: ['PUBLIC_LAYOUT_ONLY']
+        default: PUBLIC_LAYOUT_ONLY
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  artifact:
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.ref == 'refs/heads/main' && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == '1' && vars.GDT_ENABLE_PUBLIC_DAILY_LAYOUT == 'true' && vars.GDT_REVIEWED_PAGES_COMMIT == github.sha && inputs.scope == 'PUBLIC_LAYOUT_ONLY'
+    permissions:
+      contents: read
+      pages: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy/public-pages-preview
+          sparse-checkout-cone-mode: false
+      - name: Exact approved preview bytes only
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/deploy/public-pages-preview"
+          test -d "$src" && test ! -L "$src"
+          for f in index.html status.json; do test -f "$src/$f" && test ! -L "$src/$f"; done
+          test "$(find "$src" -mindepth 1 -maxdepth 1 | wc -l)" = 2
+          test "$(wc -c < "$src/index.html")" = 6244
+          test "$(wc -c < "$src/status.json")" = 700
+          (cd "$src"; printf '%s\n' '54e0258aafc4f786bb5297716cefe46194974192f01ea021594d34f5474ad98b  index.html' '4fc402caee7f4ac69a97959d0f74c0ee4c93fa0c3203825bf70023ba0817fdae  status.json' | sha256sum -c -)
+          mkdir -p "$RUNNER_TEMP/gdt-public-preview"
+          tar --format=ustar --owner=0 --group=0 -C "$src" -cf "$RUNNER_TEMP/gdt-public-preview/artifact.tar" index.html status.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/gdt-public-preview/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  deploy:
+    needs: artifact
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.ref == 'refs/heads/main' && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == '1' && vars.GDT_ENABLE_PUBLIC_DAILY_LAYOUT == 'true' && vars.GDT_REVIEWED_PAGES_COMMIT == github.sha && inputs.scope == 'PUBLIC_LAYOUT_ONLY'
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
