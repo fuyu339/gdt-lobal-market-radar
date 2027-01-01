@@ -191,6 +191,8 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
         # existing attempted V1 scopes and every earlier V2 attempt, irrespective
         # of outcome, including interrupted durable intent.
         attempts=[dict(zip(('asset','period','lower_label','upper_label'),r)) for c,table in ((db,'attempts'),(q,'history_v2_attempts')) for r in c.execute(f'SELECT asset,period,lower_label,upper_label FROM {table}')]
+        from .hybrid_personal_history_quarantine import exclusions as quarantine_exclusions
+        attempts.extend(quarantine_exclusions(q))
         availability,availability_added=life.available_exclusions(q,reg)
         attempts.extend(availability)
         if availability_added:

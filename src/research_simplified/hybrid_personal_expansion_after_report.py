@@ -89,6 +89,25 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
                 return {'status':'HISTORY_V2_BATCH_REPORT_PRESERVED','stages':stages}
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
             return {'status':'HISTORY_V2_BLOCKED_REPORT_PRESERVED','stages':stages}
+    # Raw acquisition remains isolated from strict history admission. A pilot
+    # never bypasses provider/account/retention review or fabricates a calendar.
+    if os.getenv('GDT_ENABLE_HISTORY_QUARANTINE')=='true':
+        from src.collectors import hybrid_personal_history_quarantine as quarantine
+        from datetime import datetime
+        try:
+            end=datetime.fromisoformat(os.environ['GDT_HISTORY_V2_DEADLINE_UTC'])
+            if end.tzinfo is None:raise ValueError('QUARANTINE_DEADLINE')
+            seconds=min(5400,int((end-collector.now()).total_seconds())-120)
+            if seconds<120:return {'status':'QUARANTINE_TIME_DEFER_REPORT_PRESERVED','stages':stages}
+            def persist_quarantine():
+                out=backup.publish_locked(state,store,database,report_files,extra_databases=extra_databases)
+                found=backup.latest(store,database)
+                if not found or found[0]!=out['manifest']:raise ValueError('QUARANTINE_MANIFEST_READBACK')
+                return out
+            out=quarantine.execute_after_report(data,store,credential_getter,lock_path=state/'production.lock',publish_intent=persist_quarantine,enabled=True,max_seconds=seconds)
+            stages.append({'batch':'history_quarantine','stage':'raw_observation_only','status':out['status'],'requests':out['actual_requests'],'quarantined_rows':out['quarantined_rows'],'new_rows':0,'scientific_admission':False})
+            if out['status'] not in ('QUARANTINE_NO_REVIEWED_REGISTRATION','QUARANTINE_OVERLAP_NO_REPLAY'):return {'status':'QUARANTINE_BATCH_REPORT_PRESERVED','stages':stages}
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return {'status':'QUARANTINE_BLOCKED_REPORT_PRESERVED','stages':stages}
     # Independent metadata-only opt-in. Never implies any price/retention
     # grant; if history remains pending it has priority above this stage.
     if os.getenv('GDT_ENABLE_HISTORY_METADATA')=='true':

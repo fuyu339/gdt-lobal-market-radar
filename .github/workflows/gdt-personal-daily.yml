@@ -109,6 +109,7 @@ jobs:
           RECOVER: ${{ inputs.recover_private }}
           GDT_PRIVATE_REPORT_COMPRESS: ${{ vars.GDT_PRIVATE_REPORT_COMPRESS }}
           GDT_ENABLE_HISTORY_V2: ${{ vars.GDT_ENABLE_HISTORY_V2 }}
+          GDT_ENABLE_HISTORY_QUARANTINE: ${{ vars.GDT_ENABLE_HISTORY_QUARANTINE }}
           GDT_ENABLE_HISTORY_METADATA: ${{ vars.GDT_ENABLE_HISTORY_METADATA }}
           GDT_ENABLE_PRIVATE_MAIL: ${{ github.event_name == 'schedule' && vars.GDT_ENABLE_PRIVATE_MAIL == 'true' && vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT == github.sha && 'true' || 'false' }}
           GDT_PRIVATE_MAIL_FIRST_DAY: ${{ vars.GDT_PRIVATE_MAIL_FIRST_DAY }}
