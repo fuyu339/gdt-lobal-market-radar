@@ -1,0 +1,56 @@
+name: GDT Chinese daily layout preview v1
+on:
+  push:
+    branches: [gdt-pages-layout-review-v1]
+    paths:
+      - 'public-review/daily-layout-v1/**'
+      - '.github/workflows/gdt-pages-layout-review-v1.yml'
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  artifact:
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.ref == 'refs/heads/gdt-pages-layout-review-v1' && github.event_name == 'push' && github.run_attempt == '1'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: public-review/daily-layout-v1
+      - name: Verify exact approved fictional layout and package only two public files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd public-review/daily-layout-v1
+          printf '%s\n' '54e0258aafc4f786bb5297716cefe46194974192f01ea021594d34f5474ad98b  index.html' '4fc402caee7f4ac69a97959d0f74c0ee4c93fa0c3203825bf70023ba0817fdae  status.json' | sha256sum -c -
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
+          test -f index.html && test ! -L index.html && test -f status.json && test ! -L status.json
+          test "$(wc -c < index.html)" -eq 6244
+          test "$(wc -c < status.json)" -eq 700
+          tar --format=ustar -cf "$RUNNER_TEMP/artifact.tar" index.html status.json
+          printf '%s\n' 'LAYOUT_PREVIEW_ONLY_NO_MARKET_INPUTS'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  deploy:
+    needs: artifact
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.ref == 'refs/heads/gdt-pages-layout-review-v1' && github.event_name == 'push' && github.run_attempt == '1'
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
