@@ -121,7 +121,7 @@ def _rows(raw,page,calendar,received,*,request,allow_empty=False):
     target={k for k,v in expected.items() if page['lower_label']<=k<=page['upper_label'] and v<=received-timedelta(minutes=2)}
     return accepted,sorted(target-{a[0] for a in accepted})
 
-def verify_archive(q,registered):
+def verify_archive(q,registered,*,access_at=None):
     """Read-only archive hash/rows parity for current reviewed registration.
 
     Unknown attempts remain untouched. This is not formal market qualification,
@@ -136,7 +136,8 @@ def verify_archive(q,registered):
         if receipt['rows_sha256']!=pre.digest(canonical(rows)) or receipt['missing_labels']!=missing or status!=('CAPTURED_PARTIAL' if missing else 'CAPTURED'):raise ValueError('HISTORY_ARCHIVE_ROW_PIN')
         if rows!=q.execute('SELECT source_label,o,h,l,c FROM history_v2_rows WHERE scope_id=? ORDER BY source_label',(sid,)).fetchall():raise ValueError('HISTORY_ARCHIVE_ROW_PARITY')
         observed+=len(rows)
-    return observed
+    from . import hybrid_personal_history_quarantine_promotion as promotion
+    return observed+promotion.verify_archive(q,registered,access_at=access_at)
 
 def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,reserve_credits=30,max_seconds=600):
     """Only ordinary after-report caller may enable; no second collection entry.
@@ -186,6 +187,9 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
             if not isinstance(x,dict) or x.get('status')!='PRIVATE_BACKUP_OK' or not x.get('manifest'):raise ValueError('HISTORY_PRIVATE_CHECKPOINT_UNVERIFIED')
         try:
             if life.snapshot_registration(q,root/'personal-quota.sqlite',store,reg,now=now()):checkpoint()
+            from . import hybrid_personal_history_quarantine_promotion as promotion
+            n=promotion.promote_pending(q,reg,now=now)
+            if n:checkpoint();result['promoted_quarantine_rows']=n
         except (ValueError,OSError,sqlite3.Error):return {**result,'status':'HISTORY_V2_STOP_PRESERVE_ATTEMPTS'}
         # Native source coverage limited to explicitly reviewed range. Skip
         # existing attempted V1 scopes and every earlier V2 attempt, irrespective

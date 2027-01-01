@@ -84,7 +84,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
                 if not found or found[0]!=out['manifest']:raise ValueError('HISTORY_MANIFEST_READBACK')
                 return out
             outcome=history.execute_after_report(data,store,credential_getter,lock_path=state/'production.lock',publish_intent=persist,enabled=True,max_seconds=seconds)
-            stages.append({'batch':'history_v2','stage':'native_history','status':outcome['status'],'requests':outcome['actual_requests'],'new_rows':outcome['new_rows']})
+            stages.append({'batch':'history_v2','stage':'native_history','status':outcome['status'],'requests':outcome['actual_requests'],'new_rows':outcome['new_rows'],'promoted_quarantine_rows':outcome.get('promoted_quarantine_rows',0)})
             if outcome['status'] not in ('HISTORY_V2_NO_REVIEWED_REGISTRATION','HISTORY_V2_NO_PENDING_OR_BUDGET'):
                 return {'status':'HISTORY_V2_BATCH_REPORT_PRESERVED','stages':stages}
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):
