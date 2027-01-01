@@ -76,6 +76,16 @@ class MailTest(unittest.TestCase):
         self.assertFalse(self.store.names(b.PREFIX+"mail-"))
         FakeSMTP.mode="ok"
         self.assertEqual(self.send(),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*2)
+    def test_one_transient_connect_retry_only(self):
+        class Flaky(FakeSMTP):
+            calls=0
+            def __init__(self,*a,**kw):
+                type(self).calls+=1
+                if type(self).calls==1:raise TimeoutError("fixture transient")
+                super().__init__(*a,**kw)
+        self.assertEqual(mail.deliver(self.store,DAY,self.cfg,smtp_factory=Flaky),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*2)
+        self.assertEqual(Flaky.calls,3)
+        self.assertEqual(len(FakeSMTP.sent),2)
     def test_report_pin_required_and_no_first_day_replay(self):
         (self.store.root/(b.PREFIX+"daily-view-"+DAY+"-readback.json")).unlink()
         with self.assertRaises(Exception):self.send()

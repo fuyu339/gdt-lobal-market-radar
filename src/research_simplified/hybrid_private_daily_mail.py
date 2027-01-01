@@ -104,6 +104,16 @@ def _put(store,name,payload):
     store.put(name,raw)
     if store.get(name)!=raw:raise ValueError("MAIL_LEDGER_READBACK")
 
+def _connect_once_retry(smtp_factory):
+    # Retry only a definite transient connection/session interruption before
+    # credentials or recipient/report submission. Certificate, auth, config,
+    # generic protocol and post-intent failures never get automatic retries.
+    transient=(TimeoutError,ConnectionError,smtplib.SMTPServerDisconnected,ssl.SSLEOFError,ssl.SSLZeroReturnError)
+    for attempt in range(2):
+        try:return smtp_factory("smtp.gmail.com",465,timeout=10,context=ssl.create_default_context())
+        except transient:
+            if attempt:raise
+
 def deliver(store,day,cfg,*,smtp_factory=smtplib.SMTP_SSL):
     if date.fromisoformat(day)<EARLIEST_DAY:raise ValueError("MAIL_FIRST_DAY_ALREADY_SENT")
     raw,view_sha,receipt=verified_view(store,day)
@@ -127,7 +137,7 @@ def deliver(store,day,cfg,*,smtp_factory=smtplib.SMTP_SSL):
             # A connection/login failure can be attempted later because no message
             # was submitted. Once intent exists, no automatic retry, including
             # recipient refusal or interrupted SMTP acceptance.
-            conn=smtp_factory("smtp.gmail.com",465,timeout=10,context=ssl.create_default_context())
+            conn=_connect_once_retry(smtp_factory)
             conn.login(sender,password)
             _put(store,intent_name,{**common,"status":"SEND_INTENT_NO_RETRANSMIT","utc":datetime.now(timezone.utc).isoformat()})
             m=make_message(sender,recipient,day,raw,attachment)
