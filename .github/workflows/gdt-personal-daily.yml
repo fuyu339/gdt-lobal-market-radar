@@ -72,7 +72,9 @@ jobs:
               if not date(2027,1,2)<=date.fromisoformat(os.environ.get('MAIL_FIRST_DAY',''))<=datetime.now(ZoneInfo('Australia/Adelaide')).date():
                   raise SystemExit('PRIVATE_MAIL_ONLY_DAY_BLOCKED')
           enabled=os.environ['EVENT']=='workflow_dispatch' or os.environ['NOMINAL']==f'{t.minute} {t.hour} * * *'
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('run='+str(enabled).lower()+'\n'+'day='+datetime.now(ZoneInfo('Australia/Adelaide')).date().isoformat()+'\n')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('run='+str(enabled).lower()+'\n')
+              if os.environ.get('MAIL_ONLY')=='true':f.write('day='+datetime.now(ZoneInfo('Australia/Adelaide')).date().isoformat()+'\n')
           from datetime import timedelta
           # Leave conservative checkout/start overhead within 90 minute job cap.
           with open(os.environ['GITHUB_ENV'],'a') as f: f.write('GDT_HISTORY_V2_DEADLINE_UTC='+(datetime.now(timezone.utc)+timedelta(minutes=85)).isoformat()+'\n')
@@ -108,6 +110,12 @@ jobs:
           GDT_PRIVATE_REPORT_COMPRESS: ${{ vars.GDT_PRIVATE_REPORT_COMPRESS }}
           GDT_ENABLE_HISTORY_V2: ${{ vars.GDT_ENABLE_HISTORY_V2 }}
           GDT_ENABLE_HISTORY_METADATA: ${{ vars.GDT_ENABLE_HISTORY_METADATA }}
+          GDT_ENABLE_PRIVATE_MAIL: ${{ github.event_name == 'schedule' && vars.GDT_ENABLE_PRIVATE_MAIL == 'true' && vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT == github.sha && 'true' || 'false' }}
+          GDT_PRIVATE_MAIL_FIRST_DAY: ${{ vars.GDT_PRIVATE_MAIL_FIRST_DAY }}
+          GDT_PRIVATE_MAIL_SENDER: ${{ secrets.GDT_PRIVATE_MAIL_SENDER }}
+          GDT_PRIVATE_MAIL_APP_PASSWORD: ${{ secrets.GDT_PRIVATE_MAIL_APP_PASSWORD }}
+          GDT_PRIVATE_MAIL_RECIPIENTS: ${{ secrets.GDT_PRIVATE_MAIL_RECIPIENTS }}
+          GDT_PRIVATE_MAIL_PIN_KEY: ${{ secrets.GDT_PRIVATE_MAIL_PIN_KEY }}
           CORE_WORKERS: ${{ vars.GDT_PERSONAL_CORE_WORKERS }}
           GDT_ENABLE_ETF_DIRECTORY: ${{ vars.GDT_ENABLE_ETF_DIRECTORY }}
           TREASURY_REFERENCE: ${{ vars.GDT_ENABLE_TREASURY_REFERENCE }}
@@ -138,7 +146,7 @@ jobs:
           if [[ "$CORE_WORKERS" = 2 && ! "$METADATA_BATCH" =~ ^[123]$ && ! "$PRICE_BATCH" =~ ^[123]$ ]]; then args+=(--core-workers 2); elif [[ -n "$CORE_WORKERS" && "$CORE_WORKERS" != 1 && "$CORE_WORKERS" != 2 ]]; then exit 3; fi
           "$GDT_REVIEWED_PYTHON" -B -m src.research_simplified.hybrid_personal_daily --state "$RUNNER_TEMP/gdt-personal-state" --credentials "$RUNNER_TEMP/gdt-personal-credentials" "${args[@]}"
       - name: Optional verified private report email (not public)
-        if: steps.slot.outputs.run == 'true' && vars.GDT_ENABLE_PRIVATE_MAIL == 'true' && vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT == github.sha && ((github.event_name == 'schedule' && steps.daily.outcome == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mail_only && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == 1))
+        if: steps.slot.outputs.run == 'true' && vars.GDT_ENABLE_PRIVATE_MAIL == 'true' && vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT == github.sha && (github.event_name == 'workflow_dispatch' && inputs.mail_only && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == 1)
         continue-on-error: true
         timeout-minutes: 3
         env:

@@ -130,7 +130,7 @@ def _resume_committed_expansion(state,store,data,reports,day,hydrate,credential_
         return advance(state,store,data,files,credential_getter,registered,capture,database=DATA,extra_databases=EXTRA)
 
 
-def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False,report_committed=None,enable_treasury_reference=False,core_workers=1):
+def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collector.collect,scan=core.run,archive_report=archive_for_backup,assets=ASSETS,enable_registered_expansion=False,advance_registered_expansion=False,report_committed=None,private_mail=None,enable_treasury_reference=False,core_workers=1):
     """Hydrate, collect, calculate and backup once, preserving quota on partial failure.
 
     Only GitHub's single production concurrency group may call cloud mode.
@@ -167,6 +167,9 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
         if h['status'] in ('CLOUD_HYDRATE_OK','EXISTING_DB_VALID') and not h.get('recovered_without_report') and _get(data,day)=='READY_WITH_REPORT':
             result['status']='ALREADY_COMPLETE_CLOUD_BACKUP'
             result['daily_view']=_readable_committed_view(store,day,expected_manifest=h.get('manifest'),allow_legacy=True)
+            if private_mail is not None:
+                try:result['private_mail']=private_mail(day)
+                except Exception:result['private_mail']=['MAIL_BLOCKED_REPORT_PRESERVED']
             if advance_registered_expansion:
                 try:result['after_report_expansion']=_resume_committed_expansion(state,store,data,reports,day,h,credential_getter,registered,capture)
                 except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):result['after_report_expansion']={'status':'OPTIONAL_EXPANSION_BLOCKED_REPORT_PRESERVED'}
@@ -291,6 +294,9 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
             # the readable private object never invalidates the report.
             result['daily_view']=_readable_committed_view(store,day,expected_manifest=result['backup']['manifest'],local_file=compact_view)
         if ready and report_committed is not None:report_committed()
+        if ready and private_mail is not None:
+            try:result['private_mail']=private_mail(day)
+            except Exception:result['private_mail']=['MAIL_BLOCKED_REPORT_PRESERVED']
         # Advance the optional roster only AFTER the healthy report is backed
         # up. Existing report/score/day DB are kept byte-identical. A failed
         # optional stage cannot invalidate the report.
@@ -368,6 +374,8 @@ def main(argv=None):
             if a.expansion_rights is not None:load(a.expansion_rights,datetime.now(UTC))
         elif a.expansion_rights is not None or a.registered_price:raise ValueError('EXPANSION_MANUAL_EXISTING_ONLY')
         store=backup.DriveStore(a.credentials)
+        from .hybrid_private_daily_mail import hosted_hook
+        private_mail=hosted_hook(store,os.environ)
         if a.price_batch is not None:
             r=run_metadata(a.state,store,_cloud_secret,batch=a.price_batch,price_rights=a.expansion_rights,registered_price=a.registered_price)
         elif a.metadata_batch is not None:
@@ -380,7 +388,7 @@ def main(argv=None):
                 fn=partial(fn,core_workers=2)
             r=cloud_receive_and_run(a.state,store,_cloud_secret,run_daily=fn)
         else:
-            r=(run_expanded(a.state,store,_cloud_secret,allow_new=a.allow_new,report_committed=_hosted_report_committed,**({'enable_treasury_reference':True} if a.treasury_reference else {}),**({'core_workers':2} if a.core_workers==2 else {})) if a.expanded_private else run(a.state,store,_cloud_secret,allow_new=a.allow_new))
+            r=(run_expanded(a.state,store,_cloud_secret,allow_new=a.allow_new,report_committed=_hosted_report_committed,private_mail=private_mail,**({'enable_treasury_reference':True} if a.treasury_reference else {}),**({'core_workers':2} if a.core_workers==2 else {})) if a.expanded_private else run(a.state,store,_cloud_secret,allow_new=a.allow_new))
         # Hosted public repository logs reveal only generic execution status.
         # The detailed aggregate/report stays in the private Drive manifest.
         print(json.dumps({'status':r['status'],'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'},sort_keys=True));return 0 if r['status'] in ('PRIVATE_DAILY_COMPLETE','ALREADY_COMPLETE_CLOUD_BACKUP','METADATA_PASS_RECORDED','METADATA_NO_REPLAY','PERSONAL_CAPTURE_COMPLETE','EXPANSION_FIRST_READ_NO_REPLAY') else 3

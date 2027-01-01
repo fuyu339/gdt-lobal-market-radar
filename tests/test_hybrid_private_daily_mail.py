@@ -1,7 +1,8 @@
 """All SMTP/Drive effects are synthetic local fixtures; no external calls."""
 from datetime import datetime,timezone
 from pathlib import Path
-import tempfile,unittest
+import tempfile,unittest,time
+from unittest.mock import patch
 from src.research_simplified import hybrid_private_daily_mail as mail,hybrid_simple_backup as b
 DAY="2027-01-02"
 PIN="a"*64
@@ -86,7 +87,41 @@ class MailTest(unittest.TestCase):
         self.store.put(b.PREFIX+"mail-"+DAY+"-slot1-intent.json",b"persisted_intent")
         self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT","SMTP_ACCEPTED_NOT_INBOX_VERIFIED"])
         self.assertEqual(len(FakeSMTP.sent),1)
+    def test_timeout_after_intent_blocks_that_slot(self):
+        class Slow(FakeSMTP):
+            def send_message(self,*a,**kw):
+                time.sleep(1)
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,seconds=.03,smtp_factory=Slow),["MAIL_TIMEOUT_CHECK_PRIVATE_LEDGER_NO_RETRANSMIT"])
+        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT","SMTP_ACCEPTED_NOT_INBOX_VERIFIED"])
+    def test_env_mail_secrets_removed_before_core(self):
+        env={**ENV,"GDT_ENABLE_PRIVATE_MAIL":"true"}
+        self.assertIsNotNone(mail.take_config_env(env))
+        self.assertFalse(any(k in env for k in ("GDT_PRIVATE_MAIL_SENDER","GDT_PRIVATE_MAIL_APP_PASSWORD","GDT_PRIVATE_MAIL_RECIPIENTS","GDT_PRIVATE_MAIL_PIN_KEY")))
     def test_config_rejects_duplicate_and_bad_addresses(self):
         for x in ('["same@example.invalid","same@example.invalid"]','["a@example.invalid","b@example.invalid\\nX:evil"]','["one@example.invalid"]'):
             with self.assertRaises(ValueError):mail.config({**ENV,"GDT_PRIVATE_MAIL_RECIPIENTS":x})
+class PipelineOrder(unittest.TestCase):
+    def test_hook_after_durable_commit_before_extras_even_on_failure(self):
+        from tests.test_hybrid_personal_daily import PersonalDaily
+        from src.research_simplified import hybrid_personal_daily as d,hybrid_personal_expansion_after_report as ar
+        f=PersonalDaily();f.setUp();self.addCleanup(f.doCleanups)
+        seen=[]
+        def hook(day):
+            self.assertIsNotNone(b.latest(f.store,d.DATA))
+            seen.append("mail");raise ValueError("fixture only")
+        def expansion(*args,**kwargs):
+            seen.append("extras");return {"status":"fixture"}
+        def commit():seen.append("committed")
+        with patch.object(ar,"advance",expansion):
+            out=d.run(f.root/"first",f.store,lambda:None,now=f.now,allow_new=True,capture=f.capture,scan=f.scan,
+                archive_report=lambda o,r:list(o.iterdir()),report_committed=commit,private_mail=hook,advance_registered_expansion=True)
+        self.assertEqual(seen,["committed","mail","extras"])
+        self.assertEqual(out["status"],"PRIVATE_DAILY_COMPLETE")
+        self.assertEqual(out["private_mail"],["MAIL_BLOCKED_REPORT_PRESERVED"])
+        seen.clear()
+        with patch.object(d,"_resume_committed_expansion",expansion):
+            out=d.run(f.root/"second",f.store,lambda:None,now=f.now,capture=f.capture,scan=f.scan,
+                archive_report=lambda o,r:list(o.iterdir()),private_mail=hook,advance_registered_expansion=True)
+        self.assertEqual(seen,["mail","extras"]);self.assertEqual(out["status"],"ALREADY_COMPLETE_CLOUD_BACKUP")
+        self.assertEqual(f.calls,1)
 if __name__=="__main__":unittest.main()

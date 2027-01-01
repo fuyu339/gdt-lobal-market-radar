@@ -6,7 +6,7 @@ or prints addresses, content, credentials or SMTP server response text.
 from datetime import datetime,date,timezone
 from email.message import EmailMessage
 from hashlib import sha256
-import argparse,hmac,json,os,re,smtplib,ssl,sys
+import argparse,hmac,json,os,re,signal,smtplib,ssl,sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from . import hybrid_simple_backup as backup
@@ -150,6 +150,50 @@ def deliver(store,day,cfg,*,smtp_factory=smtplib.SMTP_SSL):
                 except Exception:pass
     return results
 
+class _MailDeadline(BaseException):
+    pass
+
+def deliver_bounded(store,day,cfg,*,seconds=120,smtp_factory=smtplib.SMTP_SSL):
+    """Whole optional lane deadline, not per socket. Parent daily lock remains held."""
+    if not 0<seconds<=120 or any(signal.getitimer(signal.ITIMER_REAL)):
+        return ["MAIL_DEADLINE_UNAVAILABLE_REPORT_PRESERVED"]
+    def expire(*_):raise _MailDeadline()
+    old=signal.signal(signal.SIGALRM,expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL,seconds)
+        try:return deliver(store,day,cfg,smtp_factory=smtp_factory)
+        except _MailDeadline:return ["MAIL_TIMEOUT_CHECK_PRIVATE_LEDGER_NO_RETRANSMIT"]
+        except Exception:return ["MAIL_BLOCKED_REPORT_PRESERVED"]
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0)
+        signal.signal(signal.SIGALRM,old)
+
+def take_config_env(env):
+    # Remove sensitive mail values from process environment before core/worker
+    # startup. Only the chosen bounded post-commit callback owns the config.
+    keys=("GDT_PRIVATE_MAIL_SENDER","GDT_PRIVATE_MAIL_APP_PASSWORD","GDT_PRIVATE_MAIL_RECIPIENTS","GDT_PRIVATE_MAIL_PIN_KEY")
+    values={k:env.pop(k,"") for k in keys}
+    if env.get("GDT_ENABLE_PRIVATE_MAIL")!="true":return None
+    try:return config(values)
+    except Exception:return None
+
+def hosted_hook(store,env):
+    enabled=env.get("GDT_ENABLE_PRIVATE_MAIL")=="true"
+    day_env={"GDT_PRIVATE_MAIL_FIRST_DAY":env.get("GDT_PRIVATE_MAIL_FIRST_DAY","")}
+    cfg=take_config_env(env)
+    if not enabled:return None
+    def hook(day):
+        if cfg is None:
+            results=["MAIL_CONFIG_BLOCKED_REPORT_PRESERVED"]
+        else:
+            try:
+                results=(deliver_bounded(store,day,cfg) if day_enabled(day,day_env) and
+                    day==datetime.now(ZoneInfo("Australia/Adelaide")).date().isoformat() else ["MAIL_DAY_NOT_ACTIVATED"])
+            except Exception:results=["MAIL_BLOCKED_REPORT_PRESERVED"]
+        print(json.dumps({"status":"PRIVATE_MAIL_ATTEMPTS_RECORDED","results":results,"publication":"BLOCKED_PRIVATE_ONLY"}),flush=True)
+        return results
+    return hook
+
 def day_enabled(day,env):
     start=date.fromisoformat(env.get("GDT_PRIVATE_MAIL_FIRST_DAY",""))
     return start>=EARLIEST_DAY and date.fromisoformat(day)>=start
@@ -162,10 +206,11 @@ def main():
     try:
         if sys.version_info[:3]!=(3,12,16) or os.environ.get("GDT_ENABLE_PRIVATE_MAIL")!="true":raise ValueError("MAIL_DISABLED")
         if a.day!=datetime.now(ZoneInfo("Australia/Adelaide")).date().isoformat() or not day_enabled(a.day,os.environ):raise ValueError("MAIL_NOT_CURRENT_ACTIVATED_DAY")
-        cfg=config(os.environ)
+        cfg=take_config_env(os.environ)
+        if cfg is None:raise ValueError('MAIL_PRIVATE_CONFIG')
         from .hybrid_personal_daily import daily_lock
         state=backup.private(a.state);store=backup.DriveStore(a.credentials)
-        with daily_lock(state):results=deliver(store,a.day,cfg)
+        with daily_lock(state):results=deliver_bounded(store,a.day,cfg)
         print(json.dumps({"status":"PRIVATE_MAIL_ATTEMPTS_RECORDED","results":results,"publication":"BLOCKED_PRIVATE_ONLY"}))
     except Exception:
         print('{"status":"PRIVATE_MAIL_BLOCKED_REPORT_PRESERVED","publication":"BLOCKED_PRIVATE_ONLY"}')
