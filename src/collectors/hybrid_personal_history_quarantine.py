@@ -177,6 +177,7 @@ def review_existing_with_native_calendar(q,store,scope_id,now):
     old,old_pin,_=parse_registration(pack,rights.utc(attempted))
     receipt=json.loads(receipt_json,object_pairs_hook=intake._unique)
     received=rights.utc(receipt['received_at_utc'])
+    if not rights.utc(attempted)<=received<=now:raise ValueError('QUARANTINE_RECEIPT_CLOCK')
     rows=validate(raw,old,received)
     if (status,outcome,pin,asset,period,lo,hi)!=('QUARANTINED','HTTP_200',old_pin,old['asset'],'D1',old['first'],old['last']) or scope_id!=pre.digest(canonical([asset,period,lo,hi])):raise ValueError('QUARANTINE_ARCHIVE_BINDING')
     if receipt!={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_RECEIPT_V1','provider':pre.PROVIDER,'grant_sha256':pin,'request':args(old),'body_sha256':pre.digest(raw),'rows_sha256':pre.digest(canonical(rows)),'observed_labels':[v[0] for v in rows],'received_at_utc':received.isoformat(),'native_calendar':'NOT_VERIFIED','scientific_admission':False,'completeness':'NOT_VERIFIED'}:raise ValueError('QUARANTINE_RECEIPT_PARITY')
@@ -185,8 +186,8 @@ def review_existing_with_native_calendar(q,store,scope_id,now):
     _,g,gpin,calendars=reg
     if (g['account_salt'],g['account_binding'])!=(old['account_salt'],old['account_binding']):raise ValueError('QUARANTINE_NATIVE_ACCOUNT')
     w=g['scopes'].get(asset,{}).get('periods',{}).get(period)
-    if not w or not w['first']<=lo<=hi<=w['last']:raise ValueError('QUARANTINE_NATIVE_SCOPE')
-    page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':min(32,w['max_rows_per_request'])}
-    checked,missing=strict._rows(raw,page,calendars[asset,period],received)
+    if not w or not w['first']<=lo<=hi<=w['last'] or w['max_rows_per_request']!=32:raise ValueError('QUARANTINE_NATIVE_SCOPE_OR_EXACT_WIRE_LIMIT')
+    page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':32,'grant_sha256':gpin,'native_calendar_sha256':w['native_calendar_sha256']}
+    checked,missing=strict._rows(raw,page,calendars[asset,period],received,request=receipt['request'])
     if checked!=rows:raise ValueError('QUARANTINE_STRICT_ROW_PARITY')
     return {'status':'QUARANTINE_NATIVE_REVIEW_READBACK_ONLY','scope_id':scope_id,'native_grant_sha256':gpin,'body_sha256':pre.digest(raw),'valid_rows':len(checked),'missing_labels':missing,'scientific_admission':False,'production_promotion':'NOT_RUN','actual_requests':0}

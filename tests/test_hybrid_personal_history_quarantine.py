@@ -69,18 +69,22 @@ class Quarantine(unittest.TestCase):
         self.register(directory_body_sha256='0'*64);self.assertEqual(self.go()['status'],'QUARANTINE_STOP_PRESERVE_ATTEMPTS');self.assertFalse(self.f.calls)
 
     def test_later_native_review_reads_same_raw_without_network_or_promotion(self):
-        self.register();self.explicit_zone=True;self.assertEqual(self.go()['status'],'QUARANTINE_CAPTURED_PRIVATE_ONLY')
+        self.register();self.assertEqual(self.go()['status'],'QUARANTINE_CAPTURED_PRIVATE_ONLY')
         f=self.f;sid=self.query('SELECT scope_id FROM history_quarantine_attempts')[0][0];count=len(f.calls)
         salt,binding=self.query('SELECT salt,binding FROM history_metadata_account')[0]
         provider=b'SYNTHETIC PROVIDER';retention=b'SYNTHETIC RETENTION'
         cal={'schema':'GDT_NATIVE_HISTORY_CALENDAR_V1','provider':pilot.pre.PROVIDER,'asset':'G18','symbol':'EUR/JPY','period':'D1','timezone':'Australia/Sydney','labels':[{'label':'2020-01-02','closed_at_utc':'2020-01-03T00:00:00+00:00'},{'label':'2020-01-31','closed_at_utc':'2020-02-01T00:00:00+00:00'}]}
         raw=pilot.canonical(cal);cpin=pilot.pre.digest(raw);f.store.put(ex.CALENDAR_PREFIX+cpin+'.json',raw)
-        g={'schema':pilot.pre.SCHEMA,'provider':pilot.pre.PROVIDER,'account_plan':'basic','account_salt':salt,'account_binding':binding,'valid_from_utc':'2026-12-30T00:00:00+00:00','valid_until_utc':'2027-01-02T00:00:00+00:00','provider_evidence_sha256':pilot.pre.digest(provider),'retention_evidence_sha256':pilot.pre.digest(retention),'private_only':True,'scopes':{'G18':{'symbol':'EUR/JPY','periods':{'D1':{'first':'2020-01-02','last':'2020-01-31','native_calendar_sha256':cpin,'max_rows_per_request':1000}}}}}
+        g={'schema':pilot.pre.SCHEMA,'provider':pilot.pre.PROVIDER,'account_plan':'basic','account_salt':salt,'account_binding':binding,'valid_from_utc':'2026-12-30T00:00:00+00:00','valid_until_utc':'2027-01-02T00:00:00+00:00','provider_evidence_sha256':pilot.pre.digest(provider),'retention_evidence_sha256':pilot.pre.digest(retention),'private_only':True,'scopes':{'G18':{'symbol':'EUR/JPY','periods':{'D1':{'first':'2020-01-02','last':'2020-01-31','native_calendar_sha256':cpin,'max_rows_per_request':32}}}}}
         review=pilot.canonical({**g,'schema':'GDT_PRIVATE_HISTORY_RANGE_REVIEW_V1','decision':'APPROVED_PRIVATE_HISTORY_EXACT_RANGE'});g['review_sha256']=pilot.pre.digest(review)
         f.store.put(ex.REGISTRY,pilot.canonical({'schema':'GDT_PRIVATE_HISTORY_RANGE_REGISTRATION_V1',**{k:base64.b64encode(v).decode() for k,v in zip(('grant_b64','provider_evidence_b64','retention_evidence_b64','review_evidence_b64'),(pilot.canonical(g),provider,retention,review))}}))
         with closing(sqlite3.connect(f.data/'personal-quota.sqlite')) as q:
             v=pilot.review_existing_with_native_calendar(q,f.store,sid,f.t)
             self.assertEqual(v['valid_rows'],1);self.assertEqual(v['missing_labels'],['2020-01-31']);self.assertEqual(v['actual_requests'],0);self.assertFalse(v['scientific_admission'])
+            receipt,raw=q.execute('SELECT receipt_json,raw FROM history_quarantine_captures').fetchone();obj=json.loads(raw);obj['meta']['timezone']='UTC';bad=pilot.canonical(obj);bad_receipt=json.loads(receipt);bad_receipt['body_sha256']=pilot.pre.digest(bad)
+            q.execute('UPDATE history_quarantine_captures SET receipt_json=?,raw=?',(pilot.canonical(bad_receipt).decode(),bad))
+            with self.assertRaisesRegex(ValueError,'QUARANTINE_RESPONSE_SCOPE'):pilot.review_existing_with_native_calendar(q,f.store,sid,f.t)
+            q.rollback()
         v=ex.execute_after_report(f.data,f.store,lambda:fm.KEY,**self.options())
         self.assertEqual(v['status'],'HISTORY_V2_NO_PENDING_OR_BUDGET',v);self.assertEqual(len(f.calls),count)
         self.assertEqual(self.query('SELECT COUNT(*) FROM history_v2_rows'),[(0,)])
