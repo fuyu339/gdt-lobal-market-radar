@@ -1,0 +1,58 @@
+# Separate default-disabled candidate. No market reports or private credentials.
+name: GDT daily public status (candidate)
+on:
+  workflow_run:
+    workflows: ["GDT personal private daily"]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  artifact:
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.head_sha == github.sha && vars.GDT_ENABLE_PUBLIC_DAILY_STATUS == 'true' && vars.GDT_REVIEWED_PAGES_COMMIT == github.sha
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.16'
+      - name: Build status only, fail closed if no actual scan or exact runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARENT_ID: ${{ github.event.workflow_run.id }}
+          PARENT_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(python --version)" = "Python 3.12.16"
+          python -B -m src.production.publication.pages_daily_status_github --output "$RUNNER_TEMP/gdt-public-daily-status" --parent-id "$PARENT_ID" --parent-sha "$PARENT_SHA"
+          mkdir "$RUNNER_TEMP/gdt-public-upload"
+          tar --format=ustar --owner=0 --group=0 -C "$RUNNER_TEMP/gdt-public-daily-status" -cf "$RUNNER_TEMP/gdt-public-upload/artifact.tar" index.html status.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/gdt-public-upload/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  deploy:
+    needs: artifact
+    if: github.repository == 'fuyu339/gdt-lobal-market-radar' && vars.GDT_ENABLE_PUBLIC_DAILY_STATUS == 'true' && vars.GDT_REVIEWED_PAGES_COMMIT == github.sha
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
