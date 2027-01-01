@@ -6,6 +6,10 @@ on:
     - cron: '30 22 * * *'
   workflow_dispatch:
     inputs:
+      mail_only:
+        description: 'Owner-approved private mail only, current committed report, no capture or compute'
+        type: boolean
+        default: false
       initial_seed:
         description: 'Allow first empty private state only (owner-approved)'
         type: boolean
@@ -44,14 +48,31 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           NOMINAL: ${{ github.event.schedule }}
+          MAIL_ONLY: ${{ inputs.mail_only }}
+          MAIL_ENABLED: ${{ vars.GDT_ENABLE_PRIVATE_MAIL }}
+          MAIL_REVIEWED_SHA: ${{ vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT }}
+          MAIL_FIRST_DAY: ${{ vars.GDT_PRIVATE_MAIL_FIRST_DAY }}
+          INITIAL: ${{ inputs.initial_seed }}
+          RECOVER: ${{ inputs.recover_private }}
+          METADATA_BATCH: ${{ inputs.metadata_batch }}
+          PRICE_BATCH: ${{ inputs.price_batch }}
         run: |
           python3 - <<'PYTHON'
           import os
-          from datetime import datetime,timezone
+          from datetime import date,datetime,timezone
           from zoneinfo import ZoneInfo
           t=datetime.now(ZoneInfo('Australia/Adelaide')).replace(hour=8,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+          if os.environ.get('MAIL_ONLY')=='true':
+              if (os.environ.get('EVENT')!='workflow_dispatch' or os.environ.get('GITHUB_ACTOR')!='fuyu339'
+                  or os.environ.get('GITHUB_TRIGGERING_ACTOR')!='fuyu339' or os.environ.get('GITHUB_RUN_ATTEMPT')!='1'
+                  or os.environ.get('MAIL_ENABLED')!='true' or os.environ.get('MAIL_REVIEWED_SHA')!=os.environ.get('GITHUB_SHA')
+                  or os.environ.get('INITIAL')=='true' or os.environ.get('RECOVER')=='true'
+                  or os.environ.get('METADATA_BATCH') not in ('','none') or os.environ.get('PRICE_BATCH') not in ('','none')):
+                  raise SystemExit('PRIVATE_MAIL_ONLY_SCOPE_BLOCKED')
+              if not date(2027,1,2)<=date.fromisoformat(os.environ.get('MAIL_FIRST_DAY',''))<=datetime.now(ZoneInfo('Australia/Adelaide')).date():
+                  raise SystemExit('PRIVATE_MAIL_ONLY_DAY_BLOCKED')
           enabled=os.environ['EVENT']=='workflow_dispatch' or os.environ['NOMINAL']==f'{t.minute} {t.hour} * * *'
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('run='+str(enabled).lower()+'\n')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('run='+str(enabled).lower()+'\n'+'day='+datetime.now(ZoneInfo('Australia/Adelaide')).date().isoformat()+'\n')
           from datetime import timedelta
           # Leave conservative checkout/start overhead within 90 minute job cap.
           with open(os.environ['GITHUB_ENV'],'a') as f: f.write('GDT_HISTORY_V2_DEADLINE_UTC='+(datetime.now(timezone.utc)+timedelta(minutes=85)).isoformat()+'\n')
@@ -76,7 +97,8 @@ jobs:
           PYTHON
           bash deploy/cloud/reviewed-production-actions/gdt_reviewed_runtime_bootstrap.sh
       - name: Run private daily scan and backup
-        if: steps.slot.outputs.run == 'true'
+        if: steps.slot.outputs.run == 'true' && !inputs.mail_only
+        id: daily
         env:
           GDT_TWELVE_API_KEY: ${{ secrets.GDT_PERSONAL_TWELVE_API_KEY }}
           EVENT: ${{ github.event_name }}
@@ -115,4 +137,19 @@ jobs:
           if [[ "$TREASURY_REFERENCE" = true && "$RECOVER" != true && ! "$METADATA_BATCH" =~ ^[123]$ && ! "$PRICE_BATCH" =~ ^[123]$ ]]; then args+=(--treasury-reference); fi
           if [[ "$CORE_WORKERS" = 2 && ! "$METADATA_BATCH" =~ ^[123]$ && ! "$PRICE_BATCH" =~ ^[123]$ ]]; then args+=(--core-workers 2); elif [[ -n "$CORE_WORKERS" && "$CORE_WORKERS" != 1 && "$CORE_WORKERS" != 2 ]]; then exit 3; fi
           "$GDT_REVIEWED_PYTHON" -B -m src.research_simplified.hybrid_personal_daily --state "$RUNNER_TEMP/gdt-personal-state" --credentials "$RUNNER_TEMP/gdt-personal-credentials" "${args[@]}"
-      # No report artifacts, Pages, public outputs, secrets logs, repository changes, or V2/V3.
+      - name: Optional verified private report email (not public)
+        if: steps.slot.outputs.run == 'true' && vars.GDT_ENABLE_PRIVATE_MAIL == 'true' && vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT == github.sha && ((github.event_name == 'schedule' && steps.daily.outcome == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mail_only && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == 1))
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GDT_ENABLE_PRIVATE_MAIL: ${{ vars.GDT_ENABLE_PRIVATE_MAIL }}
+          GDT_PRIVATE_MAIL_FIRST_DAY: ${{ vars.GDT_PRIVATE_MAIL_FIRST_DAY }}
+          GDT_PRIVATE_MAIL_SENDER: ${{ secrets.GDT_PRIVATE_MAIL_SENDER }}
+          GDT_PRIVATE_MAIL_APP_PASSWORD: ${{ secrets.GDT_PRIVATE_MAIL_APP_PASSWORD }}
+          GDT_PRIVATE_MAIL_RECIPIENTS: ${{ secrets.GDT_PRIVATE_MAIL_RECIPIENTS }}
+          GDT_PRIVATE_MAIL_PIN_KEY: ${{ secrets.GDT_PRIVATE_MAIL_PIN_KEY }}
+          DAY: ${{ steps.slot.outputs.day }}
+        run: |
+          set -eu
+          "$GDT_REVIEWED_PYTHON" -B -m src.research_simplified.hybrid_private_daily_mail --state "$RUNNER_TEMP/gdt-personal-state" --credentials "$RUNNER_TEMP/gdt-personal-credentials" --day "$DAY"
+      # No report artifacts, Pages, public market outputs, secrets logs, repository changes, or V2/V3.
