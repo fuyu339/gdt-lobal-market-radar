@@ -61,6 +61,19 @@ def _network_diagnostic(exc):
 def _send(path,params,key):
     if (path not in ('/api_usage','/time_series') and not _metadata_route_allowed(path,params)) or os.getenv('SSLKEYLOGFILE'):
         raise ValueError('PERSONAL_NETWORK_SCOPE_STOP')
+    # A singleton D1 logical interval is an exact trading-day query, not a
+    # zero-length datetime range. Twelve Data documents the date parameter
+    # for that exact day. Keep the caller's original bounds/plan hash and
+    # response validation unchanged; only encode the equivalent wire query.
+    if (path=='/time_series' and params.get('interval')=='1day'
+            and params.get('start_date')==params.get('end_date')
+            and isinstance(params.get('start_date'),str)
+            and len(params['start_date'])==10 and 'date' not in params):
+        label=params['start_date']
+        if datetime.fromisoformat(label).date().isoformat()!=label:
+            raise ValueError('PERSONAL_NETWORK_SCOPE_STOP')
+        params={k:v for k,v in params.items() if k not in ('start_date','end_date')}
+        params['date']=label
     req=urllib.request.Request('https://api.twelvedata.com'+path+('?' +urllib.parse.urlencode(params) if params else ''),headers={'Authorization':'apikey '+intake._credential(key),'Accept':'application/json','User-Agent':'GDT-Personal-Private'})
     opener=urllib.request.build_opener(owner._NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     try:
