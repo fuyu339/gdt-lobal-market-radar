@@ -1,7 +1,7 @@
 """All SMTP/Drive effects are synthetic local fixtures; no external calls."""
 from datetime import datetime,timezone
 from pathlib import Path
-import tempfile,unittest,time
+import tempfile,unittest,time,smtplib
 from unittest.mock import patch
 from src.research_simplified import hybrid_private_daily_mail as mail,hybrid_simple_backup as b
 DAY="2027-01-02"
@@ -20,7 +20,7 @@ A榜 TOP10（正式机会）：UNKNOWN
 B榜 TOP10（参考机会）：UNKNOWN
 Attention TOP10（独立关注）：UNKNOWN
 """.encode()
-ENV={"GDT_PRIVATE_MAIL_SENDER":"test@gmail.com","GDT_PRIVATE_MAIL_APP_PASSWORD":"abcdefghijklmnop","GDT_PRIVATE_MAIL_RECIPIENTS":'["second@example.invalid","first@example.invalid"]',"GDT_PRIVATE_MAIL_PIN_KEY":"0"*64,"GDT_PRIVATE_MAIL_FIRST_DAY":DAY}
+ENV={"GDT_PRIVATE_MAIL_SENDER":"test@gmail.com","GDT_PRIVATE_MAIL_APP_PASSWORD":"abcdefghijklmnop","GDT_PRIVATE_MAIL_RECIPIENTS":'["second@example.invalid","first@example.invalid","third@example.invalid","fourth@example.invalid"]',"GDT_PRIVATE_MAIL_PIN_KEY":"0"*64,"GDT_PRIVATE_MAIL_FIRST_DAY":DAY}
 class FakeSMTP:
     sent=[]
     mode="ok"
@@ -50,32 +50,32 @@ class MailTest(unittest.TestCase):
         self.store.put(b.PREFIX+"daily-view-"+DAY+"-readback.json",b.canonical({**r,"receipt_sha256":b.sha(b.canonical(r))}))
     def send(self):return mail.deliver(self.store,DAY,self.cfg,smtp_factory=FakeSMTP)
     def test_separate_messages_and_exact_body_html(self):
-        self.assertEqual(self.send(),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*2)
-        self.assertEqual(len(FakeSMTP.sent),2)
+        self.assertEqual(self.send(),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*4)
+        self.assertEqual(len(FakeSMTP.sent),4)
         for m,sender,recipients in FakeSMTP.sent:
-            self.assertEqual(len(recipients),1);self.assertEqual(str(m["To"]),recipients[0]);self.assertNotIn("Bcc",m)
+            self.assertEqual(len(recipients),1);self.assertEqual(str(m["To"]),recipients[0]);self.assertNotIn("Bcc",m);self.assertNotIn("Cc",m)
             self.assertEqual(m.get_body().get_content(),TEXT.decode())
             a=list(m.iter_attachments());self.assertEqual(len(a),1)
             body=a[0].get_payload(decode=True).decode()
             self.assertIn("正式净RR UNKNOWN",body);self.assertIn("参考入场 100",body);self.assertIn("展开原简明日报",body)
         names=self.store.names(b.PREFIX+"mail-")
-        self.assertEqual(len(names),4)
+        self.assertEqual(len(names),9)
         for name in names:self.assertNotIn(b"example.invalid",self.store.get(name))
-        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]*2)
-        self.assertEqual(len(FakeSMTP.sent),2)
+        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]*4)
+        self.assertEqual(len(FakeSMTP.sent),4)
     def test_unknown_is_never_replayed_even_changed_recipient_or_key(self):
         FakeSMTP.mode="unknown"
-        self.assertEqual(self.send(),["SMTP_ACCEPTANCE_UNKNOWN_NO_RETRANSMIT"]*2)
-        self.cfg=mail.config({**ENV,"GDT_PRIVATE_MAIL_RECIPIENTS":'["changed@example.invalid","new@example.invalid"]',"GDT_PRIVATE_MAIL_PIN_KEY":"1"*64})
+        self.assertEqual(self.send(),["SMTP_ACCEPTANCE_UNKNOWN_NO_RETRANSMIT"]*4)
+        self.cfg=mail.config({**ENV,"GDT_PRIVATE_MAIL_RECIPIENTS":'["changed@example.invalid","new@example.invalid","first@example.invalid","third@example.invalid"]',"GDT_PRIVATE_MAIL_PIN_KEY":"1"*64})
         FakeSMTP.mode="ok"
-        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]*2)
-        self.assertEqual(len(FakeSMTP.sent),2)
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,smtp_factory=FakeSMTP),["MAIL_BLOCKED_REPORT_PRESERVED"]*4)
+        self.assertEqual(len(FakeSMTP.sent),4)
     def test_no_intent_on_connect_failure_then_safe_explicit_retry(self):
         FakeSMTP.mode="connect"
-        self.assertEqual(self.send(),["MAIL_BLOCKED_OR_UNKNOWN_CHECK_PRIVATE_LEDGER"]*2)
-        self.assertFalse(self.store.names(b.PREFIX+"mail-"))
+        self.assertEqual(self.send(),["MAIL_BLOCKED_OR_UNKNOWN_CHECK_PRIVATE_LEDGER"]*4)
+        self.assertEqual(self.store.names(b.PREFIX+"mail-"),[b.PREFIX+"mail-"+DAY+"-roster.json"])
         FakeSMTP.mode="ok"
-        self.assertEqual(self.send(),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*2)
+        self.assertEqual(self.send(),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*4)
     def test_one_transient_connect_retry_only(self):
         class Flaky(FakeSMTP):
             calls=0
@@ -83,9 +83,9 @@ class MailTest(unittest.TestCase):
                 type(self).calls+=1
                 if type(self).calls==1:raise TimeoutError("fixture transient")
                 super().__init__(*a,**kw)
-        self.assertEqual(mail.deliver(self.store,DAY,self.cfg,smtp_factory=Flaky),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*2)
-        self.assertEqual(Flaky.calls,3)
-        self.assertEqual(len(FakeSMTP.sent),2)
+        self.assertEqual(mail.deliver(self.store,DAY,self.cfg,smtp_factory=Flaky),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*4)
+        self.assertEqual(Flaky.calls,5)
+        self.assertEqual(len(FakeSMTP.sent),4)
     def test_report_pin_required_and_no_first_day_replay(self):
         (self.store.root/(b.PREFIX+"daily-view-"+DAY+"-readback.json")).unlink()
         with self.assertRaises(Exception):self.send()
@@ -93,22 +93,83 @@ class MailTest(unittest.TestCase):
         self.assertFalse(FakeSMTP.sent)
         self.assertFalse(mail.day_enabled("2027-01-01",ENV))
         self.assertTrue(mail.day_enabled(DAY,ENV))
-    def test_crash_after_intent_prevents_replay(self):
-        self.store.put(b.PREFIX+"mail-"+DAY+"-slot1-intent.json",b"persisted_intent")
-        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT","SMTP_ACCEPTED_NOT_INBOX_VERIFIED"])
-        self.assertEqual(len(FakeSMTP.sent),1)
-    def test_timeout_after_intent_blocks_that_slot(self):
-        class Slow(FakeSMTP):
+    def test_one_refused_and_one_unknown_never_block_later_recipients(self):
+        class Mixed(FakeSMTP):
+            def send_message(self,m,from_addr,to_addrs):
+                self.sent.append((m,from_addr,to_addrs))
+                if to_addrs[0].startswith("first@"):raise smtplib.SMTPRecipientsRefused({to_addrs[0]:(550,b"fixture")})
+                if to_addrs[0].startswith("second@"):raise OSError("fixture unknown")
+                return {}
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,smtp_factory=Mixed),[
+            "SMTP_REFUSED_NO_RETRANSMIT","SMTP_ACCEPTED_NOT_INBOX_VERIFIED",
+            "SMTP_ACCEPTANCE_UNKNOWN_NO_RETRANSMIT","SMTP_ACCEPTED_NOT_INBOX_VERIFIED"])
+        self.assertEqual(len(FakeSMTP.sent),4)
+        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]*4)
+        self.assertEqual(len(FakeSMTP.sent),4)
+    def test_crash_after_intent_prevents_replay_and_recovers_remaining_slots(self):
+        class FixtureCrash(BaseException):pass
+        class Crash(FakeSMTP):
             def send_message(self,*a,**kw):
-                time.sleep(1)
-        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,seconds=.03,smtp_factory=Slow),["MAIL_TIMEOUT_CHECK_PRIVATE_LEDGER_NO_RETRANSMIT"])
-        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT","SMTP_ACCEPTED_NOT_INBOX_VERIFIED"])
+                raise FixtureCrash()
+        with self.assertRaises(FixtureCrash):mail.deliver(self.store,DAY,self.cfg,smtp_factory=Crash)
+        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]+["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*3)
+        self.assertEqual(len(FakeSMTP.sent),3)
+    def test_timeout_after_intent_isolates_slot_and_preserves_other_three(self):
+        class Slow(FakeSMTP):
+            def send_message(self,m,from_addr,to_addrs):
+                if to_addrs[0].startswith("first@"):time.sleep(1)
+                return super().send_message(m,from_addr,to_addrs)
+        start=time.monotonic()
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,seconds=.35,smtp_factory=Slow),[
+            "MAIL_SLOT_TIMEOUT_CHECK_PRIVATE_LEDGER_NO_RETRANSMIT"]+["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*3)
+        self.assertLess(time.monotonic()-start,.35)
+        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]*4)
+        self.assertEqual(len(FakeSMTP.sent),3)
+    def test_preconnect_failure_slot_does_not_block_later_three(self):
+        class FirstFail(FakeSMTP):
+            calls=0
+            def __init__(self,*a,**kw):
+                type(self).calls+=1
+                if type(self).calls<=2:raise TimeoutError("fixture transient")
+                super().__init__(*a,**kw)
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,smtp_factory=FirstFail),[
+            "MAIL_BLOCKED_OR_UNKNOWN_CHECK_PRIVATE_LEDGER"]+["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*3)
+        self.assertEqual(FirstFail.calls,5)
+        self.assertEqual(self.send(),["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]+["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]*3)
+        self.assertEqual(len(FakeSMTP.sent),4)
+    def test_changed_roster_after_partial_crash_blocks_all_and_reorder_is_stable(self):
+        class FixtureCrash(BaseException):pass
+        class Crash(FakeSMTP):
+            def send_message(self,*a,**kw):raise FixtureCrash()
+        with self.assertRaises(FixtureCrash):mail.deliver(self.store,DAY,self.cfg,smtp_factory=Crash)
+        changed=mail.config({**ENV,"GDT_PRIVATE_MAIL_RECIPIENTS":'["aaa@example.invalid","first@example.invalid","second@example.invalid","third@example.invalid"]'})
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,changed,smtp_factory=FakeSMTP),["MAIL_BLOCKED_REPORT_PRESERVED"]*4)
+        self.assertFalse(FakeSMTP.sent)
+        self.cfg=mail.config({**ENV,"GDT_PRIVATE_MAIL_RECIPIENTS":'["third@example.invalid","fourth@example.invalid","first@example.invalid","second@example.invalid"]'})
+        self.assertEqual(self.send(),["PREVIOUS_ATTEMPT_NO_RETRANSMIT"]+["SMTP_ACCEPTED_NOT_INBOX_VERIFIED"]*3)
+    def test_legacy_unbound_intent_fails_closed(self):
+        self.store.put(b.PREFIX+"mail-"+DAY+"-slot1-intent.json",b"persisted_intent")
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,smtp_factory=FakeSMTP),["MAIL_BLOCKED_REPORT_PRESERVED"]*4)
+        self.assertFalse(FakeSMTP.sent)
+    def test_shared_budget_limits_and_preserves_report(self):
+        self.assertEqual(mail.MAX_MAIL_SECONDS,240)
+        self.assertEqual(mail.MAX_SHARED_SECONDS+4*mail.MAX_SLOT_SECONDS,240)
+        self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,seconds=241,smtp_factory=FakeSMTP),["MAIL_DEADLINE_UNAVAILABLE_REPORT_PRESERVED"]*4)
+        with patch.object(mail,"verified_view",side_effect=lambda *a:time.sleep(1)):
+            self.assertEqual(mail.deliver_bounded(self.store,DAY,self.cfg,seconds=.1,smtp_factory=FakeSMTP),["MAIL_SHARED_TIMEOUT_REPORT_PRESERVED"]*4)
+        self.assertFalse(FakeSMTP.sent)
     def test_env_mail_secrets_removed_before_core(self):
         env={**ENV,"GDT_ENABLE_PRIVATE_MAIL":"true"}
         self.assertIsNotNone(mail.take_config_env(env))
         self.assertFalse(any(k in env for k in ("GDT_PRIVATE_MAIL_SENDER","GDT_PRIVATE_MAIL_APP_PASSWORD","GDT_PRIVATE_MAIL_RECIPIENTS","GDT_PRIVATE_MAIL_PIN_KEY")))
     def test_config_rejects_duplicate_and_bad_addresses(self):
-        for x in ('["same@example.invalid","same@example.invalid"]','["a@example.invalid","b@example.invalid\\nX:evil"]','["one@example.invalid"]'):
+        for x in ('["same@example.invalid","same@example.invalid","a@example.invalid","b@example.invalid"]',
+                  '["a@example.invalid","b@example.invalid\\nX:evil","c@example.invalid","d@example.invalid"]',
+                  '["one@example.invalid","two@example.invalid"]',
+                  '["one@example.invalid","two@example.invalid","three@example.invalid"]',
+                  '["a@example.invalid","b@example.invalid","c@example.invalid","d@example.invalid","e@example.invalid"]',
+                  '["a.b@gmail.com","ab+tag@googlemail.com","c@example.invalid","d@example.invalid"]',
+                  '["a..b@example.invalid","b@example.invalid","c@example.invalid","d@example.invalid"]'):
             with self.assertRaises(ValueError):mail.config({**ENV,"GDT_PRIVATE_MAIL_RECIPIENTS":x})
 class PipelineOrder(unittest.TestCase):
     def test_hook_after_durable_commit_before_extras_even_on_failure(self):

@@ -6,7 +6,7 @@ or prints addresses, content, credentials or SMTP server response text.
 from datetime import datetime,date,timezone
 from email.message import EmailMessage
 from hashlib import sha256
-import argparse,hmac,json,os,re,signal,smtplib,ssl,sys
+import argparse,hmac,json,os,re,signal,smtplib,ssl,sys,time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from . import hybrid_simple_backup as backup
@@ -16,20 +16,37 @@ from . import hybrid_daily_view_readback as readback
 ADDRESS=re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}\Z")
 HEX=re.compile(r"[0-9a-f]{64}\Z")
 MAX_VIEW=128*1024
+RECIPIENT_COUNT=4
+MAX_MAIL_SECONDS=240
+MAX_SHARED_SECONDS=60
+MAX_SLOT_SECONDS=45
 EARLIEST_DAY=date(2027,1,2)  # first-day private mail already manually submitted; never resend
+
+def valid_address(value):
+    if type(value)is not str or len(value)>254 or not ADDRESS.fullmatch(value):return False
+    local,domain=value.rsplit("@",1)
+    return not local.endswith(".") and ".." not in local and all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",label) for label in domain.split("."))
+
+def mailbox_identity(value):
+    local,domain=value.casefold().rsplit("@",1)
+    # Consumer Gmail plus/dot aliases are not different mailboxes.
+    if domain in ("gmail.com","googlemail.com"):
+        return local.split("+",1)[0].replace(".","")+"@gmail.com"
+    return value.casefold()
 
 def config(env):
     sender=env.get("GDT_PRIVATE_MAIL_SENDER","").strip()
     password=env.get("GDT_PRIVATE_MAIL_APP_PASSWORD","").replace(" ","")
     recipients=json.loads(env.get("GDT_PRIVATE_MAIL_RECIPIENTS","null"))
     key=env.get("GDT_PRIVATE_MAIL_PIN_KEY","")
-    if (not ADDRESS.fullmatch(sender) or not sender.lower().endswith("@gmail.com")
+    if (not valid_address(sender) or not sender.lower().endswith("@gmail.com")
         or not re.fullmatch("[A-Za-z0-9]{16}",password)
-        or type(recipients)is not list or len(recipients)!=2
-        or not all(type(x)is str and ADDRESS.fullmatch(x) for x in recipients)
-        or len({x.casefold() for x in recipients})!=2 or not HEX.fullmatch(key)):
+        or type(recipients)is not list or len(recipients)!=RECIPIENT_COUNT
+        or not all(valid_address(x) for x in recipients)
+        or len({mailbox_identity(x) for x in recipients})!=RECIPIENT_COUNT or not HEX.fullmatch(key)):
         raise ValueError("MAIL_PRIVATE_CONFIG")
-    # Sort two addresses to stabilize per-day slots if their ordering changes.
+    # Sort four addresses to stabilize per-day slots if their ordering changes.
     return sender,password,sorted(recipients,key=str.casefold),bytes.fromhex(key)
 
 def _json(raw,limit=8192):
@@ -114,66 +131,103 @@ def _connect_once_retry(smtp_factory):
         except transient:
             if attempt:raise
 
-def deliver(store,day,cfg,*,smtp_factory=smtplib.SMTP_SSL):
-    if date.fromisoformat(day)<EARLIEST_DAY:raise ValueError("MAIL_FIRST_DAY_ALREADY_SENT")
-    raw,view_sha,receipt=verified_view(store,day)
-    attachment=html.render(raw,view_sha,day)
-    sender,password,recipients,key=cfg
-    results=[]
-    for slot,recipient in enumerate(recipients,1):
-        # Day+slot are stable even if the recipient changes or PIN key rotates;
-        # the prior intent always blocks resend rather than mint a new key.
-        prefix=backup.PREFIX+"mail-"+day+"-slot"+str(slot)
-        intent_name=prefix+"-intent.json"; outcome_name=prefix+"-outcome.json"
-        common={"schema":"GDT_PRIVATE_MAIL_V1","day":day,"slot":slot,
-                "recipient_hmac_sha256":hmac.new(key,recipient.casefold().encode(),sha256).hexdigest(),
-                "view_sha256":view_sha,"original_receipt_sha256":receipt,
-                "attachment_sha256":backup.sha(attachment),"publication":"BLOCKED_PRIVATE_ONLY"}
-        conn=None
-        try:
-            if _existing(store,intent_name) is not None or _existing(store,outcome_name) is not None:
-                results.append("PREVIOUS_ATTEMPT_NO_RETRANSMIT");continue
-            # No report bytes or recipient sent until after persistent intent.
-            # A connection/login failure can be attempted later because no message
-            # was submitted. Once intent exists, no automatic retry, including
-            # recipient refusal or interrupted SMTP acceptance.
-            conn=_connect_once_retry(smtp_factory)
-            conn.login(sender,password)
-            _put(store,intent_name,{**common,"status":"SEND_INTENT_NO_RETRANSMIT","utc":datetime.now(timezone.utc).isoformat()})
-            m=make_message(sender,recipient,day,raw,attachment)
-            status="SMTP_ACCEPTANCE_UNKNOWN_NO_RETRANSMIT"
-            try:
-                refused=conn.send_message(m,from_addr=sender,to_addrs=[recipient])
-                if refused=={}:status="SMTP_ACCEPTED_NOT_INBOX_VERIFIED"
-                elif refused:status="SMTP_REFUSED_NO_RETRANSMIT"
-            except (smtplib.SMTPRecipientsRefused,smtplib.SMTPSenderRefused):
-                status="SMTP_REFUSED_NO_RETRANSMIT"
-            except Exception:pass
-            _put(store,outcome_name,{**common,"status":status,"utc":datetime.now(timezone.utc).isoformat()})
-            results.append(status)
-        except Exception:
-            # Never emit external exception text: can include addresses or credentials.
-            results.append("MAIL_BLOCKED_OR_UNKNOWN_CHECK_PRIVATE_LEDGER")
-        finally:
-            if conn is not None:
-                try:conn.close()
-                except Exception:pass
-    return results
-
 class _MailDeadline(BaseException):
     pass
 
-def deliver_bounded(store,day,cfg,*,seconds=120,smtp_factory=smtplib.SMTP_SSL):
-    """Whole optional lane deadline, not per socket. Parent daily lock remains held."""
-    if not 0<seconds<=120 or any(signal.getitimer(signal.ITIMER_REAL)):
-        return ["MAIL_DEADLINE_UNAVAILABLE_REPORT_PRESERVED"]
+def _timed(deadline,limit,action):
+    if deadline is None:return action()
+    remaining=deadline-time.monotonic()
+    if remaining<=0 or limit<=0:raise _MailDeadline()
+    signal.setitimer(signal.ITIMER_REAL,min(remaining,limit))
+    try:return action()
+    finally:signal.setitimer(signal.ITIMER_REAL,0)
+
+def _prepare(store,day,cfg):
+    raw,view_sha,receipt=verified_view(store,day)
+    attachment=html.render(raw,view_sha,day)
+    sender,password,recipients,key=cfg
+    if len(recipients)!=RECIPIENT_COUNT or len({mailbox_identity(x) for x in recipients})!=RECIPIENT_COUNT:
+        raise ValueError("MAIL_PRIVATE_CONFIG")
+    pins=[hmac.new(key,recipient.casefold().encode(),sha256).hexdigest() for recipient in recipients]
+    prefix=backup.PREFIX+"mail-"+day+"-"
+    roster_name=prefix+"roster.json"
+    roster={"schema":"GDT_PRIVATE_MAIL_ROSTER_V1","day":day,"recipient_hmac_sha256":pins,
+            "sender_hmac_sha256":hmac.new(key,sender.casefold().encode(),sha256).hexdigest(),
+            "view_sha256":view_sha,"original_receipt_sha256":receipt,
+            "attachment_sha256":backup.sha(attachment),"publication":"BLOCKED_PRIVATE_ONLY"}
+    existing=_existing(store,roster_name)
+    if existing is None:
+        # An old/unbound slot might have already sent. Do not allow a new roster
+        # to reorder remaining slots around an existing recipient or old key.
+        if store.names(prefix):raise ValueError("MAIL_PRIOR_UNBOUND_LEDGER")
+        _put(store,roster_name,roster)
+    elif existing!=backup.canonical(roster):raise ValueError("MAIL_ROSTER_CHANGED_NO_RETRANSMIT")
+    return raw,attachment,roster
+
+def _attempt(store,day,sender,password,recipient,slot,raw,attachment,roster,smtp_factory):
+    prefix=backup.PREFIX+"mail-"+day+"-slot"+str(slot)
+    intent_name=prefix+"-intent.json"; outcome_name=prefix+"-outcome.json"
+    common={"schema":"GDT_PRIVATE_MAIL_V1","day":day,"slot":slot,
+            "recipient_hmac_sha256":roster["recipient_hmac_sha256"][slot-1],
+            "view_sha256":roster["view_sha256"],"original_receipt_sha256":roster["original_receipt_sha256"],
+            "attachment_sha256":roster["attachment_sha256"],"publication":"BLOCKED_PRIVATE_ONLY"}
+    conn=None
+    try:
+        if _existing(store,intent_name) is not None or _existing(store,outcome_name) is not None:
+            return "PREVIOUS_ATTEMPT_NO_RETRANSMIT"
+        # Connect/login before the durable send intent. No report or recipient
+        # is submitted until the intent has been written and read back.
+        conn=_connect_once_retry(smtp_factory)
+        conn.login(sender,password)
+        _put(store,intent_name,{**common,"status":"SEND_INTENT_NO_RETRANSMIT","utc":datetime.now(timezone.utc).isoformat()})
+        m=make_message(sender,recipient,day,raw,attachment)
+        status="SMTP_ACCEPTANCE_UNKNOWN_NO_RETRANSMIT"
+        try:
+            refused=conn.send_message(m,from_addr=sender,to_addrs=[recipient])
+            if refused=={}:status="SMTP_ACCEPTED_NOT_INBOX_VERIFIED"
+            elif refused:status="SMTP_REFUSED_NO_RETRANSMIT"
+        except (smtplib.SMTPRecipientsRefused,smtplib.SMTPSenderRefused):
+            status="SMTP_REFUSED_NO_RETRANSMIT"
+        except Exception:pass
+        _put(store,outcome_name,{**common,"status":status,"utc":datetime.now(timezone.utc).isoformat()})
+        return status
+    except Exception:
+        # Never emit external exception text: can include addresses or credentials.
+        return "MAIL_BLOCKED_OR_UNKNOWN_CHECK_PRIVATE_LEDGER"
+    finally:
+        if conn is not None:
+            try:conn.close()
+            except Exception:pass
+
+def deliver(store,day,cfg,*,smtp_factory=smtplib.SMTP_SSL,deadline=None):
+    if date.fromisoformat(day)<EARLIEST_DAY:raise ValueError("MAIL_FIRST_DAY_ALREADY_SENT")
+    shared_limit=MAX_SHARED_SECONDS if deadline is None else min(MAX_SHARED_SECONDS,(deadline-time.monotonic())/4)
+    raw,attachment,roster=_timed(deadline,shared_limit,lambda:_prepare(store,day,cfg))
+    sender,password,recipients,key=cfg
+    results=[]
+    for slot,recipient in enumerate(recipients,1):
+        # Each slot is separately bounded. A slow endpoint cannot consume the
+        # entire lane; reserve an equal share of the remaining time for others.
+        limit=MAX_SLOT_SECONDS if deadline is None else min(MAX_SLOT_SECONDS,(deadline-time.monotonic())/(RECIPIENT_COUNT-slot+1))
+        if limit<=0:
+            results.append("MAIL_SLOT_NOT_ATTEMPTED_BUDGET");continue
+        try:
+            status=_timed(deadline,limit,lambda:_attempt(store,day,sender,password,recipient,slot,raw,attachment,roster,smtp_factory))
+        except _MailDeadline:
+            status="MAIL_SLOT_TIMEOUT_CHECK_PRIVATE_LEDGER_NO_RETRANSMIT"
+        results.append(status)
+    return results
+
+def deliver_bounded(store,day,cfg,*,seconds=MAX_MAIL_SECONDS,smtp_factory=smtplib.SMTP_SSL):
+    """Whole optional lane deadline and isolated per-recipient budgets."""
+    if not 0<seconds<=MAX_MAIL_SECONDS or any(signal.getitimer(signal.ITIMER_REAL)):
+        return ["MAIL_DEADLINE_UNAVAILABLE_REPORT_PRESERVED"]*RECIPIENT_COUNT
     def expire(*_):raise _MailDeadline()
     old=signal.signal(signal.SIGALRM,expire)
     try:
-        signal.setitimer(signal.ITIMER_REAL,seconds)
-        try:return deliver(store,day,cfg,smtp_factory=smtp_factory)
-        except _MailDeadline:return ["MAIL_TIMEOUT_CHECK_PRIVATE_LEDGER_NO_RETRANSMIT"]
-        except Exception:return ["MAIL_BLOCKED_REPORT_PRESERVED"]
+        try:return deliver(store,day,cfg,smtp_factory=smtp_factory,deadline=time.monotonic()+seconds)
+        except _MailDeadline:return ["MAIL_SHARED_TIMEOUT_REPORT_PRESERVED"]*RECIPIENT_COUNT
+        except Exception:return ["MAIL_BLOCKED_REPORT_PRESERVED"]*RECIPIENT_COUNT
     finally:
         signal.setitimer(signal.ITIMER_REAL,0)
         signal.signal(signal.SIGALRM,old)
@@ -194,12 +248,12 @@ def hosted_hook(store,env):
     if not enabled:return None
     def hook(day):
         if cfg is None:
-            results=["MAIL_CONFIG_BLOCKED_REPORT_PRESERVED"]
+            results=["MAIL_CONFIG_BLOCKED_REPORT_PRESERVED"]*RECIPIENT_COUNT
         else:
             try:
                 results=(deliver_bounded(store,day,cfg) if day_enabled(day,day_env) and
-                    day==datetime.now(ZoneInfo("Australia/Adelaide")).date().isoformat() else ["MAIL_DAY_NOT_ACTIVATED"])
-            except Exception:results=["MAIL_BLOCKED_REPORT_PRESERVED"]
+                    day==datetime.now(ZoneInfo("Australia/Adelaide")).date().isoformat() else ["MAIL_DAY_NOT_ACTIVATED"]*RECIPIENT_COUNT)
+            except Exception:results=["MAIL_BLOCKED_REPORT_PRESERVED"]*RECIPIENT_COUNT
         print(json.dumps({"status":"PRIVATE_MAIL_ATTEMPTS_RECORDED","results":results,"publication":"BLOCKED_PRIVATE_ONLY"}),flush=True)
         return results
     return hook

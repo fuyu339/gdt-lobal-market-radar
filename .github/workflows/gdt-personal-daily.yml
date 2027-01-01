@@ -148,7 +148,7 @@ jobs:
       - name: Optional verified private report email (not public)
         if: steps.slot.outputs.run == 'true' && vars.GDT_ENABLE_PRIVATE_MAIL == 'true' && vars.GDT_REVIEWED_PRIVATE_MAIL_COMMIT == github.sha && (github.event_name == 'workflow_dispatch' && inputs.mail_only && github.actor == 'fuyu339' && github.triggering_actor == 'fuyu339' && github.run_attempt == 1)
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 5
         env:
           GDT_ENABLE_PRIVATE_MAIL: ${{ vars.GDT_ENABLE_PRIVATE_MAIL }}
           GDT_PRIVATE_MAIL_FIRST_DAY: ${{ vars.GDT_PRIVATE_MAIL_FIRST_DAY }}
