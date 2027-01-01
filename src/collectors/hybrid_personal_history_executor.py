@@ -6,6 +6,8 @@ The caller holds the ordinary daily lock and passes the existing production
 backup publisher. Persist intent/debit *before* network; preserve unknowns.
 """
 from contextlib import closing
+from dataclasses import dataclass
+from types import MappingProxyType
 from datetime import datetime,timedelta,timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -30,7 +32,23 @@ def _pack_evidence(raw):
     if set(obj)!=set(names)|{'schema'} or obj['schema']!='GDT_PRIVATE_HISTORY_RANGE_REGISTRATION_V1':raise ValueError('HISTORY_REGISTRY_SHAPE')
     return tuple(base64.b64decode(obj[k],validate=True) for k in names)
 
-def _calendars(store,grant):
+@dataclass(frozen=True)
+class _PinnedCalendar:
+    zone:str
+    labels:object
+    asset:str
+    symbol:str
+    period:str
+    grant_pin:str
+    calendar_pin:str
+    first:str
+    last:str
+    page_limit:int
+    # Preserve the existing unpacking/indexing contract for lifecycle/readers.
+    def __iter__(self):return iter((self.zone,self.labels))
+    def __getitem__(self,n):return (self.zone,self.labels)[n]
+
+def _calendars(store,grant,grant_pin):
     calendars={}
     for asset,scope in grant['scopes'].items():
         for period,w in scope['periods'].items():
@@ -51,7 +69,7 @@ def _calendars(store,grant):
                 if not w['first']<=l<=w['last'] or (prev is not None and l<=prev) or close<=t or (prev_close is not None and close<=prev_close):raise ValueError('HISTORY_NATIVE_CALENDAR_ORDER')
                 expected[l]=close;prev=l;prev_close=close
             if min(expected)!=w['first'] or max(expected)!=w['last']:raise ValueError('HISTORY_NATIVE_CALENDAR_BOUNDS')
-            calendars[asset,period]=(x['timezone'],expected)
+            calendars[asset,period]=_PinnedCalendar(x['timezone'],MappingProxyType(expected),asset,scope['symbol'],period,grant_pin,h,w['first'],w['last'],w['max_rows_per_request'])
     return calendars
 
 def _registered(store,now):
@@ -60,15 +78,38 @@ def _registered(store,now):
     if not matches:return None
     if matches!=[REGISTRY]:raise ValueError('HISTORY_REGISTRY_AMBIGUOUS')
     evidence=_pack_evidence(store.get(REGISTRY));grant,pin=pre.verified_scopes(*evidence,now=now)
-    calendars=_calendars(store,grant)
+    calendars=_calendars(store,grant,pin)
     return life.registration(store,evidence,grant,pin,calendars,now,read_pack=_pack_evidence,read_calendars=_calendars)
 
-def _rows(raw,page,calendar,received,*,allow_empty=False):
+def _rows(raw,page,calendar,received,*,request,allow_empty=False):
     """Verify exact reviewed provider native labels/close times and finite OHLC."""
     if type(raw)is not bytes or not 0<len(raw)<=intake.MAX_BYTES:raise ValueError('HISTORY_BODY')
+    from .hybrid_personal_history_lifecycle import request_args
+    if (not isinstance(calendar,_PinnedCalendar)
+            or (page['asset'],page['symbol'],page['period'],page['grant_sha256'],page['native_calendar_sha256'],page['reviewed_max_rows_per_request'])
+            !=(calendar.asset,calendar.symbol,calendar.period,calendar.grant_pin,calendar.calendar_pin,calendar.page_limit)
+            or pre.ASSETS.get(page['asset'])!=page['symbol']
+            or not calendar.first<=page['lower_label']<=page['upper_label']<=calendar.last
+            or request!=request_args(page)):
+        raise ValueError('HISTORY_RESPONSE_SCOPE')
     zone,expected=calendar;x=json.loads(raw,object_pairs_hook=intake._unique,parse_float=str,parse_int=str)
+    if not isinstance(x,dict):raise ValueError('HISTORY_RESPONSE_SCOPE')
     meta=x.get('meta',{});values=x.get('values')
-    if x.get('status')!='ok' or (meta.get('symbol'),meta.get('interval'))!=(page['symbol'],INTERVAL[page['period']]) or meta.get('timezone',meta.get('exchange_timezone'))!=zone or not isinstance(values,list) or not (0 if allow_empty else 1)<=len(values)<page['reviewed_max_rows_per_request']:
+    if (not isinstance(meta,dict) or x.get('status')!='ok'
+            or (meta.get('symbol'),meta.get('interval'))!=(page['symbol'],INTERVAL[page['period']])
+            or ('type' in meta and meta['type']!='Physical Currency')
+            or not isinstance(values,list) or not (0 if allow_empty else 1)<=len(values)<page['reviewed_max_rows_per_request']):
+        raise ValueError('HISTORY_RESPONSE_SCOPE')
+    zones=[meta[k] for k in ('timezone','exchange_timezone') if k in meta]
+    if zones:
+        # Explicit conflicting/null values never use omission fallback.
+        if any(v!=zone for v in zones):raise ValueError('HISTORY_RESPONSE_SCOPE')
+    elif (meta.get('type')!='Physical Currency'
+          or zone!=('UTC' if page['period']=='H4' else 'Australia/Sydney')):
+        # Observed Twelve Data FX payloads can omit both zone fields. Only the
+        # exact reviewed FX query and native calendar may resolve the omission.
+        # This does not prove source rights, calendar truth, market freshness,
+        # or formal scientific admission; unexpected metadata fails closed.
         raise ValueError('HISTORY_RESPONSE_SCOPE')
     accepted=[];prior=None
     for row in values:
@@ -91,7 +132,7 @@ def verify_archive(q,registered):
         page=json.loads(plan_json,object_pairs_hook=intake._unique);receipt=json.loads(receipt_json,object_pairs_hook=intake._unique)
         _,_,_,original_cals=registered.for_pin(page['grant_sha256'])
         if receipt['page']!=page or receipt['body_sha256']!=pre.digest(raw):raise ValueError('HISTORY_ARCHIVE_BINDING')
-        rows,missing=_rows(raw,page,original_cals[page['asset'],page['period']],pre.utc(receipt['received_at_utc']),allow_empty=True)
+        rows,missing=_rows(raw,page,original_cals[page['asset'],page['period']],pre.utc(receipt['received_at_utc']),request=receipt['request'],allow_empty=True)
         if receipt['rows_sha256']!=pre.digest(canonical(rows)) or receipt['missing_labels']!=missing or status!=('CAPTURED_PARTIAL' if missing else 'CAPTURED'):raise ValueError('HISTORY_ARCHIVE_ROW_PIN')
         if rows!=q.execute('SELECT source_label,o,h,l,c FROM history_v2_rows WHERE scope_id=? ORDER BY source_label',(sid,)).fetchall():raise ValueError('HISTORY_ARCHIVE_ROW_PARITY')
         observed+=len(rows)
@@ -215,7 +256,7 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
                     if not current():raise ValueError('HISTORY_TIME_OR_RIGHTS_DEFER')
                     args=life.request_args(page);result['actual_requests']+=1;raw,received=send('/time_series',args,key);result['confirmed_http_200']+=1
                     with q:q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',rid))
-                    try:rows,missing=_rows(raw,page,cal,received,allow_empty=True)
+                    try:rows,missing=_rows(raw,page,cal,received,request=args,allow_empty=True)
                     except (ValueError,KeyError,TypeError,ArithmeticError):
                         with q:q.execute('UPDATE history_v2_retries SET status=? WHERE retry_id=?',('REJECTED_PROVIDER_DATA',retry_id))
                         checkpoint();continue
@@ -239,7 +280,7 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
                 result['actual_requests']+=1;raw,received=send('/time_series',args,key)
                 result['confirmed_http_200']+=1
                 with q:q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',rid))
-                try:rows,missing=_rows(raw,page,cal,received,allow_empty=True)
+                try:rows,missing=_rows(raw,page,cal,received,request=args,allow_empty=True)
                 except (ValueError,KeyError,TypeError,ArithmeticError):
                     with q:q.execute('UPDATE history_v2_attempts SET status=? WHERE scope_id=?',('REJECTED_PROVIDER_DATA',sig))
                     checkpoint();result['status']='HISTORY_V2_REJECTED_PAGE';return result

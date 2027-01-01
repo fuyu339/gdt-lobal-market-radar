@@ -83,7 +83,7 @@ class HistorySource:
             if not t<=received<=analysis_at or received>=pre.utc(original['valid_until_utc']):raise ValueError('HISTORY_READ_CAPTURE_CLOCK')
             if (r.get('schema'),r.get('provider'),r.get('page'),r.get('request'),r.get('body_sha256'),r.get('actual_current_market_qualification'),r.get('adapter_status'))!=('GDT_PRIVATE_NATIVE_HISTORY_RECEIPT_V1',pre.PROVIDER,page,_query(page),pre.digest(raw),False,'REGISTERED_PRIVATE_NATIVE_HISTORY_CAPTURE'):
                 raise ValueError('HISTORY_READ_RECEIPT_BINDING')
-            rows,gaps=ex._rows(raw,page,original_calendar,received,allow_empty=True)
+            rows,gaps=ex._rows(raw,page,original_calendar,received,request=r['request'],allow_empty=True)
             if r.get('rows_sha256')!=pre.digest(ex.canonical(rows)) or r.get('missing_labels')!=gaps or status!=('CAPTURED_PARTIAL' if gaps else 'CAPTURED') or rows!=q.execute('SELECT source_label,o,h,l,c FROM history_v2_rows WHERE scope_id=? ORDER BY source_label',(sid,)).fetchall():raise ValueError('HISTORY_READ_ROW_PARITY')
             for row in rows:
                 if row[0] in accepted:raise ValueError('HISTORY_READ_ROW_OVERLAP')

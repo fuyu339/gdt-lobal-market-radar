@@ -42,7 +42,7 @@ def registration(store,evidence,grant,pin,calendars,now,*,read_pack,read_calenda
         old,check=pre.verified_scopes(*old_evidence,now=old_start)
         if check!=old_pin or old_pin==pin or old_start>=pre.utc(grant['valid_from_utc']) or old['account_binding']!=grant['account_binding'] or old['account_salt']!=grant['account_salt'] or old['provider']!=grant['provider']:
             raise ValueError('HISTORY_RETAINED_GRANT_OR_ACCOUNT')
-        old_cals=read_calendars(store,old)
+        old_cals=read_calendars(store,old,old_pin)
         for (asset,period),(zone,cal) in old_cals.items():
             before=old['scopes'][asset]['periods'][period]
             after=grant['scopes'].get(asset,{}).get('periods',{}).get(period)
@@ -115,7 +115,7 @@ def partial_parent(q,reg,sid,*,as_of):
     if cap is None:raise ValueError('HISTORY_RETRY_PARENT_CAPTURE')
     r=json.loads(cap[0],object_pairs_hook=intake._unique);received=pre.utc(r['received_at_utc'])
     if not pre.utc(old['valid_from_utc'])<=pre.utc(t)<=received<pre.utc(old['valid_until_utc']) or received>as_of or r.get('page')!=page or r.get('request')!=request_args(page) or r.get('body_sha256')!=pre.digest(cap[1]) or r.get('actual_current_market_qualification') is not False or (r.get('schema'),r.get('provider'),r.get('adapter_status'))!=('GDT_PRIVATE_NATIVE_HISTORY_RECEIPT_V1',pre.PROVIDER,'REGISTERED_PRIVATE_NATIVE_HISTORY_CAPTURE'):raise ValueError('HISTORY_RETRY_PARENT_RECEIPT')
-    rows,missing=ex._rows(cap[1],page,cals[asset,p],received,allow_empty=True)
+    rows,missing=ex._rows(cap[1],page,cals[asset,p],received,request=r['request'],allow_empty=True)
     if not missing or r['missing_labels']!=missing or r['rows_sha256']!=pre.digest(ex.canonical(rows)) or rows!=q.execute('SELECT source_label,o,h,l,c FROM history_v2_rows WHERE scope_id=? ORDER BY source_label',(sid,)).fetchall():raise ValueError('HISTORY_RETRY_PARENT_PARITY')
     return asset,p,missing,pre.digest(cap[0].encode())
 
@@ -154,7 +154,7 @@ def read_retry_rows(q,reg,asset,period,*,as_of,clock):
         if cap is None:raise ValueError('HISTORY_RETRY_READ_CAPTURE')
         r=json.loads(cap[0],object_pairs_hook=intake._unique);received=pre.utc(r['received_at_utc'])
         if not stamp<=received<=as_of or received>=pre.utc(old['valid_until_utc']) or (r.get('schema'),r.get('provider'),r.get('parent_scope_id'),r.get('parent_receipt_sha256'),r.get('page'),r.get('request'),r.get('body_sha256'),r.get('actual_current_market_qualification'))!=('GDT_PRIVATE_NATIVE_HISTORY_RETRY_RECEIPT_V1',pre.PROVIDER,parent,parent_pin,page,request_args(page),pre.digest(cap[1]),False):raise ValueError('HISTORY_RETRY_READ_RECEIPT')
-        accepted,gaps=ex._rows(cap[1],page,cals[asset,period],received,allow_empty=True)
+        accepted,gaps=ex._rows(cap[1],page,cals[asset,period],received,request=r['request'],allow_empty=True)
         actual=q.execute('SELECT source_label,o,h,l,c FROM history_v2_retry_rows WHERE retry_id=?',(rid,)).fetchall()
         if accepted!=actual or r.get('rows_sha256')!=pre.digest(ex.canonical(accepted)) or r.get('missing_labels')!=gaps or status!=('CAPTURED' if accepted else 'UNAVAILABLE_CONFIRMED_EMPTY_AFTER_RETRY'):raise ValueError('HISTORY_RETRY_READ_PARITY')
         if accepted:rows[label]=accepted[0][1:];pins.append(pre.digest(cap[0].encode()));captures.append(received)

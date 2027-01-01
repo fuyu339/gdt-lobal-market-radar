@@ -13,10 +13,10 @@ class HistoryExecutor(unittest.TestCase):
         qpath=self.data/'personal-quota.sqlite';fd=os.open(qpath,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
         with closing(sqlite3.connect(qpath)) as q:q.execute('CREATE TABLE debits(id INTEGER PRIMARY KEY,start_utc TEXT NOT NULL,kind TEXT NOT NULL,outcome TEXT NOT NULL)')
         self.report=self.reports/'report.txt';b.write(self.report,b'healthy unchanged report')
-    def scope(self):
+    def scope(self,native=False):
         provider=b'SYNTHETIC PROVIDER';retention=b'SYNTHETIC RETENTION';periods={}
         for period in p.PERIODS:
-            label='2024-01-01 00:00:00' if period=='H4' else '2024-01-01';cal={'schema':'GDT_NATIVE_HISTORY_CALENDAR_V1','provider':p.PROVIDER,'asset':'G18','symbol':'EUR/JPY','period':period,'timezone':'UTC','labels':[{'label':label,'closed_at_utc':'2024-02-02T00:00:00+00:00'}]};raw=x.canonical(cal);pin=p.digest(raw);self.store.put(x.CALENDAR_PREFIX+pin+'.json',raw)
+            label='2024-01-01 00:00:00' if period=='H4' else '2024-01-01';cal={'schema':'GDT_NATIVE_HISTORY_CALENDAR_V1','provider':p.PROVIDER,'asset':'G18','symbol':'EUR/JPY','period':period,'timezone':('Australia/Sydney' if native and period!='H4' else 'UTC'),'labels':[{'label':label,'closed_at_utc':'2024-02-02T00:00:00+00:00'}]};raw=x.canonical(cal);pin=p.digest(raw);self.store.put(x.CALENDAR_PREFIX+pin+'.json',raw)
             periods[period]={'first':label,'last':label,'native_calendar_sha256':pin,'max_rows_per_request':1000}
         salt='1'*64;g={'schema':p.SCHEMA,'provider':p.PROVIDER,'account_plan':'basic','account_salt':salt,'account_binding':hmac.new(KEY.encode(),bytes.fromhex(salt),hashlib.sha256).hexdigest(),'valid_from_utc':'2026-12-30T00:00:00+00:00','valid_until_utc':'2027-01-02T00:00:00+00:00','provider_evidence_sha256':p.digest(provider),'retention_evidence_sha256':p.digest(retention),'private_only':True,'scopes':{'G18':{'symbol':'EUR/JPY','periods':periods}}}
         review=x.canonical({**g,'schema':'GDT_PRIVATE_HISTORY_RANGE_REVIEW_V1','decision':'APPROVED_PRIVATE_HISTORY_EXACT_RANGE'});g['review_sha256']=p.digest(review)
@@ -69,3 +69,41 @@ class HistoryExecutor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'EXPANSION_RIGHTS_ACCOUNT_MISMATCH'):
             x.execute_after_report(self.data,self.store,lambda:'OTHER_SYNTHETIC_KEY',lock_path=self.state/'production.lock',publish_intent=self.checkpoint,enabled=True,now=lambda:self.t,send=self.send,sleep=self.advance,monotonic=lambda:self.clock)
         self.assertEqual(self.calls,[])
+
+    def test_observed_fx_shape_missing_both_zones_and_archival_readback(self):
+        self.scope(native=True);original=self.send
+        def shaped(path,params,key):
+            raw,t=original(path,params,key)
+            if path=='/time_series':
+                obj=json.loads(raw);del obj['meta']['timezone'];obj['meta']['type']='Physical Currency'
+                raw=x.canonical(obj)
+            return raw,t
+        self.send=shaped
+        r=self.go();self.assertEqual(r['status'],'HISTORY_V2_BATCH_COMPLETE',r)
+        self.assertEqual(r['new_rows'],4)
+        fresh=b.private(self.dir/'omitted-zone-fresh');b.hydrate(fresh,self.store,'current-product.sqlite',extra_databases=('personal-quota.sqlite',))
+        with closing(sqlite3.connect(fresh/'data'/'personal-quota.sqlite')) as q:
+            self.assertEqual(x.verify_archive(q,x._registered(self.store,self.t)),4)
+            self.assertEqual(q.execute('SELECT count(*) FROM history_v2_rows').fetchone()[0],4)
+        self.assertEqual(self.report.read_bytes(),b'healthy unchanged report')
+    def test_omitted_timezone_requires_exact_pins_type_native_zone_and_request(self):
+        from src.collectors import hybrid_personal_history_lifecycle as life
+        from dataclasses import replace
+        self.scope(native=True);reg=x._registered(self.store,self.t)
+        for period in p.PERIODS:
+            calendar=reg.calendars['G18',period];label=calendar.first
+            page={'asset':'G18','symbol':'EUR/JPY','period':period,'lower_label':label,'upper_label':label,'reviewed_max_rows_per_request':calendar.page_limit,'grant_sha256':reg.pin,'native_calendar_sha256':calendar.calendar_pin,'executable':False}
+            request=life.request_args(page)
+            meta={'symbol':'EUR/JPY','interval':x.INTERVAL[period],'type':'Physical Currency'}
+            values=[{'datetime':label,'open':'1','high':'2','low':'0.5','close':'1.2'}]
+            def raw(m=meta,v=values):return x.canonical({'status':'ok','meta':m,'values':v})
+            self.assertEqual(len(x._rows(raw(),page,calendar,self.t,request=request)[0]),1)
+            self.assertEqual(x._rows(raw(v=[]),page,calendar,self.t,request=request,allow_empty=True),([],[label]))
+            for m in [dict(meta,timezone=None),dict(meta,timezone='Unverified/Zone'),dict(meta,timezone=calendar.zone,exchange_timezone='Unverified/Zone'),dict(meta,exchange_timezone='Unverified/Zone'),dict(meta,type='Common Stock'),{k:v for k,v in meta.items() if k!='type'},dict(meta,symbol='USD/JPY'),dict(meta,interval='1minute')]:
+                with self.subTest(period=period,metadata=m),self.assertRaisesRegex(ValueError,'HISTORY_RESPONSE_SCOPE'):
+                    x._rows(raw(m),page,calendar,self.t,request=request)
+            for pg,cal,req in [(dict(page,grant_sha256='f'*64),calendar,request),(dict(page,native_calendar_sha256='f'*64),calendar,request),(page,tuple(calendar),request),(page,calendar,dict(request,symbol='USD/JPY')),(page,calendar,dict(request,timezone='Unverified/Zone')),(page,replace(calendar,zone='Unverified/Zone'),request)]:
+                with self.subTest(period=period,page=pg),self.assertRaisesRegex(ValueError,'HISTORY_RESPONSE_SCOPE'):
+                    x._rows(raw(),pg,cal,self.t,request=req)
+            with self.assertRaisesRegex(ValueError,'HISTORY_RESPONSE_LABEL'):
+                x._rows(raw(),page,calendar,next(iter(calendar.labels.values())),request=request)
