@@ -213,7 +213,7 @@ def run(state,store,credential_getter,*,allow_new=False,now=None,capture=collect
                 result['reference_context']={'status':'REFERENCE_UNAVAILABLE_REPORT_PRESERVED','actual_market_ohlc':False}
         scan_assets=tuple(assets)+admitted
         result['capture']={k:outcome.get(k) for k in ('status','actual_requests','confirmed_http_200','db_integrity','deferred_pages')}
-        result['capture'].update({k:outcome[k] for k in ('quota_history_gap','quota_recovery_state') if k in outcome})
+        result['capture'].update({k:outcome[k] for k in ('quota_history_gap','quota_recovery_state','network_diagnostic') if k in outcome})
         result['capture']['scope_statuses']=[{k:page.get(k) for k in ('asset','period','status')} for page in outcome.get('pages',())]
         if not (data/DATA).exists() or not (data/EXTRA[0]).exists():
             raise ValueError('CAPTURE_STATE_MISSING')

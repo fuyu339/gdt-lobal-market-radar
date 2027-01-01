@@ -2,7 +2,7 @@
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from hashlib import sha256
-import contextlib,fcntl,json,math,os,sqlite3,ssl,time,urllib.request,urllib.error,urllib.parse
+import contextlib,fcntl,json,math,os,sqlite3,socket,ssl,time,urllib.request,urllib.error,urllib.parse
 from . import hybrid_twelve_current as intake
 from . import hybrid_twelve_owner as owner
 from . import hybrid_personal_catalog as catalog
@@ -37,6 +37,27 @@ def _metadata_route_allowed(path,params):
     return history_metadata.allowed(path,params) or any((path,params) in _metadata_routes(s) for group in METADATA_BATCHES.values() for _,s in group)
 
 def now(): return datetime.now(UTC)
+
+class _NetworkStop(ValueError):
+    def __init__(self, diagnostic):
+        super().__init__('PERSONAL_NETWORK_OR_HTTP_STOP')
+        self.diagnostic = diagnostic
+
+def _network_diagnostic(exc):
+    # Never retain exception text, URL, headers, body, or credentials.
+    if isinstance(exc, urllib.error.HTTPError):
+        code = exc.code
+        return ({'category': 'HTTP_STATUS', 'status_code': code}
+                if type(code) is int and 100 <= code <= 599
+                else {'category': 'HTTP_STATUS_UNKNOWN'})
+    if isinstance(exc, urllib.error.URLError):
+        exc = exc.reason
+    for kind, category in ((ssl.SSLCertVerificationError,'TLS_CERTIFICATE'),
+                           (ssl.SSLError,'TLS'),(socket.gaierror,'DNS'),
+                           (TimeoutError,'TIMEOUT'),(ConnectionError,'CONNECTION'),
+                           (OSError,'IO')):
+        if isinstance(exc,kind): return {'category':category}
+    return {'category':'TRANSPORT_UNKNOWN'}
 def _send(path,params,key):
     if (path not in ('/api_usage','/time_series') and not _metadata_route_allowed(path,params)) or os.getenv('SSLKEYLOGFILE'):
         raise ValueError('PERSONAL_NETWORK_SCOPE_STOP')
@@ -48,8 +69,8 @@ def _send(path,params,key):
             raw=r.read(intake.MAX_BYTES+1)
         if len(raw)>intake.MAX_BYTES or key.encode() in raw:raise ValueError('PERSONAL_RESPONSE_STOP')
         return raw,now()
-    except (OSError,TimeoutError,urllib.error.URLError,urllib.error.HTTPError):
-        raise ValueError('PERSONAL_NETWORK_OR_HTTP_STOP') from None
+    except (OSError,TimeoutError,urllib.error.URLError,urllib.error.HTTPError) as exc:
+        raise _NetworkStop(_network_diagnostic(exc)) from None
 
 def plans(assets,stamp,latest=None,*,personal_expansion=False):
     from src.research_simplified.hybrid_source_tail import expected_label
@@ -163,7 +184,10 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
             if (price_batch is not None or registered_expansion is not None) and path=='/time_series' and (params.get('symbol') in rights.ASSETS.values() or crypto_price) and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
             cur=q.execute('INSERT INTO debits(start_utc,kind,outcome) VALUES(?,?,?)',(t.isoformat(),path,'ATTEMPTED'));q.commit()
             result['actual_requests']+=1
-            raw,received=_send(path,params,key)
+            try: raw,received=_send(path,params,key)
+            except _NetworkStop as exc:
+                result['network_diagnostic']={**exc.diagnostic,'phase':'API_USAGE' if path=='/api_usage' else 'PRICE' if path=='/time_series' else 'METADATA'}
+                raise
             q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',cur.lastrowid));q.commit()
             result['confirmed_http_200']+=1
             return raw,received
