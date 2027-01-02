@@ -1,4 +1,4 @@
-"""Single-page D1 private raw historical pilot. No calendar or scientific admission.
+"""Reviewed private raw historical pages. No calendar or scientific admission.
 
 Only an independently reviewed private price/retention registration plus actual
 same-account directory and earliest receipts permits a request. A hash binds
@@ -19,6 +19,15 @@ from .windows_twelve_metadata_probe import usage,symbol_metadata
 
 REGISTRY='GDT-production-v1-private-history-quarantine-registration.json'
 SCHEMA='GDT_PRIVATE_HISTORY_QUARANTINE_GRANT_V1'
+PAGE_SCHEMA='GDT_PRIVATE_HISTORY_QUARANTINE_GRANT_V2'
+BATCH_REGISTRY='GDT-production-v1-private-history-quarantine-batch.json'
+BATCH_SCHEMA='GDT_PRIVATE_HISTORY_QUARANTINE_BATCH_V1'
+MAX_PAGES=48
+STEPS={'D1':timedelta(days=1),'H4':timedelta(hours=4),'W1':timedelta(days=7),'MN':timedelta(days=28)}
+# Conservative historical closure buffers, not a derived native calendar.
+CLOSURE={'D1':timedelta(days=2),'H4':timedelta(days=2),'W1':timedelta(days=9),'MN':timedelta(days=33)}
+def page_limit(g):return g.get('max_rows_per_request',32)
+def before_current_floor(g):return g['period'] not in intake.MINIMUM or g['last']<intake.MINIMUM[g['period']]
 UTC=timezone.utc
 canonical=metadata.canonical
 
@@ -37,20 +46,29 @@ def parse_registration(packed,now):
     if not all(0<len(x)<=256*1024 for x in (raw,provider,retention,review)):raise ValueError('QUARANTINE_EVIDENCE_SIZE')
     g=json.loads(raw,object_pairs_hook=intake._unique)
     fields={'schema','provider','account_plan','account_salt','account_binding','valid_from_utc','valid_until_utc','provider_evidence_sha256','retention_evidence_sha256','review_sha256','private_only','asset','symbol','period','first','last','directory_body_sha256','earliest_body_sha256'}
-    if set(g)!=fields or (g['schema'],g['provider'],g['account_plan'],g['private_only'],g['period'])!=(SCHEMA,pre.PROVIDER,'basic',True,'D1') or g['asset'] not in pre.CURRENT or g['symbol']!=pre.CURRENT[g['asset']]:raise ValueError('QUARANTINE_SCOPE')
+    legacy=g.get('schema')==SCHEMA
+    assets=pre.CURRENT if legacy else pre.ASSETS
+    if (set(g)!=(fields if legacy else fields|{'max_rows_per_request'})
+            or g['schema'] not in (SCHEMA,PAGE_SCHEMA)
+            or (g['provider'],g['account_plan'],g['private_only'])!=(pre.PROVIDER,'basic',True)
+            or g['period'] not in (('D1',) if legacy else pre.PERIODS)
+            or g['asset'] not in assets or g['symbol']!=assets[g['asset']]
+            or type(page_limit(g)) is not int or not 3<=page_limit(g)<=1000):raise ValueError('QUARANTINE_SCOPE')
     if any(not isinstance(g[k],str) or not pre.HEX.fullmatch(g[k]) for k in ('account_salt','account_binding','provider_evidence_sha256','retention_evidence_sha256','review_sha256','directory_body_sha256','earliest_body_sha256')):raise ValueError('QUARANTINE_PIN')
     if (pre.digest(provider),pre.digest(retention),pre.digest(review))!=(g['provider_evidence_sha256'],g['retention_evidence_sha256'],g['review_sha256']):raise ValueError('QUARANTINE_EVIDENCE_BINDING')
     expected={k:v for k,v in g.items() if k not in ('schema','review_sha256')}
-    expected.update(schema='GDT_PRIVATE_HISTORY_QUARANTINE_REVIEW_V1',decision='APPROVED_PRIVATE_RAW_D1_ONLY_NO_SCIENTIFIC_ADMISSION')
+    expected.update(schema='GDT_PRIVATE_HISTORY_QUARANTINE_REVIEW_V1' if legacy else 'GDT_PRIVATE_HISTORY_QUARANTINE_REVIEW_V2',decision='APPROVED_PRIVATE_RAW_D1_ONLY_NO_SCIENTIFIC_ADMISSION' if legacy else 'APPROVED_PRIVATE_RAW_EXACT_PAGE_NO_SCIENTIFIC_ADMISSION')
     if json.loads(review,object_pairs_hook=intake._unique)!=expected:raise ValueError('QUARANTINE_REVIEW_SCOPE')
     if not rights.utc(g['valid_from_utc'])<=now<rights.utc(g['valid_until_utc']):raise ValueError('QUARANTINE_GRANT_EXPIRED')
-    lo,hi=pre.label('D1',g['first']),pre.label('D1',g['last'])
-    if not 1<=(hi-lo).days<=30 or g['last']>=intake.MINIMUM['D1'] or lo<now.astimezone(UTC)-timedelta(days=3660) or hi+timedelta(days=2)>now:raise ValueError('QUARANTINE_RANGE')
+    period=g['period'];lo,hi=pre.label(period,g['first']),pre.label(period,g['last'])
+    if ((legacy and not 1<=(hi-lo).days<=30) or not timedelta(0)<=hi-lo<=STEPS[period]*(page_limit(g)-2)
+            or not before_current_floor(g) or lo<now.astimezone(UTC)-timedelta(days=3660)
+            or hi+CLOSURE[period]>now):raise ValueError('QUARANTINE_RANGE')
     return g,pre.digest(raw),packed
 
 def verify_metadata(q,g):
     if q.execute('SELECT salt,binding FROM history_metadata_account WHERE singleton=1').fetchone()!=(g['account_salt'],g['account_binding']):raise ValueError('QUARANTINE_METADATA_ACCOUNT')
-    for step,status,pin in (('directory','BASIC_DIRECTORY_OBSERVED',g['directory_body_sha256']),('D1','EARLIEST_METADATA_OBSERVED',g['earliest_body_sha256'])):
+    for step,status,pin in (('directory','BASIC_DIRECTORY_OBSERVED',g['directory_body_sha256']),(g['period'],'EARLIEST_METADATA_OBSERVED',g['earliest_body_sha256'])):
         observed=q.execute('SELECT status,receipt_json,debit_id FROM history_metadata_steps WHERE asset=? AND step=?',(g['asset'],step)).fetchone()
         if not observed or observed[0]!=status or q.execute('SELECT outcome FROM debits WHERE id=?',(observed[2],)).fetchone()!=('HTTP_200',):raise ValueError('QUARANTINE_METADATA_STATUS')
         r=json.loads(observed[1],object_pairs_hook=intake._unique);raw=base64.b64decode(r['raw_response_b64'],validate=True)
@@ -60,7 +78,7 @@ def verify_metadata(q,g):
             if symbol_metadata(parsed,g['symbol'])['minimum_plan']!='BASIC_DIRECTORY':raise ValueError('QUARANTINE_METADATA_PLAN')
             matches=[x for x in parsed['data'] if isinstance(x,dict) and x.get('symbol')==g['symbol']]
             if matches[0].get('exchange_timezone')!='Australia/Sydney':raise ValueError('QUARANTINE_METADATA_NATIVE_ZONE')
-        elif metadata.earliest_label(parsed,'D1',rights.utc(r['observed_at_utc']))>g['first']:raise ValueError('QUARANTINE_BEFORE_EARLIEST')
+        elif metadata.earliest_label(parsed,g['period'],rights.utc(r['observed_at_utc']))>g['first']:raise ValueError('QUARANTINE_BEFORE_EARLIEST')
 
 def schema(q):
     q.executescript("""CREATE TABLE IF NOT EXISTS history_quarantine_attempts(scope_id TEXT PRIMARY KEY,asset TEXT NOT NULL,period TEXT NOT NULL,lower_label TEXT NOT NULL,upper_label TEXT NOT NULL,status TEXT NOT NULL,registration BLOB NOT NULL,grant_sha256 TEXT NOT NULL,debit_id INTEGER NOT NULL REFERENCES debits(id));
@@ -73,28 +91,28 @@ def exclusions(q):
 
 def overlap(c,table,g):
     if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():return False
-    return bool(c.execute(f"SELECT 1 FROM {table} WHERE asset=? AND period='D1' AND lower_label<=? AND upper_label>=? LIMIT 1",(g['asset'],g['last'],g['first'])).fetchone())
+    return bool(c.execute(f"SELECT 1 FROM {table} WHERE asset=? AND period=? AND lower_label<=? AND upper_label>=? LIMIT 1",(g['asset'],g['period'],g['last'],g['first'])).fetchone())
 
 def args(g):
-    return {'symbol':g['symbol'],'interval':'1day','start_date':g['first'],'end_date':g['last'],'outputsize':'32','order':'ASC'}
+    return {'symbol':g['symbol'],'interval':metadata.INTERVAL[g['period']],'start_date':g['first'],'end_date':g['last'],'outputsize':str(page_limit(g)),'order':'ASC',**({'timezone':'UTC'} if g['period']=='H4' else {})}
 
 def validate(raw,g,received):
     if type(raw)is not bytes or not 0<len(raw)<=intake.MAX_BYTES:raise ValueError('QUARANTINE_BODY')
-    p=json.loads(raw,object_pairs_hook=intake._unique,parse_float=str,parse_int=str);m=p['meta'];values=p['values']
-    if p['status']!='ok' or (m['symbol'],m['interval'],m.get('type'))!=(g['symbol'],'1day','Physical Currency') or any(m[k]!='Australia/Sydney' for k in ('timezone','exchange_timezone') if k in m) or not isinstance(values,list) or not 1<=len(values)<32:raise ValueError('QUARANTINE_RESPONSE_SCOPE')
+    p=json.loads(raw,object_pairs_hook=intake._unique,parse_float=str,parse_int=str);m=p['meta'];values=p['values'];period=g['period'];zone='UTC' if period=='H4' else 'Australia/Sydney'
+    if p['status']!='ok' or (m['symbol'],m['interval'],m.get('type'))!=(g['symbol'],metadata.INTERVAL[period],'Physical Currency') or any(m[k]!=zone for k in ('timezone','exchange_timezone') if k in m) or not isinstance(values,list) or not 1<=len(values)<page_limit(g):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
     rows=[];prior=None
     for item in values:
-        label=item['datetime'];t=pre.label('D1',label)
-        if not g['first']<=label<=g['last'] or t+timedelta(days=2)>received or (prior is not None and label<=prior):raise ValueError('QUARANTINE_RESPONSE_LABEL')
+        label=item['datetime'];t=pre.label(period,label)
+        if not g['first']<=label<=g['last'] or t+CLOSURE[period]>received or (prior is not None and label<=prior):raise ValueError('QUARANTINE_RESPONSE_LABEL')
         s=tuple(str(item[k]) for k in ('open','high','low','close'));o,h,l,c=map(Decimal,s)
         if any(len(k)>=40 for k in s) or not all(v.is_finite() and v>0 for v in (o,h,l,c)) or not l<=min(o,c)<=max(o,c)<=h:raise ValueError('QUARANTINE_RESPONSE_OHLC')
         rows.append((label,*s));prior=label
     return rows
 
-def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,max_seconds=600,reserve_credits=30):
+def _execute_page(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,max_seconds=600,reserve_credits=30,registration_raw=None):
     r={'status':'QUARANTINE_DISABLED','actual_requests':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
     if enabled is not True:return r
-    reg=registered(store,now())
+    reg=registered(store,now()) if registration_raw is None else parse_registration(registration_raw,now())
     if reg is None:return {**r,'status':'QUARANTINE_NO_REVIEWED_REGISTRATION'}
     g,pin,packed=reg
     if not callable(publish_intent) or type(max_seconds)is not int or not 120<=max_seconds<=5400 or type(reserve_credits)is not int or reserve_credits<30:raise ValueError('QUARANTINE_EXECUTION_BOUNDS')
@@ -124,7 +142,11 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
         def debit(t,path):return q.execute('INSERT INTO debits(start_utc,kind,outcome) VALUES(?,?,?)',(t.isoformat(),path,'ATTEMPTED')).lastrowid
         try:
             if overlap(db,'attempts',g) or overlap(q,'history_v2_attempts',g) or overlap(q,'history_quarantine_attempts',g):return {**r,'status':'QUARANTINE_OVERLAP_NO_REPLAY'}
-            verify_metadata(q,g);key=credential_getter();rights.match_account(g,key)
+            try:verify_metadata(q,g)
+            except ValueError as exc:
+                if g['schema']!=PAGE_SCHEMA or str(exc) not in ('QUARANTINE_METADATA_STATUS','QUARANTINE_METADATA_BINDING','QUARANTINE_METADATA_PLAN','QUARANTINE_METADATA_NATIVE_ZONE','QUARANTINE_BEFORE_EARLIEST'):raise
+                return {**r,'status':'QUARANTINE_PAGE_METADATA_REJECTED','diagnostic':str(exc)}
+            key=credential_getter();rights.match_account(g,key)
             t=gate()
             with q:uid=debit(t,'/api_usage')
             checkpoint()
@@ -138,16 +160,23 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
                 q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',uid))
                 q.execute('INSERT INTO history_quarantine_usage VALUES(?,?,?)',(uid,canonical(meter_receipt).decode(),raw))
             r['confirmed_http_200']+=1;checkpoint();r['usage']=m
-            t=gate(m);sid=pre.digest(canonical([g['asset'],'D1',g['first'],g['last']]))
+            t=gate(m);sid=pre.digest(canonical([g['asset'],g['period'],g['first'],g['last']]))
             with q:
                 rid=debit(t,'/time_series')
-                q.execute('INSERT INTO history_quarantine_attempts VALUES(?,?,?,?,?,?,?,?,?)',(sid,g['asset'],'D1',g['first'],g['last'],'ATTEMPTED_UNKNOWN',packed,pin,rid))
+                q.execute('INSERT INTO history_quarantine_attempts VALUES(?,?,?,?,?,?,?,?,?)',(sid,g['asset'],g['period'],g['first'],g['last'],'ATTEMPTED_UNKNOWN',packed,pin,rid))
             checkpoint()
             if not current():raise ValueError('QUARANTINE_DEFER')
-            r['actual_requests']+=1;raw,received=send('/time_series',args(g),key)
+            r['actual_requests']+=1
+            try:raw,received=send('/time_series',args(g),key)
+            except collector._NetworkStop as exc:
+                d=exc.diagnostic
+                if d.get('category')!='HTTP_STATUS' or d.get('status_code')!=400 or d.get('local_parameter') not in set(collector._LOCAL_DATE_MESSAGES.values()):raise
+                # Original persisted ATTEMPTED is intentionally untouched.
+                return {**r,'status':'QUARANTINE_LOCAL_PARAMETER_NO_REPLAY','network_diagnostic':d}
             r['confirmed_http_200']+=1
             try:
                 if key.encode() in raw:raise ValueError('QUARANTINE_SECRET_IN_BODY')
+                if not rights.utc(g['valid_from_utc'])<=received<rights.utc(g['valid_until_utc']):raise ValueError('QUARANTINE_RESPONSE_GRANT_CLOCK')
                 rows=validate(raw,g,received)
             except (ValueError,KeyError,TypeError,ArithmeticError):
                 with q:
@@ -162,6 +191,48 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
             checkpoint();r.update(status='QUARANTINE_CAPTURED_PRIVATE_ONLY',quarantined_rows=len(rows))
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError,RuntimeError):r['status']='QUARANTINE_STOP_PRESERVE_ATTEMPTS'
     return r
+
+def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,max_seconds=600,reserve_credits=30):
+    opts=dict(lock_path=lock_path,publish_intent=publish_intent,enabled=enabled,now=now,send=send,sleep=sleep,monotonic=monotonic,reserve_credits=reserve_credits)
+    if enabled is not True:return _execute_page(root,store,credential_getter,max_seconds=max_seconds,**opts)
+    names=store.names(BATCH_REGISTRY)
+    if not names:return _execute_page(root,store,credential_getter,max_seconds=max_seconds,**opts)
+    if names!=[BATCH_REGISTRY]:raise ValueError('QUARANTINE_BATCH_AMBIGUOUS')
+    if type(max_seconds)is not int or not 120<=max_seconds<=5400:raise ValueError('QUARANTINE_EXECUTION_BOUNDS')
+    packed=store.get(BATCH_REGISTRY)
+    if not 0<len(packed)<=8*1024*1024:raise ValueError('QUARANTINE_BATCH_SIZE')
+    batch=json.loads(packed,object_pairs_hook=intake._unique)
+    if set(batch)!={'schema','registrations_b64'} or batch['schema']!=BATCH_SCHEMA or not isinstance(batch['registrations_b64'],list) or not 1<=len(batch['registrations_b64'])<=128:raise ValueError('QUARANTINE_BATCH_SHAPE')
+    # Independently reviewed registrations, not metadata or generated grants.
+    # Pre-validate every page before the first network call; no overlapping
+    # registry windows. The executed scope is revalidated under its lock.
+    pages=[];scopes=set();expired=0
+    for b64 in batch['registrations_b64']:
+        raw=base64.b64decode(b64,validate=True)
+        try:g,_,_=parse_registration(raw,now())
+        except ValueError as exc:
+            if str(exc)!='QUARANTINE_GRANT_EXPIRED':raise
+            expired+=1;continue
+        scope=(g['asset'],g['period'],g['first'],g['last'])
+        if any(a==scope[0] and p==scope[1] and l<=scope[3] and h>=scope[2] for a,p,l,h in scopes):raise ValueError('QUARANTINE_BATCH_SCOPE_OVERLAP')
+        scopes.add(scope);pages.append((g,raw))
+    start=monotonic();epoch=now().astimezone(UTC).date()
+    result={'status':'QUARANTINE_BATCH_COMPLETE','actual_requests':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','pages':[],'deferred_pages':len(pages),'expired_or_not_yet_valid_pages':expired}
+    attempted=0
+    for g,raw in pages:
+        remain=int(max_seconds-(monotonic()-start))
+        if remain<120 or attempted>=MAX_PAGES or now().astimezone(UTC).date()!=epoch:
+            result['status']='QUARANTINE_BATCH_DEFERRED';break
+        out=_execute_page(root,store,credential_getter,max_seconds=remain,registration_raw=raw,**opts)
+        if out['status']!='QUARANTINE_OVERLAP_NO_REPLAY':attempted+=1
+        result['deferred_pages']-=1
+        for k in ('actual_requests','confirmed_http_200','quarantined_rows'):result[k]+=out[k]
+        result['pages'].append({**{k:g[k] for k in ('asset','period','first','last')},'status':out['status'],'quarantined_rows':out['quarantined_rows'],**({'diagnostic':out['diagnostic']} if 'diagnostic' in out else {}),**({'network_diagnostic':out['network_diagnostic']} if 'network_diagnostic' in out else {})})
+        if out['status'] not in ('QUARANTINE_OVERLAP_NO_REPLAY','QUARANTINE_CAPTURED_PRIVATE_ONLY','QUARANTINE_LOCAL_PARAMETER_NO_REPLAY','QUARANTINE_PAGE_METADATA_REJECTED'):
+            result['status']='QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS';break
+    if result['status']=='QUARANTINE_BATCH_COMPLETE' and not result['actual_requests']:
+        result['status']='QUARANTINE_OVERLAP_NO_REPLAY' if not expired and all(x['status']=='QUARANTINE_OVERLAP_NO_REPLAY' for x in result['pages']) else 'QUARANTINE_BATCH_NO_ELIGIBLE_PAGES'
+    return result
 
 def review_existing_with_native_calendar(q,store,scope_id,now):
     """Offline strict verification of previously quarantined bytes only.
@@ -179,15 +250,15 @@ def review_existing_with_native_calendar(q,store,scope_id,now):
     received=rights.utc(receipt['received_at_utc'])
     if not rights.utc(attempted)<=received<=now:raise ValueError('QUARANTINE_RECEIPT_CLOCK')
     rows=validate(raw,old,received)
-    if (status,outcome,pin,asset,period,lo,hi)!=('QUARANTINED','HTTP_200',old_pin,old['asset'],'D1',old['first'],old['last']) or scope_id!=pre.digest(canonical([asset,period,lo,hi])):raise ValueError('QUARANTINE_ARCHIVE_BINDING')
+    if (status,outcome,pin,asset,period,lo,hi)!=('QUARANTINED','HTTP_200',old_pin,old['asset'],old['period'],old['first'],old['last']) or scope_id!=pre.digest(canonical([asset,period,lo,hi])):raise ValueError('QUARANTINE_ARCHIVE_BINDING')
     if receipt!={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_RECEIPT_V1','provider':pre.PROVIDER,'grant_sha256':pin,'request':args(old),'body_sha256':pre.digest(raw),'rows_sha256':pre.digest(canonical(rows)),'observed_labels':[v[0] for v in rows],'received_at_utc':received.isoformat(),'native_calendar':'NOT_VERIFIED','scientific_admission':False,'completeness':'NOT_VERIFIED'}:raise ValueError('QUARANTINE_RECEIPT_PARITY')
     reg=strict._registered(store,now)
     if reg is None:raise ValueError('QUARANTINE_NATIVE_REVIEW_MISSING')
     _,g,gpin,calendars=reg
     if (g['account_salt'],g['account_binding'])!=(old['account_salt'],old['account_binding']):raise ValueError('QUARANTINE_NATIVE_ACCOUNT')
     w=g['scopes'].get(asset,{}).get('periods',{}).get(period)
-    if not w or not w['first']<=lo<=hi<=w['last'] or w['max_rows_per_request']!=32:raise ValueError('QUARANTINE_NATIVE_SCOPE_OR_EXACT_WIRE_LIMIT')
-    page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':32,'grant_sha256':gpin,'native_calendar_sha256':w['native_calendar_sha256']}
+    if not w or not w['first']<=lo<=hi<=w['last'] or w['max_rows_per_request']!=page_limit(old):raise ValueError('QUARANTINE_NATIVE_SCOPE_OR_EXACT_WIRE_LIMIT')
+    page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':page_limit(old),'grant_sha256':gpin,'native_calendar_sha256':w['native_calendar_sha256']}
     checked,missing=strict._rows(raw,page,calendars[asset,period],received,request=receipt['request'])
     if checked!=rows:raise ValueError('QUARANTINE_STRICT_ROW_PARITY')
     return {'status':'QUARANTINE_NATIVE_REVIEW_READBACK_ONLY','scope_id':scope_id,'native_grant_sha256':gpin,'body_sha256':pre.digest(raw),'valid_rows':len(checked),'missing_labels':missing,'scientific_admission':False,'production_promotion':'NOT_RUN','actual_requests':0}

@@ -35,7 +35,7 @@ def proof(q,reg,sid,grant_pin,promoted_at,access_at):
     a=q.execute("SELECT asset,period,lower_label,upper_label,status,registration,grant_sha256,debit_id FROM history_quarantine_attempts WHERE scope_id=?",(sid,)).fetchone()
     if not a:raise ValueError('PROMOTION_ORIGIN_MISSING')
     asset,period,lo,hi,status,pack,old_pin,debit=a
-    if status!='QUARANTINED' or period!='D1' or hi>=intake.MINIMUM['D1'] or sid!=pre.digest(canonical([asset,period,lo,hi])):raise ValueError('PROMOTION_ORIGIN_SCOPE')
+    if status!='QUARANTINED' or period not in pre.PERIODS or (period in intake.MINIMUM and hi>=intake.MINIMUM[period]) or sid!=pre.digest(canonical([asset,period,lo,hi])):raise ValueError('PROMOTION_ORIGIN_SCOPE')
     d=q.execute('SELECT start_utc,kind,outcome FROM debits WHERE id=?',(debit,)).fetchone()
     if not d or d[1:]!=('/time_series','HTTP_200'):raise ValueError('PROMOTION_ORIGIN_DEBIT')
     attempted=pre.utc(d[0])
@@ -44,7 +44,7 @@ def proof(q,reg,sid,grant_pin,promoted_at,access_at):
     if any((g['account_salt'],g['account_binding'])!=(old['account_salt'],old['account_binding']) for g in (native,current)):raise ValueError('PROMOTION_ACCOUNT')
     w=native['scopes'].get(asset,{}).get('periods',{}).get(period)
     cw=current['scopes'].get(asset,{}).get('periods',{}).get(period)
-    if not w or not cw or not w['first']<=lo<=hi<=w['last'] or not cw['first']<=lo<=hi<=cw['last'] or w['max_rows_per_request']!=32:raise ValueError('PROMOTION_NATIVE_SCOPE_OR_WIRE_LIMIT')
+    if not w or not cw or not w['first']<=lo<=hi<=w['last'] or not cw['first']<=lo<=hi<=cw['last'] or w['max_rows_per_request']!=rawpilot.page_limit(old):raise ValueError('PROMOTION_NATIVE_SCOPE_OR_WIRE_LIMIT')
     if any(g['scopes'][asset]['symbol']!=old['symbol'] for g in (native,current)):raise ValueError('PROMOTION_SYMBOL')
     if rawpilot.overlap(q,'history_v2_attempts',old):raise ValueError('PROMOTION_V2_OVERLAP')
     if q.execute("SELECT 1 FROM history_quarantine_attempts WHERE asset=? AND period=? AND lower_label<=? AND upper_label>=? AND scope_id!=? LIMIT 1",(asset,period,hi,lo,sid)).fetchone():raise ValueError('PROMOTION_ORIGIN_OVERLAP')
@@ -55,7 +55,7 @@ def proof(q,reg,sid,grant_pin,promoted_at,access_at):
     rows=rawpilot.validate(raw,old,received)
     expected={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_RECEIPT_V1','provider':pre.PROVIDER,'grant_sha256':old_pin,'request':rawpilot.args(old),'body_sha256':pre.digest(raw),'rows_sha256':pre.digest(canonical(rows)),'observed_labels':[x[0] for x in rows],'received_at_utc':received.isoformat(),'native_calendar':'NOT_VERIFIED','scientific_admission':False,'completeness':'NOT_VERIFIED'}
     if receipt!=expected:raise ValueError('PROMOTION_ORIGIN_RECEIPT')
-    page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':32,'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256']}
+    page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':rawpilot.page_limit(old),'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256']}
     checked,missing=ex._rows(raw,page,cals[asset,period],received,request=receipt['request'])
     if checked!=rows:raise ValueError('PROMOTION_STRICT_ROW_PARITY')
     # Record reviewing grant separately; never backdate it to price acquisition.
@@ -69,7 +69,10 @@ def promote_pending(q,reg,*,now):
     for sid,asset,period,lo,hi in q.execute("SELECT scope_id,asset,period,lower_label,upper_label FROM history_quarantine_attempts WHERE status='QUARANTINED' ORDER BY scope_id").fetchall():
         if q.execute('SELECT 1 FROM history_quarantine_promotions WHERE scope_id=?',(sid,)).fetchone():continue
         w=reg.grant['scopes'].get(asset,{}).get('periods',{}).get(period)
-        if not w or not w['first']<=lo<=hi<=w['last'] or w['max_rows_per_request']!=32:continue
+        if not w or not w['first']<=lo<=hi<=w['last']:continue
+        pack,at=q.execute('SELECT a.registration,d.start_utc FROM history_quarantine_attempts a JOIN debits d ON a.debit_id=d.id WHERE a.scope_id=?',(sid,)).fetchone()
+        old,_,_=rawpilot.parse_registration(pack,pre.utc(at))
+        if w['max_rows_per_request']!=rawpilot.page_limit(old):continue
         t=now()
         rows,missing,receipt=proof(q,reg,sid,reg.pin,t,t)
         payload=canonical(receipt)
