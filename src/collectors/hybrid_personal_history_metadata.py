@@ -16,17 +16,25 @@ from .windows_twelve_metadata_probe import usage,symbol_metadata,_check_response
 UTC=timezone.utc
 INTERVAL={'MN':'1month','W1':'1week','D1':'1day','H4':'4h'}
 STEPS=('directory','MN','W1','D1','H4')
+# Metadata only: the remaining nine exact FX identities in the 69-asset
+# production configuration. Do not extend pre.ASSETS or any price route.
+ADDITIONAL_FX_METADATA={'G04':'EUR/USD','G05':'GBP/USD','G06':'AUD/USD',
+    'G07':'NZD/USD','G08':'USD/JPY','G09':'USD/CHF','G10':'USD/CAD',
+    'G17':'EUR/GBP','G30':'EUR/CAD'}
+
+def metadata_assets():
+    return {**pre.ASSETS,**ADDITIONAL_FX_METADATA}
 
 def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
 
 def routes(symbol):
-    if symbol not in pre.ASSETS.values():return ()
+    if symbol not in metadata_assets().values():return ()
     return (('/symbol_search',{'symbol':symbol,'show_plan':'true'}),
             *(('/earliest_timestamp',{'symbol':symbol,'interval':interval,**({'timezone':'UTC'} if p=='H4' else {})})
               for p,interval in INTERVAL.items()))
 
 def allowed(path,params):
-    return any((path,params) in routes(symbol) for symbol in pre.ASSETS.values())
+    return any((path,params) in routes(symbol) for symbol in metadata_assets().values())
 
 def _reject_prices(value):
     if isinstance(value,dict):
@@ -109,7 +117,7 @@ def execute_after_report(root,credential_getter,*,lock_path,publish_intent,enabl
             if not isinstance(x,dict) or x.get('status')!='PRIVATE_BACKUP_OK' or not x.get('manifest'):raise ValueError('HISTORY_METADATA_CHECKPOINT')
         def pending():
             statuses={(a,s):v for a,s,v in q.execute('SELECT asset,step,status FROM history_metadata_steps')}
-            for asset,symbol in pre.ASSETS.items():
+            for asset,symbol in metadata_assets().items():
                 if (asset,'directory') not in statuses:yield asset,symbol,'directory'
                 elif statuses[asset,'directory']!='BASIC_DIRECTORY_OBSERVED':continue
                 else:

@@ -15,7 +15,7 @@ class Combined(unittest.TestCase):
         original=metadata.execute_after_report
         def route(*args,**kw):return original(*args,**{**kw,'now':lambda:h.t,'send':f.send,'sleep':h.advance,'monotonic':lambda:h.clock})
         env={'GDT_ENABLE_HISTORY_V2':'true','GDT_ENABLE_HISTORY_METADATA':'true','GDT_HISTORY_V2_DEADLINE_UTC':'2026-12-31T13:00:00+00:00'}
-        with patch.dict(os.environ,env),patch.dict(pre.ASSETS,{'G31':'GBP/CAD'},clear=True),patch.object(metadata,'execute_after_report',route),patch.object(ar.collector,'now',lambda:h.t):
+        with patch.dict(os.environ,env),patch.dict(pre.ASSETS,{'G31':'GBP/CAD'},clear=True),patch.dict(metadata.ADDITIONAL_FX_METADATA,{},clear=True),patch.object(metadata,'execute_after_report',route),patch.object(ar.collector,'now',lambda:h.t):
             r=ar.advance(h.state,h.store,h.data,[h.report],lambda:fmeta.KEY,None,lambda *a,**k:(_ for _ in ()).throw(AssertionError('ordinary stage duplicate')),database='current-product.sqlite',extra_databases=('personal-quota.sqlite',))
         self.assertEqual(r['status'],'HISTORY_METADATA_BATCH_REPORT_PRESERVED');self.assertEqual(r['stages'][0]['status'],'HISTORY_V2_NO_REVIEWED_REGISTRATION');self.assertEqual(r['stages'][1]['new_metadata'],5);self.assertEqual(r['stages'][1]['price_requests'],0);self.assertFalse(any(k=='/time_series' for k,_ in h.calls))
         after=b.latest(h.store,'current-product.sqlite')[1];self.assertEqual(before['files']['report.txt'],after['files']['report.txt'])
