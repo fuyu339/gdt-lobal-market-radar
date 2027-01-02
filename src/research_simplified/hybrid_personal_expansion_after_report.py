@@ -64,6 +64,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
     batch. Optional failures do not invalidate that published private report.
     """
     stages=[]
+    quarantine_completed_or_bounded=False
     # Default-disabled; no existing workflow variable or grant is synthesized.
     # Only the existing healthy-after-report/daily-lock path may invoke V2.
     if os.getenv('GDT_ENABLE_HISTORY_V2')=='true':
@@ -93,8 +94,9 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
     # never bypasses provider/account/retention review or fabricates a calendar.
     if os.getenv('GDT_ENABLE_HISTORY_QUARANTINE')=='true':
         from src.collectors import hybrid_personal_history_quarantine as quarantine
-        from datetime import datetime
+        from datetime import datetime,timezone
         try:
+            raw_epoch=collector.now().astimezone(timezone.utc).date()
             end=datetime.fromisoformat(os.environ['GDT_HISTORY_V2_DEADLINE_UTC'])
             if end.tzinfo is None:raise ValueError('QUARANTINE_DEADLINE')
             seconds=min(5400,int((end-collector.now()).total_seconds())-120)
@@ -106,7 +108,14 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
                 return out
             out=quarantine.execute_after_report(data,store,credential_getter,lock_path=state/'production.lock',publish_intent=persist_quarantine,enabled=True,max_seconds=seconds)
             stages.append({'batch':'history_quarantine','stage':'raw_observation_only','status':out['status'],'requests':out['actual_requests'],'price_requests':out['price_requests'],'quarantined_rows':out['quarantined_rows'],'new_rows':0,'scientific_admission':False,**({'rejection_diagnostic':out['rejection_diagnostic']} if 'rejection_diagnostic' in out else {}),**({'pages':out['pages'],'preflight_pages_checked':out['preflight_pages_checked'],'deferred_pages':out['deferred_pages'],'expired_or_not_yet_valid_pages':out['expired_or_not_yet_valid_pages']} if 'pages' in out else {})})
-            if out['status'] not in ('QUARANTINE_NO_REVIEWED_REGISTRATION','QUARANTINE_OVERLAP_NO_REPLAY','QUARANTINE_BATCH_NO_ELIGIBLE_PAGES'):return {'status':'QUARANTINE_BATCH_REPORT_PRESERVED','stages':stages}
+            if out['status'] not in ('QUARANTINE_NO_REVIEWED_REGISTRATION','QUARANTINE_OVERLAP_NO_REPLAY','QUARANTINE_BATCH_NO_ELIGIBLE_PAGES'):
+                # Only a bounded normal batch exit can proceed to independent
+                # metadata; unknown, permission, quota and transport failures
+                # still terminate the job. Preserve raw priority and UTC epoch.
+                quarantine_completed_or_bounded=(out['status'] in ('QUARANTINE_BATCH_COMPLETE','QUARANTINE_BATCH_DEFERRED')
+                    and os.getenv('GDT_ENABLE_HISTORY_METADATA')=='true'
+                    and collector.now().astimezone(timezone.utc).date()==raw_epoch)
+                if not quarantine_completed_or_bounded:return {'status':'QUARANTINE_BATCH_REPORT_PRESERVED','stages':stages}
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return {'status':'QUARANTINE_BLOCKED_REPORT_PRESERVED','stages':stages}
     # Independent metadata-only opt-in. Never implies any price/retention
     # grant; if history remains pending it has priority above this stage.
@@ -127,6 +136,7 @@ def advance(state,store,data,report_files,credential_getter,registered,capture,*
             stages.append({'batch':'history_metadata','stage':'review_only_metadata','status':outcome['status'],'requests':outcome['actual_requests'],'new_metadata':outcome['new_metadata'],'price_requests':0,'price_rights':'NOT_VERIFIED'})
             if outcome['status']!='HISTORY_METADATA_NO_PENDING':return {'status':'HISTORY_METADATA_BATCH_REPORT_PRESERVED','stages':stages}
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return {'status':'HISTORY_METADATA_BLOCKED_REPORT_PRESERVED','stages':stages}
+    if quarantine_completed_or_bounded:return {'status':'QUARANTINE_BATCH_REPORT_PRESERVED','stages':stages}
     # Original three FX batches retain directory/earliest tests. The additional
     # fixed catalog batch permits only exact directory lookups, not prices.
     # Complete pending metadata even when no lawful price registration exists.

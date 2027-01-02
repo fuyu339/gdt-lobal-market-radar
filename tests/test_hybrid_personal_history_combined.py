@@ -31,3 +31,22 @@ class Combined(unittest.TestCase):
             before=datetime.now(timezone.utc);subprocess.run(['bash','-c',step['run']],env=env,check=True);after=datetime.now(timezone.utc)
             deadline=datetime.fromisoformat(Path(d+'/env').read_text().strip().split('=',1)[1]);self.assertGreaterEqual((deadline-before).total_seconds(),85*60);self.assertLessEqual((deadline-after).total_seconds(),85*60);self.assertEqual(Path(d+'/output').read_text(),'run=true\n')
         self.assertEqual(wf['jobs']['private']['timeout-minutes'],90);self.assertIn('GDT_ENABLE_HISTORY_METADATA: ${{ vars.GDT_ENABLE_HISTORY_METADATA }}',text);self.assertIn('GDT_ENABLE_HISTORY_V2: ${{ vars.GDT_ENABLE_HISTORY_V2 }}',text)
+
+    def test_bounded_raw_batch_allows_metadata_same_job_but_global_stop_does_not(self):
+        from src.collectors import hybrid_personal_history_quarantine as quarantine
+        for status,expected in [('QUARANTINE_BATCH_DEFERRED',True),('QUARANTINE_BATCH_COMPLETE',True),('QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS',False)]:
+            with self.subTest(status=status):
+                f=fmeta.Metadata();f.setUp();self.addCleanup(f.doCleanups);h=f.f;h.checkpoint()
+                before=b.latest(h.store,'current-product.sqlite')[1]
+                original=metadata.execute_after_report
+                def route(*args,**kw):return original(*args,**{**kw,'now':lambda:h.t,'send':f.send,'sleep':h.advance,'monotonic':lambda:h.clock})
+                raw={'status':status,'actual_requests':96,'price_requests':48,'quarantined_rows':100,'pages':[],'preflight_pages_checked':48,'deferred_pages':11,'expired_or_not_yet_valid_pages':0}
+                env={'GDT_ENABLE_HISTORY_V2':'false','GDT_ENABLE_HISTORY_QUARANTINE':'true','GDT_ENABLE_HISTORY_METADATA':'true','GDT_HISTORY_V2_DEADLINE_UTC':'2026-12-31T13:00:00+00:00'}
+                with patch.dict(os.environ,env),patch.object(quarantine,'execute_after_report',return_value=raw) as q,patch.object(metadata,'metadata_assets',return_value={'G04':'EUR/USD'}),patch.object(metadata,'execute_after_report',side_effect=route) as m,patch.object(ar.collector,'now',lambda:h.t):
+                    r=ar.advance(h.state,h.store,h.data,[h.report],lambda:fmeta.KEY,None,lambda *a,**k:(_ for _ in ()).throw(AssertionError('ordinary stage duplicate')),database='current-product.sqlite',extra_databases=('personal-quota.sqlite',))
+                self.assertEqual(q.call_count,1);self.assertEqual(m.call_count,int(expected))
+                self.assertEqual(r['stages'][0]['requests'],96)
+                if expected:
+                    self.assertEqual(r['stages'][1]['new_metadata'],5);self.assertEqual(r['stages'][1]['price_requests'],0)
+                self.assertFalse(any(path=='/time_series' for path,_ in h.calls))
+                self.assertEqual(before['files']['report.txt'],b.latest(h.store,'current-product.sqlite')[1]['files']['report.txt'])
