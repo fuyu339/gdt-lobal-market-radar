@@ -81,7 +81,7 @@ def _registered(store,now):
     calendars=_calendars(store,grant,pin)
     return life.registration(store,evidence,grant,pin,calendars,now,read_pack=_pack_evidence,read_calendars=_calendars)
 
-def _rows(raw,page,calendar,received,*,request,allow_empty=False):
+def _rows(raw,page,calendar,received,*,request,allow_empty=False,reviewed_h4_exchange_zone=None):
     """Verify exact reviewed provider native labels/close times and finite OHLC."""
     if type(raw)is not bytes or not 0<len(raw)<=intake.MAX_BYTES:raise ValueError('HISTORY_BODY')
     from .hybrid_personal_history_lifecycle import request_args
@@ -101,7 +101,13 @@ def _rows(raw,page,calendar,received,*,request,allow_empty=False):
             or not isinstance(values,list) or not (0 if allow_empty else 1)<=len(values)<page['reviewed_max_rows_per_request']):
         raise ValueError('HISTORY_RESPONSE_SCOPE')
     zones=[meta[k] for k in ('timezone','exchange_timezone') if k in meta]
-    if zones:
+    if page['period']=='H4':
+        # Pinned native UTC calendar and the exact UTC transport request are
+        # still mandatory. A distinct explicit Sydney exchange timezone may
+        # only be accepted on the independently verified original directory
+        # evidence path (e.g. raw quarantine promotion).
+        if request.get('timezone')!='UTC' or not pre.h4_response_zones(meta,output_zone=zone,reviewed_exchange_zone=reviewed_h4_exchange_zone):raise ValueError('HISTORY_RESPONSE_SCOPE')
+    elif zones:
         # Explicit conflicting/null values never use omission fallback.
         if any(v!=zone for v in zones):raise ValueError('HISTORY_RESPONSE_SCOPE')
     elif (meta.get('type')!='Physical Currency'

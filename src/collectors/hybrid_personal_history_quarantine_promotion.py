@@ -48,6 +48,7 @@ def proof(q,reg,sid,grant_pin,promoted_at,access_at):
     if any(g['scopes'][asset]['symbol']!=old['symbol'] for g in (native,current)):raise ValueError('PROMOTION_SYMBOL')
     if rawpilot.overlap(q,'history_v2_attempts',old):raise ValueError('PROMOTION_V2_OVERLAP')
     if q.execute("SELECT 1 FROM history_quarantine_attempts WHERE asset=? AND period=? AND lower_label<=? AND upper_label>=? AND scope_id!=? LIMIT 1",(asset,period,hi,lo,sid)).fetchone():raise ValueError('PROMOTION_ORIGIN_OVERLAP')
+    reviewed_exchange_zone=rawpilot.verify_metadata(q,old) if period=='H4' else None
     cap=q.execute('SELECT receipt_json,raw FROM history_quarantine_captures WHERE scope_id=?',(sid,)).fetchone()
     if not cap:raise ValueError('PROMOTION_RAW_MISSING')
     receipt=json.loads(cap[0],object_pairs_hook=intake._unique);raw=cap[1];received=pre.utc(receipt['received_at_utc'])
@@ -56,7 +57,7 @@ def proof(q,reg,sid,grant_pin,promoted_at,access_at):
     expected={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_RECEIPT_V1','provider':pre.PROVIDER,'grant_sha256':old_pin,'request':rawpilot.args(old),'body_sha256':pre.digest(raw),'rows_sha256':pre.digest(canonical(rows)),'observed_labels':[x[0] for x in rows],'received_at_utc':received.isoformat(),'native_calendar':'NOT_VERIFIED','scientific_admission':False,'completeness':'NOT_VERIFIED'}
     if receipt!=expected:raise ValueError('PROMOTION_ORIGIN_RECEIPT')
     page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':rawpilot.page_limit(old),'grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256']}
-    checked,missing=ex._rows(raw,page,cals[asset,period],received,request=receipt['request'])
+    checked,missing=ex._rows(raw,page,cals[asset,period],received,request=receipt['request'],reviewed_h4_exchange_zone=reviewed_exchange_zone)
     if checked!=rows:raise ValueError('PROMOTION_STRICT_ROW_PARITY')
     # Record reviewing grant separately; never backdate it to price acquisition.
     proof_receipt={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_PROMOTION_V1','provider':pre.PROVIDER,'source_scope_id':sid,'source_registration_sha256':pre.digest(pack),'source_grant_sha256':old_pin,'source_receipt_sha256':pre.digest(cap[0].encode()),'source_body_sha256':pre.digest(raw),'source_debit_id':debit,'source_attempted_at_utc':attempted.isoformat(),'source_received_at_utc':received.isoformat(),'native_review_grant_sha256':pin,'native_calendar_sha256':w['native_calendar_sha256'],'promoted_at_utc':promoted_at.isoformat(),'page':page,'request':receipt['request'],'rows_sha256':pre.digest(canonical(checked)),'missing_labels':missing,'formal_qualification':False,'full_target_market_coverage':'NOT_PROVED','actual_requests':0}

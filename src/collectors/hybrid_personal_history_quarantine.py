@@ -79,6 +79,7 @@ def verify_metadata(q,g):
             matches=[x for x in parsed['data'] if isinstance(x,dict) and x.get('symbol')==g['symbol']]
             if matches[0].get('exchange_timezone')!='Australia/Sydney':raise ValueError('QUARANTINE_METADATA_NATIVE_ZONE')
         elif metadata.earliest_label(parsed,g['period'],rights.utc(r['observed_at_utc']))>g['first']:raise ValueError('QUARANTINE_BEFORE_EARLIEST')
+    return 'Australia/Sydney'
 
 def schema(q):
     q.executescript("""CREATE TABLE IF NOT EXISTS history_quarantine_attempts(scope_id TEXT PRIMARY KEY,asset TEXT NOT NULL,period TEXT NOT NULL,lower_label TEXT NOT NULL,upper_label TEXT NOT NULL,status TEXT NOT NULL,registration BLOB NOT NULL,grant_sha256 TEXT NOT NULL,debit_id INTEGER NOT NULL REFERENCES debits(id));
@@ -107,7 +108,12 @@ def _payload(raw,g):
     except (ValueError,TypeError):raise ValueError('QUARANTINE_RESPONSE_JSON') from None
     if not isinstance(p,dict) or p.get('status')!='ok':raise ValueError('QUARANTINE_PROVIDER_STATUS')
     m=p.get('meta');period=g['period'];zone='UTC' if period=='H4' else 'Australia/Sydney'
-    if not isinstance(m,dict) or (m.get('symbol'),m.get('interval'),m.get('type'))!=(g['symbol'],metadata.INTERVAL[period],'Physical Currency') or any(m[k]!=zone for k in ('timezone','exchange_timezone') if k in m):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
+    if not isinstance(m,dict) or (m.get('symbol'),m.get('interval'),m.get('type'))!=(g['symbol'],metadata.INTERVAL[period],'Physical Currency'):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
+    if period=='H4':
+        # Every actual raw acquisition is preceded by verify_metadata(q,g),
+        # which pins the real directory Sydney and reviewed UTC H4 request.
+        if not pre.h4_response_zones(m,output_zone=args(g)['timezone'],reviewed_exchange_zone='Australia/Sydney'):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
+    elif any(m[k]!=zone for k in ('timezone','exchange_timezone') if k in m):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
     return p
 
 def validate(raw,g,received):
@@ -337,6 +343,6 @@ def review_existing_with_native_calendar(q,store,scope_id,now):
     w=g['scopes'].get(asset,{}).get('periods',{}).get(period)
     if not w or not w['first']<=lo<=hi<=w['last'] or w['max_rows_per_request']!=page_limit(old):raise ValueError('QUARANTINE_NATIVE_SCOPE_OR_EXACT_WIRE_LIMIT')
     page={'asset':asset,'symbol':old['symbol'],'period':period,'lower_label':lo,'upper_label':hi,'reviewed_max_rows_per_request':page_limit(old),'grant_sha256':gpin,'native_calendar_sha256':w['native_calendar_sha256']}
-    checked,missing=strict._rows(raw,page,calendars[asset,period],received,request=receipt['request'])
+    checked,missing=strict._rows(raw,page,calendars[asset,period],received,request=receipt['request'],reviewed_h4_exchange_zone=verify_metadata(q,old) if period=='H4' else None)
     if checked!=rows:raise ValueError('QUARANTINE_STRICT_ROW_PARITY')
     return {'status':'QUARANTINE_NATIVE_REVIEW_READBACK_ONLY','scope_id':scope_id,'native_grant_sha256':gpin,'body_sha256':pre.digest(raw),'valid_rows':len(checked),'missing_labels':missing,'scientific_admission':False,'production_promotion':'NOT_RUN','actual_requests':0}

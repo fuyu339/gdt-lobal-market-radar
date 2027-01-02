@@ -18,6 +18,16 @@ SCHEMA = 'GDT_PRIVATE_HISTORY_RANGE_GRANT_V1'
 HEX = re.compile(r'[0-9a-f]{64}')
 UTC = timezone.utc
 
+def h4_response_zones(meta,*,output_zone,reviewed_exchange_zone):
+    # Provider's timezone is the requested output clock; exchange_timezone is
+    # the instrument's exchange clock. Neither is interchangeable. Explicit
+    # null/conflicting values are never treated as an omission.
+    if output_zone!='UTC' or ('timezone' in meta and meta['timezone']!='UTC'):
+        return False
+    if 'exchange_timezone' in meta:
+        return reviewed_exchange_zone=='Australia/Sydney' and meta['exchange_timezone']==reviewed_exchange_zone and meta.get('type')=='Physical Currency'
+    return 'timezone' in meta or meta.get('type')=='Physical Currency'
+
 def digest(raw):
     return sha256(raw).hexdigest()
 

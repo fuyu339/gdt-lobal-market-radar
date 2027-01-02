@@ -177,7 +177,15 @@ class Batch(unittest.TestCase):
         from datetime import timedelta
         from src.collectors import hybrid_personal_history_executor as ex,hybrid_personal_history_quarantine_promotion as promote
         a,z='2020-02-01 00:00:00','2020-02-01 04:00:00'
-        self.register(self.grant('H4',a,z));self.assertEqual(self.go()['quarantined_rows'],1)
+        self.register(self.grant('H4',a,z))
+        def sydney_exchange(path,params,key):
+            raw,t=self.send(path,params,key)
+            if path=='/time_series':
+                self.assertEqual(params['timezone'],'UTC')
+                obj=json.loads(raw);obj['meta'].update(exchange_timezone='Australia/Sydney',timezone='UTC')
+                raw=p.canonical(obj)
+            return raw,t
+        self.assertEqual(self.go(send=sydney_exchange)['quarantined_rows'],1)
         salt,binding=self.q.query('SELECT salt,binding FROM history_metadata_account')[0]
         f=self.f;provider=b'SYNTHETIC PROVIDER';retention=b'SYNTHETIC RETENTION'
         cal={'schema':'GDT_NATIVE_HISTORY_CALENDAR_V1','provider':p.pre.PROVIDER,'asset':'G18','symbol':'EUR/JPY','period':'H4','timezone':'UTC','labels':[{'label':a,'closed_at_utc':'2020-02-01T04:00:00+00:00'},{'label':z,'closed_at_utc':'2020-02-01T08:00:00+00:00'}]}
