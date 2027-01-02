@@ -58,6 +58,39 @@ def _network_diagnostic(exc):
                            (OSError,'IO')):
         if isinstance(exc,kind): return {'category':category}
     return {'category':'TRANSPORT_UNKNOWN'}
+# Explicit, narrowly scoped provider rejections only. The production HTTP 400
+# body was not available; no guess about that historical response is made.
+# Unknown text, authentication, permission, rate limits and all other failures
+# remain terminal. No message/body/URL is stored or sent to any log.
+_LOCAL_DATE_MESSAGES={
+    'invalid date':'DATE',
+    'invalid date format':'DATE',
+    'invalid start_date':'START_DATE',
+    'invalid end_date':'END_DATE',
+    'start_date must be before end_date':'DATE_RANGE',
+    'start_date must be less than end_date':'DATE_RANGE',
+    'start_date must be earlier than end_date':'DATE_RANGE',
+}
+def _local_date_rejection(exc,path,params):
+    if not isinstance(exc,urllib.error.HTTPError) or exc.code!=400 or path!='/time_series':
+        return None
+    if params.get('interval') not in ('1day','4h'):return None
+    try:
+        raw=exc.read(2049)
+        if not isinstance(raw,bytes) or not 0<len(raw)<=2048:return None
+        body=json.loads(raw,object_pairs_hook=intake._unique)
+        if (not isinstance(body,dict) or set(body)!= {'status','code','message'}
+                or body['status']!='error' or type(body['code']) is not int or body['code']!=400
+                or not isinstance(body['message'],str)):return None
+        category=_LOCAL_DATE_MESSAGES.get(body['message'].strip().casefold())
+        if category=='DATE' and not ('date' in params or ('start_date' in params and 'end_date' in params)):return None
+        if category=='START_DATE' and 'start_date' not in params:return None
+        if category=='END_DATE' and 'end_date' not in params:return None
+        if category=='DATE_RANGE' and not ('start_date' in params and 'end_date' in params):return None
+        return category
+    except Exception:
+        return None
+
 def _send(path,params,key):
     if (path not in ('/api_usage','/time_series') and not _metadata_route_allowed(path,params)) or os.getenv('SSLKEYLOGFILE'):
         raise ValueError('PERSONAL_NETWORK_SCOPE_STOP')
@@ -83,7 +116,13 @@ def _send(path,params,key):
         if len(raw)>intake.MAX_BYTES or key.encode() in raw:raise ValueError('PERSONAL_RESPONSE_STOP')
         return raw,now()
     except (OSError,TimeoutError,urllib.error.URLError,urllib.error.HTTPError) as exc:
-        raise _NetworkStop(_network_diagnostic(exc)) from None
+        diagnostic=_network_diagnostic(exc)
+        local=_local_date_rejection(exc,path,params)
+        if local is not None:diagnostic['local_parameter']=local
+        if isinstance(exc,urllib.error.HTTPError):
+            try:exc.close()
+            except Exception:pass
+        raise _NetworkStop(diagnostic) from None
 
 def plans(assets,stamp,latest=None,*,personal_expansion=False):
     from src.research_simplified.hybrid_source_tail import expected_label
@@ -397,7 +436,20 @@ def collect(root,*,assets=DEFAULT_ASSETS,credential_getter,old_attempts=(),legac
                 if p.get('personal_expansion') is True and not rights.utc(grant['valid_from_utc'])<=t<rights.utc(grant['valid_until_utc']):raise ValueError('EXPANSION_RIGHTS_EXPIRED')
                 with db:
                     db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)',(sid,p['asset'],p['period'],req['start_date'],req['end_date'],p['plan_sha256'],now().isoformat(),sha256(sid.encode()).hexdigest(),'ATTEMPTED'))
-                raw,t=request('/time_series',req,key)
+                try:raw,t=request('/time_series',req,key)
+                except _NetworkStop as exc:
+                    diagnostic=exc.diagnostic
+                    if (not _batch or diagnostic.get('category')!='HTTP_STATUS'
+                            or diagnostic.get('status_code')!=400
+                            or diagnostic.get('local_parameter') not in set(_LOCAL_DATE_MESSAGES.values())):
+                        raise
+                    # Keep both debit and request scope ATTEMPTED. Never retry
+                    # even a definitive local error; only unrelated queued pages
+                    # may continue, each through the same quota/rights gate.
+                    result['pages'].append({'asset':p['asset'],'period':p['period'],
+                        'status':'HTTP400_LOCAL_PARAMETER_NO_REPLAY',
+                        'network_diagnostic':{**diagnostic,'phase':'PRICE'}})
+                    continue
                 try:
                     receipt,rows,bad=intake.validate_response(raw,p,t)
                     if not rows:raise ValueError('PERSONAL_NO_VALID_ROWS')
