@@ -110,7 +110,7 @@ def validate(raw,g,received):
     return rows
 
 def _execute_page(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,max_seconds=600,reserve_credits=30,registration_raw=None):
-    r={'status':'QUARANTINE_DISABLED','actual_requests':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
+    r={'status':'QUARANTINE_DISABLED','actual_requests':0,'price_requests':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
     if enabled is not True:return r
     reg=registered(store,now()) if registration_raw is None else parse_registration(registration_raw,now())
     if reg is None:return {**r,'status':'QUARANTINE_NO_REVIEWED_REGISTRATION'}
@@ -166,7 +166,7 @@ def _execute_page(root,store,credential_getter,*,lock_path,publish_intent,enable
                 q.execute('INSERT INTO history_quarantine_attempts VALUES(?,?,?,?,?,?,?,?,?)',(sid,g['asset'],g['period'],g['first'],g['last'],'ATTEMPTED_UNKNOWN',packed,pin,rid))
             checkpoint()
             if not current():raise ValueError('QUARANTINE_DEFER')
-            r['actual_requests']+=1
+            r['actual_requests']+=1;r['price_requests']+=1
             try:raw,received=send('/time_series',args(g),key)
             except collector._NetworkStop as exc:
                 d=exc.diagnostic
@@ -195,6 +195,7 @@ def _execute_page(root,store,credential_getter,*,lock_path,publish_intent,enable
 def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,max_seconds=600,reserve_credits=30):
     opts=dict(lock_path=lock_path,publish_intent=publish_intent,enabled=enabled,now=now,send=send,sleep=sleep,monotonic=monotonic,reserve_credits=reserve_credits)
     if enabled is not True:return _execute_page(root,store,credential_getter,max_seconds=max_seconds,**opts)
+    start=monotonic();epoch=now().astimezone(UTC).date()
     names=store.names(BATCH_REGISTRY)
     if not names:return _execute_page(root,store,credential_getter,max_seconds=max_seconds,**opts)
     if names!=[BATCH_REGISTRY]:raise ValueError('QUARANTINE_BATCH_AMBIGUOUS')
@@ -216,18 +217,20 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
         scope=(g['asset'],g['period'],g['first'],g['last'])
         if any(a==scope[0] and p==scope[1] and l<=scope[3] and h>=scope[2] for a,p,l,h in scopes):raise ValueError('QUARANTINE_BATCH_SCOPE_OVERLAP')
         scopes.add(scope);pages.append((g,raw))
-    start=monotonic();epoch=now().astimezone(UTC).date()
-    result={'status':'QUARANTINE_BATCH_COMPLETE','actual_requests':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','pages':[],'deferred_pages':len(pages),'expired_or_not_yet_valid_pages':expired}
-    attempted=0
+    result={'status':'QUARANTINE_BATCH_COMPLETE','actual_requests':0,'price_requests':0,'preflight_pages_checked':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY','pages':[],'deferred_pages':len(pages),'expired_or_not_yet_valid_pages':expired}
+    # Input is independently bounded to 128 registrations/8MiB, even
+    # if no eligible page sends a price request. The same shared elapsed
+    # deadline and UTC epoch encompass registry prevalidation and page checks.
+    # Only actual outbound price requests consume the 48-page transport cap.
     for g,raw in pages:
         remain=int(max_seconds-(monotonic()-start))
-        if remain<120 or attempted>=MAX_PAGES or now().astimezone(UTC).date()!=epoch:
+        if remain<120 or result['price_requests']>=MAX_PAGES or now().astimezone(UTC).date()!=epoch:
             result['status']='QUARANTINE_BATCH_DEFERRED';break
         out=_execute_page(root,store,credential_getter,max_seconds=remain,registration_raw=raw,**opts)
-        if out['status']!='QUARANTINE_OVERLAP_NO_REPLAY':attempted+=1
+        result['preflight_pages_checked']+=1
         result['deferred_pages']-=1
-        for k in ('actual_requests','confirmed_http_200','quarantined_rows'):result[k]+=out[k]
-        result['pages'].append({**{k:g[k] for k in ('asset','period','first','last')},'status':out['status'],'quarantined_rows':out['quarantined_rows'],**({'diagnostic':out['diagnostic']} if 'diagnostic' in out else {}),**({'network_diagnostic':out['network_diagnostic']} if 'network_diagnostic' in out else {})})
+        for k in ('actual_requests','price_requests','confirmed_http_200','quarantined_rows'):result[k]+=out[k]
+        result['pages'].append({**{k:g[k] for k in ('asset','period','first','last')},'status':out['status'],'price_requests':out['price_requests'],'quarantined_rows':out['quarantined_rows'],**({'diagnostic':out['diagnostic']} if 'diagnostic' in out else {}),**({'network_diagnostic':out['network_diagnostic']} if 'network_diagnostic' in out else {})})
         if out['status'] not in ('QUARANTINE_OVERLAP_NO_REPLAY','QUARANTINE_CAPTURED_PRIVATE_ONLY','QUARANTINE_LOCAL_PARAMETER_NO_REPLAY','QUARANTINE_PAGE_METADATA_REJECTED'):
             result['status']='QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS';break
     if result['status']=='QUARANTINE_BATCH_COMPLETE' and not result['actual_requests']:

@@ -53,7 +53,7 @@ class Batch(unittest.TestCase):
         with closing(sqlite3.connect(fresh/'data'/'current-product.sqlite')) as db:self.assertEqual(db.execute('SELECT count(*) FROM rows').fetchone()[0],0)
     def test_unknown_error_stops_then_next_run_advances_disjoint(self):
         self.register(self.grant('D1','2020-02-01','2020-04-01'),self.grant('W1','2020-02-01','2020-04-01'))
-        self.failed='1day';r=self.go();self.assertEqual(r['status'],'QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS');self.assertEqual(r['actual_requests'],2)
+        self.failed='1day';r=self.go();self.assertEqual(r['status'],'QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS');self.assertEqual(r['actual_requests'],2);self.assertEqual(r['price_requests'],1)
         self.failed=None;r=self.go();self.assertEqual(r['quarantined_rows'],1);self.assertEqual(r['pages'][0]['status'],'QUARANTINE_OVERLAP_NO_REPLAY')
     def test_http200_provider_error_stops_not_local(self):
         self.register(self.grant('D1','2020-02-01','2020-04-01'),self.grant('W1','2020-02-01','2020-04-01'))
@@ -72,8 +72,8 @@ class Batch(unittest.TestCase):
     def test_page_cap_defers_without_replaying(self):
         self.register(self.grant('D1','2020-02-01','2020-04-01'),self.grant('W1','2020-02-01','2020-04-01'))
         with patch.object(p,'MAX_PAGES',1):
-            r=self.go();self.assertEqual(r['status'],'QUARANTINE_BATCH_DEFERRED');self.assertEqual(r['deferred_pages'],1)
-            r=self.go();self.assertEqual(r['quarantined_rows'],1)
+            r=self.go();self.assertEqual(r['status'],'QUARANTINE_BATCH_DEFERRED');self.assertEqual(r['deferred_pages'],1);self.assertEqual(r['price_requests'],1)
+            r=self.go();self.assertEqual(r['quarantined_rows'],1);self.assertEqual(r['price_requests'],1);self.assertEqual(r['preflight_pages_checked'],2)
 
     def test_expired_or_local_missing_pin_skipped_valid_page_continues(self):
         self.register(self.grant('D1','2020-02-01','2020-04-01',valid_until_utc='2026-12-30T00:01:00+00:00'),
@@ -82,6 +82,31 @@ class Batch(unittest.TestCase):
         r=self.go();self.assertEqual(r['quarantined_rows'],1);self.assertEqual(r['actual_requests'],2)
         self.assertEqual(r['expired_or_not_yet_valid_pages'],1)
         self.assertEqual(r['pages'][0]['status'],'QUARANTINE_PAGE_METADATA_REJECTED')
+
+
+    def test_regulator_49_page_preflight_rejects_never_starve_tail_twice(self):
+        from datetime import date,timedelta
+        # Exact pinned-review fixtures but 48 bad local earliest metadata pins.
+        # A separately valid 49th D1 page must not be perpetually deferred.
+        start=date(2020,2,1)
+        bad=[]
+        for i in range(48):
+            a=(start+timedelta(days=2*i)).isoformat()
+            z=(start+timedelta(days=2*i+1)).isoformat()
+            bad.append(self.grant('D1',a,z,earliest_body_sha256='0'*64))
+        self.register(*bad,self.grant('D1','2021-01-01','2021-01-31'))
+        first=self.go();self.assertEqual(first['quarantined_rows'],1,first)
+        self.assertEqual(first['actual_requests'],2);self.assertEqual(first['price_requests'],1)
+        self.assertEqual(first['preflight_pages_checked'],49);self.assertEqual(first['deferred_pages'],0)
+        self.assertEqual(sum(x['status']=='QUARANTINE_PAGE_METADATA_REJECTED' for x in first['pages']),48)
+        self.assertTrue(all(x['price_requests']==0 for x in first['pages'][:48]))
+        self.assertEqual(first['pages'][48]['status'],'QUARANTINE_CAPTURED_PRIVATE_ONLY')
+        n=len(self.f.calls);second=self.go()
+        self.assertEqual(second['actual_requests'],0);self.assertEqual(second['price_requests'],0)
+        self.assertEqual(second['preflight_pages_checked'],49);self.assertEqual(second['deferred_pages'],0)
+        self.assertEqual(second['pages'][48]['status'],'QUARANTINE_OVERLAP_NO_REPLAY')
+        self.assertEqual(len(self.f.calls),n)
+        self.assertEqual(self.q.query('SELECT COUNT(*) FROM history_quarantine_attempts'),[(1,)])
 
     def test_native_review_dynamic_h4_wire_limit_and_missing_edge(self):
         from datetime import timedelta
