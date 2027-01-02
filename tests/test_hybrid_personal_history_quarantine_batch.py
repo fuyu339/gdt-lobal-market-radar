@@ -10,7 +10,7 @@ from tests import test_hybrid_personal_history_quarantine as legacy
 class Batch(unittest.TestCase):
     def setUp(self):
         q=legacy.Quarantine();q.setUp();self.addCleanup(q.doCleanups);self.q=q;self.f=q.f
-        self.failed=None;self.invalid=None;self.local=None
+        self.failed=None;self.invalid=None;self.local=None;self.response_override=None
     def grant(self,period,first,last,**changes):
         salt,binding=self.q.query('SELECT salt,binding FROM history_metadata_account')[0]
         pins={s:json.loads(r)['body_sha256'] for s,r in self.q.query('SELECT step,receipt_json FROM history_metadata_steps')}
@@ -34,7 +34,9 @@ class Batch(unittest.TestCase):
         if self.local==params['interval']:raise c._NetworkStop({'category':'HTTP_STATUS','status_code':400,'local_parameter':'START_DATE'})
         if self.invalid==params['interval']:return p.canonical({'status':'error','code':429,'message':'PROVIDER_QUOTA'}),f.t
         row={'datetime':params['start_date'],'open':'1','high':'2','low':'0.5','close':'1.2'}
-        return p.canonical({'status':'ok','meta':{'symbol':'EUR/JPY','interval':params['interval'],'type':'Physical Currency'},'values':[row]}),f.t
+        obj={'status':'ok','meta':{'symbol':'EUR/JPY','interval':params['interval'],'type':'Physical Currency'},'values':[row]}
+        if self.response_override and params['interval']=='1day':obj=self.response_override(obj)
+        return p.canonical(obj),f.t
     def go(self,**kw):
         return p.execute_after_report(self.f.data,self.f.store,lambda:legacy.fm.KEY,**{**self.q.options(),'send':self.send,**kw})
     def test_all_periods_disjoint_old_pilot_and_readback(self):
@@ -107,6 +109,69 @@ class Batch(unittest.TestCase):
         self.assertEqual(second['pages'][48]['status'],'QUARANTINE_OVERLAP_NO_REPLAY')
         self.assertEqual(len(self.f.calls),n)
         self.assertEqual(self.q.query('SELECT COUNT(*) FROM history_quarantine_attempts'),[(1,)])
+
+
+    def test_bound_local_rejection_preserved_then_independent_page(self):
+        self.register(self.grant('D1','2020-02-01','2020-04-01'),self.grant('W1','2020-02-01','2020-04-01'))
+        def bad(obj):obj['values'][0]['high']='not-a-number';return obj
+        self.response_override=bad
+        r=self.go();self.assertEqual(r['quarantined_rows'],1);self.assertEqual(r['price_requests'],2)
+        page=r['pages'][0];self.assertEqual(page['status'],'QUARANTINE_LOCAL_PROVIDER_DATA_REJECTED_NO_REPLAY')
+        d=page['rejection_diagnostic'];self.assertEqual(d['reason'],'QUARANTINE_RESPONSE_OHLC');self.assertTrue(d['raw_retained_private'])
+        with closing(sqlite3.connect(self.f.data/'personal-quota.sqlite')) as q:
+            receipt,raw=q.execute('SELECT receipt_json,raw FROM history_quarantine_rejections').fetchone()
+            self.assertEqual(json.loads(receipt),d);self.assertEqual(p.pre.digest(raw),d['body_sha256'])
+            self.assertEqual(q.execute('SELECT count(*) FROM history_quarantine_captures').fetchone()[0],1)
+            self.assertEqual(q.execute("SELECT status FROM history_quarantine_attempts WHERE period='D1'").fetchone()[0],'REJECTED_PROVIDER_DATA')
+        fresh=b.private(self.f.dir/'reject-fresh');b.hydrate(fresh,self.f.store,'current-product.sqlite',extra_databases=('personal-quota.sqlite',))
+        with closing(sqlite3.connect(fresh/'data'/'personal-quota.sqlite')) as q:
+            self.assertEqual(q.execute('SELECT count(*) FROM history_quarantine_rejections WHERE raw IS NOT NULL').fetchone()[0],1)
+            self.assertEqual(q.execute('PRAGMA integrity_check').fetchone(),('ok',))
+        self.assertEqual(self.go()['actual_requests'],0)
+
+    def test_local_count_and_duplicate_can_continue_when_whole_scope_proved(self):
+        for mode in ('count','duplicate'):
+            with self.subTest(mode=mode):
+                lo,hi=('2020-02-01','2020-03-01') if mode=='count' else ('2021-02-01','2021-03-01')
+                self.register(self.grant('D1',lo,hi,max_rows_per_request=40),self.grant('W1',lo,hi))
+                def bad(obj):
+                    obj['values']=[] if mode=='count' else obj['values']*2
+                    return obj
+                self.response_override=bad
+                r=self.go();self.assertEqual(r['quarantined_rows'],1)
+                self.assertEqual(r['pages'][0]['rejection_diagnostic']['reason'],'QUARANTINE_RESPONSE_COUNT' if mode=='count' else 'QUARANTINE_RESPONSE_LABEL')
+                if mode=='count':self.f.store.root.joinpath(p.BATCH_REGISTRY).unlink()
+
+    def test_scope_identity_status_and_unknown_shapes_stop_never_retain(self):
+        cases=[('QUARANTINE_RESPONSE_RANGE',lambda x:{**x,'values':[{**x['values'][0],'datetime':'2019-01-01'}]}),
+               ('QUARANTINE_RESPONSE_RANGE',lambda x:{**x,'values':[{**x['values'][0],'high':'bad'},{**x['values'][0],'datetime':'2019-01-01'}]}),
+               ('QUARANTINE_RESPONSE_SCOPE',lambda x:{**x,'meta':{**x['meta'],'symbol':'WRONG'}}),
+               ('QUARANTINE_RESPONSE_SCOPE',lambda x:{**x,'meta':{**x['meta'],'exchange_timezone':'UTC'}}),
+               ('QUARANTINE_PROVIDER_STATUS',lambda x:{'status':'error','code':429,'message':'SYNTHETIC private error'}),
+               ('QUARANTINE_RESPONSE_LABEL_FORMAT',lambda x:{**x,'values':[{**x['values'][0],'datetime':'unknown'}]}),
+               ('QUARANTINE_RESPONSE_ROW_SHAPE',lambda x:{**x,'values':{'unknown':'payload'}})]
+        from datetime import date,timedelta
+        for i,(reason,fn) in enumerate(cases):
+            with self.subTest(reason=reason):
+                a=date(2020,2,1)+timedelta(days=3*i);lo=a.isoformat();hi=(a+timedelta(days=2)).isoformat()
+                self.register(self.grant('D1',lo,hi),self.grant('W1',lo,hi))
+                self.response_override=fn;r=self.go()
+                self.assertEqual(r['status'],'QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS');self.assertEqual(r['price_requests'],1)
+                d=r['pages'][0]['rejection_diagnostic'];self.assertEqual(d['reason'],reason);self.assertFalse(d['local_page_rejection']);self.assertFalse(d['raw_retained_private']);self.assertTrue(d['body_sha256'])
+                if reason=='QUARANTINE_PROVIDER_STATUS':self.assertEqual(d['provider_status_code'],429)
+                self.assertEqual(len(r['pages']),1);self.assertEqual(r['deferred_pages'],1)
+                self.f.store.root.joinpath(p.BATCH_REGISTRY).unlink()
+        self.assertEqual(self.q.query('SELECT count(*) FROM history_quarantine_rejections WHERE raw IS NOT NULL'),[(0,)])
+        self.assertEqual(self.q.query('SELECT count(*) FROM history_quarantine_captures'),[(0,)])
+
+
+    def test_secret_never_persisted_or_hash_retained_and_batch_stops(self):
+        self.register(self.grant('D1','2020-02-01','2020-04-01'),self.grant('W1','2020-02-01','2020-04-01'))
+        self.response_override=lambda x:{**x,'meta':{**x['meta'],'unexpected':legacy.fm.KEY}}
+        r=self.go();self.assertEqual(r['status'],'QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS');self.assertEqual(r['price_requests'],1)
+        d=r['pages'][0]['rejection_diagnostic'];self.assertEqual(d['reason'],'QUARANTINE_SECRET_IN_BODY')
+        self.assertFalse(d['local_page_rejection']);self.assertFalse(d['raw_retained_private']);self.assertIsNone(d['body_sha256'])
+        self.assertEqual(self.q.query('SELECT count(*) FROM history_quarantine_rejections WHERE raw IS NOT NULL'),[(0,)])
 
     def test_native_review_dynamic_h4_wire_limit_and_missing_edge(self):
         from datetime import timedelta

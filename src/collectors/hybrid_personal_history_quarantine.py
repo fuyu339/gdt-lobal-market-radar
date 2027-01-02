@@ -83,7 +83,8 @@ def verify_metadata(q,g):
 def schema(q):
     q.executescript("""CREATE TABLE IF NOT EXISTS history_quarantine_attempts(scope_id TEXT PRIMARY KEY,asset TEXT NOT NULL,period TEXT NOT NULL,lower_label TEXT NOT NULL,upper_label TEXT NOT NULL,status TEXT NOT NULL,registration BLOB NOT NULL,grant_sha256 TEXT NOT NULL,debit_id INTEGER NOT NULL REFERENCES debits(id));
 CREATE TABLE IF NOT EXISTS history_quarantine_captures(scope_id TEXT PRIMARY KEY REFERENCES history_quarantine_attempts(scope_id),receipt_json TEXT NOT NULL,raw BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS history_quarantine_usage(debit_id INTEGER PRIMARY KEY REFERENCES debits(id),receipt_json TEXT NOT NULL,raw BLOB NOT NULL);""")
+CREATE TABLE IF NOT EXISTS history_quarantine_usage(debit_id INTEGER PRIMARY KEY REFERENCES debits(id),receipt_json TEXT NOT NULL,raw BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS history_quarantine_rejections(scope_id TEXT PRIMARY KEY REFERENCES history_quarantine_attempts(scope_id),receipt_json TEXT NOT NULL,raw BLOB);""")
 
 def exclusions(q):
     if not q.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_quarantine_attempts'").fetchone():return []
@@ -96,18 +97,90 @@ def overlap(c,table,g):
 def args(g):
     return {'symbol':g['symbol'],'interval':metadata.INTERVAL[g['period']],'start_date':g['first'],'end_date':g['last'],'outputsize':str(page_limit(g)),'order':'ASC',**({'timezone':'UTC'} if g['period']=='H4' else {})}
 
-def validate(raw,g,received):
+# Fixed diagnostics only. A local problem is eligible for independent next
+# page progression only after the response identity/status/zone is verified.
+_LOCAL_REJECTIONS={'QUARANTINE_RESPONSE_COUNT','QUARANTINE_RESPONSE_ROW_SHAPE','QUARANTINE_RESPONSE_LABEL','QUARANTINE_RESPONSE_OHLC'}
+_GLOBAL_REJECTIONS={'QUARANTINE_BODY','QUARANTINE_RESPONSE_JSON','QUARANTINE_RESPONSE_SCOPE','QUARANTINE_PROVIDER_STATUS','QUARANTINE_RESPONSE_RANGE','QUARANTINE_RESPONSE_LABEL_FORMAT','QUARANTINE_SECRET_IN_BODY','QUARANTINE_RESPONSE_GRANT_CLOCK'}
+def _payload(raw,g):
     if type(raw)is not bytes or not 0<len(raw)<=intake.MAX_BYTES:raise ValueError('QUARANTINE_BODY')
-    p=json.loads(raw,object_pairs_hook=intake._unique,parse_float=str,parse_int=str);m=p['meta'];values=p['values'];period=g['period'];zone='UTC' if period=='H4' else 'Australia/Sydney'
-    if p['status']!='ok' or (m['symbol'],m['interval'],m.get('type'))!=(g['symbol'],metadata.INTERVAL[period],'Physical Currency') or any(m[k]!=zone for k in ('timezone','exchange_timezone') if k in m) or not isinstance(values,list) or not 1<=len(values)<page_limit(g):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
+    try:p=json.loads(raw,object_pairs_hook=intake._unique,parse_float=str,parse_int=str)
+    except (ValueError,TypeError):raise ValueError('QUARANTINE_RESPONSE_JSON') from None
+    if not isinstance(p,dict) or p.get('status')!='ok':raise ValueError('QUARANTINE_PROVIDER_STATUS')
+    m=p.get('meta');period=g['period'];zone='UTC' if period=='H4' else 'Australia/Sydney'
+    if not isinstance(m,dict) or (m.get('symbol'),m.get('interval'),m.get('type'))!=(g['symbol'],metadata.INTERVAL[period],'Physical Currency') or any(m[k]!=zone for k in ('timezone','exchange_timezone') if k in m):raise ValueError('QUARANTINE_RESPONSE_SCOPE')
+    return p
+
+def validate(raw,g,received):
+    p=_payload(raw,g);values=p.get('values');period=g['period']
+    if not isinstance(values,list):raise ValueError('QUARANTINE_RESPONSE_ROW_SHAPE')
+    if not 1<=len(values)<page_limit(g):raise ValueError('QUARANTINE_RESPONSE_COUNT')
     rows=[];prior=None
     for item in values:
-        label=item['datetime'];t=pre.label(period,label)
-        if not g['first']<=label<=g['last'] or t+CLOSURE[period]>received or (prior is not None and label<=prior):raise ValueError('QUARANTINE_RESPONSE_LABEL')
-        s=tuple(str(item[k]) for k in ('open','high','low','close'));o,h,l,c=map(Decimal,s)
+        if not isinstance(item,dict) or 'datetime' not in item:raise ValueError('QUARANTINE_RESPONSE_LABEL_FORMAT')
+        label=item['datetime']
+        try:t=pre.label(period,label)
+        except (ValueError,TypeError):raise ValueError('QUARANTINE_RESPONSE_LABEL_FORMAT') from None
+        if not g['first']<=label<=g['last'] or t+CLOSURE[period]>received:raise ValueError('QUARANTINE_RESPONSE_RANGE')
+        if prior is not None and label<=prior:raise ValueError('QUARANTINE_RESPONSE_LABEL')
+        if not all(k in item for k in ('open','high','low','close')):raise ValueError('QUARANTINE_RESPONSE_ROW_SHAPE')
+        s=tuple(str(item[k]) for k in ('open','high','low','close'))
+        try:o,h,l,c=map(Decimal,s)
+        except (ValueError,ArithmeticError):raise ValueError('QUARANTINE_RESPONSE_OHLC') from None
         if any(len(k)>=40 for k in s) or not all(v.is_finite() and v>0 for v in (o,h,l,c)) or not l<=min(o,c)<=max(o,c)<=h:raise ValueError('QUARANTINE_RESPONSE_OHLC')
         rows.append((label,*s));prior=label
     return rows
+
+def rejection(raw,g,received,key,exc,*,sid,pin):
+    # Never persist raw whose entire legal identity/label scope cannot be
+    # verified. Even permitted rejected bytes live in a distinct diagnostic
+    # table, not the successful raw quarantine or scientific inventory.
+    reason=str(exc)
+    if reason not in _LOCAL_REJECTIONS|_GLOBAL_REJECTIONS:reason='QUARANTINE_RESPONSE_UNKNOWN'
+    bounded=(type(raw)is bytes and 0<len(raw)<=intake.MAX_BYTES and key.encode() not in raw)
+    body_sha=pre.digest(raw) if bounded else None
+    local=False;retain=False
+    if bounded and reason in _LOCAL_REJECTIONS:
+        try:
+            p=_payload(raw,g)
+            # Unexpected top-level status/error extensions may be global.
+            # No price transport continuation on a mixed/error envelope.
+            if set(p)!={'status','meta','values'}:raise ValueError('REJECTION_ENVELOPE')
+            def contains_key(x):
+                if isinstance(x,str):return key in x
+                if isinstance(x,dict):return any(contains_key(k) or contains_key(v) for k,v in x.items())
+                if isinstance(x,list):return any(contains_key(v) for v in x)
+                return False
+            if contains_key(p):
+                reason='QUARANTINE_SECRET_IN_BODY';body_sha=None
+                raise ValueError('REJECTION_SECRET')
+            if not rights.utc(g['valid_from_utc'])<=received<rights.utc(g['valid_until_utc']):raise ValueError('REJECTION_CLOCK')
+            # Complete raw legal retention is stricter than local isolation.
+            # Exclude unknown extra fields, malformed labels and all out-of-scope
+            # observations; record only the digest and classification in such cases.
+            scalars=(str,int,float,bool,type(None))
+            meta_keys={'symbol','interval','type','currency_base','currency_quote','timezone','exchange_timezone','exchange','mic_code','currency'}
+            values=p['values']
+            if (not isinstance(values,list) or not set(p['meta'])<=meta_keys
+                    or any(not isinstance(v,scalars) for v in p['meta'].values())):raise ValueError('REJECTION_NO_RAW')
+            for item in values:
+                if not isinstance(item,dict) or not set(item)<={'datetime','open','high','low','close','volume'} or not all(isinstance(v,scalars) for v in item.values()):raise ValueError('REJECTION_NO_RAW')
+                label=item.get('datetime')
+                try:t=pre.label(g['period'],label)
+                except (ValueError,TypeError):
+                    reason='QUARANTINE_RESPONSE_LABEL_FORMAT';raise
+                if not g['first']<=label<=g['last'] or t+CLOSURE[g['period']]>received:
+                    reason='QUARANTINE_RESPONSE_RANGE';raise ValueError('REJECTION_NO_RAW')
+            local=True;retain=True
+        except (ValueError,KeyError,TypeError,ArithmeticError,RecursionError):pass
+    status_code=None
+    if bounded and reason=='QUARANTINE_PROVIDER_STATUS':
+        try:
+            status=json.loads(raw,object_pairs_hook=intake._unique)
+            code=status.get('code') if isinstance(status,dict) else None
+            if type(code) is int and 100<=code<=599:status_code=code
+        except (ValueError,TypeError,RecursionError):pass
+    receipt={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_REJECTION_V1','scope_id':sid,'grant_sha256':pin,'reason':reason,'provider_status_code':status_code,'local_page_rejection':local,'body_sha256':body_sha,'raw_retained_private':retain,'body_bytes':len(raw) if bounded else None,'received_at_utc':received.isoformat(),'new_rows':0,'scientific_admission':False}
+    return receipt,raw if retain else None
 
 def _execute_page(root,store,credential_getter,*,lock_path,publish_intent,enabled=False,now=collector.now,send=collector._send,sleep=time.sleep,monotonic=time.monotonic,max_seconds=600,reserve_credits=30,registration_raw=None):
     r={'status':'QUARANTINE_DISABLED','actual_requests':0,'price_requests':0,'confirmed_http_200':0,'quarantined_rows':0,'new_rows':0,'native_calendar':'NOT_VERIFIED','scientific_admission':False,'M5':'LOCKED','publication':'BLOCKED_PRIVATE_ONLY'}
@@ -178,11 +251,13 @@ def _execute_page(root,store,credential_getter,*,lock_path,publish_intent,enable
                 if key.encode() in raw:raise ValueError('QUARANTINE_SECRET_IN_BODY')
                 if not rights.utc(g['valid_from_utc'])<=received<rights.utc(g['valid_until_utc']):raise ValueError('QUARANTINE_RESPONSE_GRANT_CLOCK')
                 rows=validate(raw,g,received)
-            except (ValueError,KeyError,TypeError,ArithmeticError):
+            except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
+                diagnostic,retained=rejection(raw,g,received,key,exc,sid=sid,pin=pin)
                 with q:
                     q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',rid))
                     q.execute('UPDATE history_quarantine_attempts SET status=? WHERE scope_id=?',('REJECTED_PROVIDER_DATA',sid))
-                checkpoint();return {**r,'status':'QUARANTINE_REJECTED_PROVIDER_DATA'}
+                    q.execute('INSERT INTO history_quarantine_rejections VALUES(?,?,?)',(sid,canonical(diagnostic).decode(),retained))
+                checkpoint();return {**r,'status':'QUARANTINE_LOCAL_PROVIDER_DATA_REJECTED_NO_REPLAY' if diagnostic['local_page_rejection'] else 'QUARANTINE_REJECTED_PROVIDER_DATA','rejection_diagnostic':diagnostic}
             receipt={'schema':'GDT_PRIVATE_HISTORY_QUARANTINE_RECEIPT_V1','provider':pre.PROVIDER,'grant_sha256':pin,'request':args(g),'body_sha256':pre.digest(raw),'rows_sha256':pre.digest(canonical(rows)),'observed_labels':[v[0] for v in rows],'received_at_utc':received.isoformat(),'native_calendar':'NOT_VERIFIED','scientific_admission':False,'completeness':'NOT_VERIFIED'}
             with q:
                 q.execute('UPDATE debits SET outcome=? WHERE id=?',('HTTP_200',rid))
@@ -230,8 +305,8 @@ def execute_after_report(root,store,credential_getter,*,lock_path,publish_intent
         result['preflight_pages_checked']+=1
         result['deferred_pages']-=1
         for k in ('actual_requests','price_requests','confirmed_http_200','quarantined_rows'):result[k]+=out[k]
-        result['pages'].append({**{k:g[k] for k in ('asset','period','first','last')},'status':out['status'],'price_requests':out['price_requests'],'quarantined_rows':out['quarantined_rows'],**({'diagnostic':out['diagnostic']} if 'diagnostic' in out else {}),**({'network_diagnostic':out['network_diagnostic']} if 'network_diagnostic' in out else {})})
-        if out['status'] not in ('QUARANTINE_OVERLAP_NO_REPLAY','QUARANTINE_CAPTURED_PRIVATE_ONLY','QUARANTINE_LOCAL_PARAMETER_NO_REPLAY','QUARANTINE_PAGE_METADATA_REJECTED'):
+        result['pages'].append({**{k:g[k] for k in ('asset','period','first','last')},'status':out['status'],'price_requests':out['price_requests'],'quarantined_rows':out['quarantined_rows'],**({'diagnostic':out['diagnostic']} if 'diagnostic' in out else {}),**({'network_diagnostic':out['network_diagnostic']} if 'network_diagnostic' in out else {}),**({'rejection_diagnostic':out['rejection_diagnostic']} if 'rejection_diagnostic' in out else {})})
+        if out['status'] not in ('QUARANTINE_OVERLAP_NO_REPLAY','QUARANTINE_CAPTURED_PRIVATE_ONLY','QUARANTINE_LOCAL_PARAMETER_NO_REPLAY','QUARANTINE_LOCAL_PROVIDER_DATA_REJECTED_NO_REPLAY','QUARANTINE_PAGE_METADATA_REJECTED'):
             result['status']='QUARANTINE_BATCH_STOP_PRESERVE_ATTEMPTS';break
     if result['status']=='QUARANTINE_BATCH_COMPLETE' and not result['actual_requests']:
         result['status']='QUARANTINE_OVERLAP_NO_REPLAY' if not expired and all(x['status']=='QUARANTINE_OVERLAP_NO_REPLAY' for x in result['pages']) else 'QUARANTINE_BATCH_NO_ELIGIBLE_PAGES'
